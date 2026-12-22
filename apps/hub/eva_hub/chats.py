@@ -168,6 +168,12 @@ def migrate_owner_chats_in_conn(
             )
             merged += 1
 
+    # A handover changes ownership of archived chats, not the physical checkout.
+    # Never attribute a different computer's directory or Git state to the new one.
+    conn.execute("""INSERT OR IGNORE INTO chat_workspaces(owner_id,source,project,project_id)
+                    SELECT ?,source,project,project_id FROM chat_workspaces WHERE owner_id=?""",
+                 (new_owner_id, old_owner_id))
+    conn.execute("DELETE FROM chat_workspaces WHERE owner_id=?", (old_owner_id,))
     # Also clean up superseded chat_syncs rows.
     conn.execute("DELETE FROM chat_syncs WHERE owner_id=?", (old_owner_id,))
     return {"moved": moved, "merged": merged}
@@ -189,10 +195,40 @@ def _clean_tags(raw: Any) -> list[str]:
 
 
 def _fts_query(raw: str) -> str:
-    tokens = [t.strip().replace('"', "") for t in raw.split() if t.strip()]
+    tokens = [t for term in raw.split() if (t := term.replace('"', ""))]
     if not tokens:
         return ""
     return " AND ".join(f'"{t}"' for t in tokens[:8])
+
+
+_WORKSPACES = """ FROM chats c LEFT JOIN chat_workspaces w
+    ON (w.owner_id,w.source,w.project)=(c.owner_id,c.source,c.project)"""
+
+
+def _search(query: str) -> tuple[str, str, list[Any]]:
+    """Keep the first actual sequence number and apply device filters before pagination."""
+    columns = "c.*,COALESCE(w.project_id,'') AS project_id"
+    terms = [t.casefold() for t in query.replace("\x00", "").split()[:8]]
+    if not terms:
+        return columns + ",NULL AS match_seq", _WORKSPACES, []
+
+    def matches(field: str) -> str:
+        return " AND ".join(f"instr(fold({field}), ?) > 0" for _ in terms)
+
+    # FTS for tokenized terms, substring fallback for CJK and punctuation.
+    # SQL-side union avoids both the old global hit limit and an unbounded IN list.
+    meta = "title||' '||c.project||' '||summary_text||' '||handoff_notes||' '||chat_id||' '||device_label||' '||COALESCE(w.project_id,'')"
+    sql = (f"SELECT c.chat_key,NULL AS seq {_WORKSPACES} WHERE {matches(meta)}"
+           f" UNION ALL SELECT chat_key,seq FROM chat_messages WHERE {matches('content')}")
+    params = terms * 2
+    fts = _fts_query(query.replace("\x00", ""))
+    if fts:
+        sql += """ UNION ALL SELECT chat_key,NULL FROM chats_fts WHERE chats_fts MATCH ?
+                   UNION ALL SELECT chat_key,CAST(seq AS INTEGER) FROM messages_fts WHERE messages_fts MATCH ?"""
+        params.extend([fts, fts])
+    return (columns + ",hits.match_seq", _WORKSPACES +
+            f" JOIN (SELECT chat_key,MIN(seq) match_seq FROM ({sql}) GROUP BY chat_key) hits ON hits.chat_key=c.chat_key",
+            params)
 
 
 class ChatStore:
@@ -469,6 +505,7 @@ class ChatStore:
         self,
         *,
         query: str = "",
+        project_id: str = "",
         device: str = "",
         source: str = "",
         project: str = "",
@@ -504,54 +541,32 @@ class ChatStore:
             # Search hits, counts and display rows must refer to the same publication.
             conn.execute("BEGIN")
             conn.create_function("fold", 1, lambda s: (s or "").casefold())
-            if query:
-                matched_keys: set[str] = set()
-                fts_q = _fts_query(query)
-                if fts_q:
-                    try:
-                        for r in conn.execute("SELECT chat_key FROM chats_fts WHERE chats_fts MATCH ?", (fts_q,)):
-                            matched_keys.add(r[0])
-                        for r in conn.execute(
-                            "SELECT DISTINCT chat_key FROM messages_fts WHERE messages_fts MATCH ? LIMIT 500",
-                            (fts_q,),
-                        ):
-                            matched_keys.add(r[0])
-                    except Exception:
-                        pass
-                # CJK substring fallback across metadata, summaries, and full transcripts.
-                terms = [t.casefold() for t in query.split()[:8] if t.strip()]
-                if terms:
-                    meta_conds = " AND ".join(
-                        "instr(fold(title||' '||project||' '||summary_text||' '||handoff_notes||' '||chat_id||' '||device_label), ?) > 0"
-                        for _ in terms
-                    )
-                    for r in conn.execute("SELECT chat_key FROM chats WHERE " + meta_conds + " LIMIT 500", terms):
-                        matched_keys.add(r[0])
-                    msg_conds = " AND ".join("instr(fold(content), ?) > 0" for _ in terms)
-                    for r in conn.execute(
-                        "SELECT DISTINCT chat_key FROM chat_messages WHERE " + msg_conds + " LIMIT 500", terms
-                    ):
-                        matched_keys.add(r[0])
-                if not matched_keys:
-                    criteria.append("1 = 0")
-                else:
-                    placeholders = ",".join("?" for _ in matched_keys)
-                    criteria.append(f"c.chat_key IN ({placeholders})")
-                    params.extend(sorted(matched_keys))
+            if project_id:
+                criteria.append("w.project_id = ?")
+                params.append(project_id)
+            columns, selection, terms = _search(query)
+            params = terms + params
 
             where = (" WHERE " + " AND ".join(criteria)) if criteria else ""
-            total = conn.execute("SELECT COUNT(*) FROM chats c" + where, params).fetchone()[0]
-            rows = conn.execute(
-                "SELECT c.* FROM chats c" + where + " ORDER BY c.updated_at DESC, c.chat_key LIMIT ? OFFSET ?",
-                (*params, limit, offset),
-            ).fetchall()
-
             devices = [
                 r[0]
                 for r in conn.execute(
                     "SELECT DISTINCT device_label FROM chats WHERE device_label != '' ORDER BY device_label COLLATE NOCASE"
                 )
             ]
+            # Avoid scanning the entire message corpus twice for the page and its count.
+            if terms:
+                columns += ",COUNT(*) OVER () AS filtered_count"
+            rows = conn.execute(
+                "SELECT " + columns + selection + where + " ORDER BY c.updated_at DESC, c.chat_key LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+            if terms and rows:
+                total = rows[0]["filtered_count"]
+            elif terms and not offset:
+                total = 0
+            else:
+                total = conn.execute("SELECT COUNT(*)" + selection + where, params).fetchone()[0]
             projects = [
                 r[0]
                 for r in conn.execute(
@@ -581,7 +596,8 @@ class ChatStore:
 
         return {
             "total": total,
-            "items": [self._chat_row_to_dict(r) for r in rows],
+            "items": [dict(self._chat_row_to_dict(r), project_id=r["project_id"], match_seq=r["match_seq"])
+                      for r in rows],
             "devices": devices,
             "projects": projects,
             "syncs": syncs,
@@ -622,6 +638,10 @@ class ChatStore:
                     raise LookupError("Chat not found.")
 
             data = self._chat_row_to_dict(row)
+            binding = conn.execute("""SELECT project_id FROM chat_workspaces
+                WHERE owner_id=? AND source=? AND project=?""",
+                (row["owner_id"], row["source"], row["project"])).fetchone()
+            data["project_id"] = binding[0] if binding else ""
             # Recent conversational turns and the summary must be from one publication.
             # Gaps in seq are legal. Do not calculate the tail from message_count.
             if recent_limit:
@@ -662,6 +682,29 @@ class ChatStore:
                     "next_seq": (page[-1]["seq"] + 1) if has_more and page else None,
                 }
         return data
+
+    def link_project(self, chat_key: str, project: str, previous: str, project_id: str) -> None:
+        """An administrator explicitly links one device's Agent group. Never infer from a basename."""
+        if project_id and not CHAT_ID_RE.fullmatch(project_id):
+            raise ValueError("项目 ID 请使用字母、数字、点、冒号、下划线或短横线。")
+        with self.db.transaction() as db:
+            row = db.execute("SELECT owner_id,source,project FROM chats WHERE chat_key=?", (chat_key,)).fetchone()
+            if not row or not project.strip() or project != row["project"]:
+                raise ValueError("原分组已变更或为空，请先为对话归类。")
+            binding = tuple(row)
+            current = db.execute("SELECT project_id FROM chat_workspaces WHERE owner_id=? AND source=? AND project=?",
+                                 binding).fetchone()
+            if (current[0] if current else "") != previous:
+                raise ValueError("项目关联已更改，请刷新后再试。")
+            if previous == project_id:
+                return
+            if project_id and db.execute("SELECT 1 FROM chat_workspaces WHERE owner_id=? AND source=? AND project_id=?",
+                                         (*binding[:2], project_id)).fetchone():
+                raise ValueError("本机该 Agent 已关联此项目，请先解除原关联。")
+            db.execute("DELETE FROM chat_workspaces WHERE owner_id=? AND source=? AND project=?", binding)
+            if project_id:
+                db.execute("INSERT INTO chat_workspaces(owner_id,source,project,project_id) VALUES(?,?,?,?)",
+                           (*binding, project_id))
 
     def owner_sync_status(self, owner_id: str) -> dict[str, Any]:
         with self.db.connect() as conn:
@@ -771,6 +814,7 @@ class ChatStore:
         self,
         *,
         query: str = "",
+        project_id: str = "",
         device: str = "",
         source: str = "",
         completeness: str = "",
@@ -838,43 +882,16 @@ class ChatStore:
             elif archived == "archived":
                 criteria.append("c.archived = 1")
 
-            if query:
-                matched_keys: set[str] = set()
-                fts_q = _fts_query(query)
-                if fts_q:
-                    try:
-                        for r in conn.execute("SELECT chat_key FROM chats_fts WHERE chats_fts MATCH ?", (fts_q,)):
-                            matched_keys.add(r[0])
-                        for r in conn.execute(
-                            "SELECT DISTINCT chat_key FROM messages_fts WHERE messages_fts MATCH ? LIMIT 1000",
-                            (fts_q,),
-                        ):
-                            matched_keys.add(r[0])
-                    except Exception:
-                        pass
-                terms = [t.casefold() for t in query.split()[:8] if t.strip()]
-                if terms:
-                    meta_conds = " AND ".join(
-                        "instr(fold(title||' '||project||' '||summary_text||' '||handoff_notes||' '||chat_id||' '||device_label), ?) > 0"
-                        for _ in terms
-                    )
-                    for r in conn.execute("SELECT chat_key FROM chats WHERE " + meta_conds + " LIMIT 1000", terms):
-                        matched_keys.add(r[0])
-                    msg_conds = " AND ".join("instr(fold(content), ?) > 0" for _ in terms)
-                    for r in conn.execute(
-                        "SELECT DISTINCT chat_key FROM chat_messages WHERE " + msg_conds + " LIMIT 1000", terms
-                    ):
-                        matched_keys.add(r[0])
-                if not matched_keys:
-                    criteria.append("1 = 0")
-                else:
-                    placeholders = ",".join("?" for _ in matched_keys)
-                    criteria.append(f"c.chat_key IN ({placeholders})")
-                    params.extend(sorted(matched_keys))
+            if project_id:
+                criteria.append("w.project_id = ?")
+                params.append(project_id)
+            columns, selection, terms = _search(query)
+            params = terms + params
 
             where = (" WHERE " + " AND ".join(criteria)) if criteria else ""
+            project_ids = [r[0] for r in conn.execute("SELECT DISTINCT project_id FROM chat_workspaces ORDER BY project_id")]
             rows = conn.execute(
-                "SELECT c.* FROM chats c" + where + " ORDER BY c.updated_at DESC, c.chat_key LIMIT ?",
+                "SELECT " + columns + selection + where + " ORDER BY c.updated_at DESC, c.chat_key LIMIT ?",
                 (*params, max_items),
             ).fetchall()
             syncs = [
@@ -924,6 +941,7 @@ class ChatStore:
 
         return {
             "total": len(rows),
+            "project_ids": project_ids,
             "selected_device": device,
             "devices": devices,
             "folders": folders,
@@ -963,6 +981,8 @@ class ChatStore:
     def _chat_tree_item(row: Any) -> dict[str, Any]:
         return {
             "chat_key": row["chat_key"],
+            "project_id": row["project_id"],
+            "match_seq": row["match_seq"],
             "owner_id": row["owner_id"],
             "device": row["device_label"],
             "source": row["source"],

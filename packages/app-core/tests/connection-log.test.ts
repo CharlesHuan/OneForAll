@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
-import { connectionLog, connectionLogEntries, connectionLogText, subscribeConnectionLog } from '../src/services/connection-log'
+import { connectionFailure, connectionLog, connectionLogEntries, connectionLogText, subscribeConnectionLog } from '../src/services/connection-log'
 
 describe('connection diagnostics', () => {
+  it('separates offline, trust, timeout and protocol failures without echoing arbitrary data', () => {
+    expect(connectionFailure({ code: 'HOST_OFFLINE' })).toBe('offline')
+    expect(connectionFailure({ code: 'PEER_IDENTITY_MISMATCH' })).toBe('trust')
+    expect(connectionFailure({ code: 'PROTOCOL_VERSION_MISMATCH' })).toBe('incompatible')
+    expect(connectionFailure({ code: 'REQUEST_TIMEOUT' })).toBe('timeout')
+    connectionLog('connect', { attempt: 3, stage: 'secure', reason: 'trust', address: 'dummy.invalid' })
+    expect(connectionLogEntries().at(-1)).toContain('"stage":"secure"')
+    expect(connectionLogEntries().at(-1)).not.toContain('dummy.invalid')
+  })
   it('bounds the buffer and excludes credentials, arbitrary text and payloads', () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined)
     for (let attempt = 0; attempt < 501; attempt++) connectionLog('connect', { attempt })

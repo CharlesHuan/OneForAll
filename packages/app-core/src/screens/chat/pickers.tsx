@@ -70,8 +70,9 @@ export function ModePicker({ visible, options, current, loading, selecting, onCl
   )
 }
 
-export function PermissionPicker({ visible, permissions, onClose, onPick, loading, error, onRetry }: {
+export function PermissionPicker({ visible, permissions, onClose, onPick, loading, error, onRetry, policyNote }: {
   loading: boolean
+  policyNote?: string
   error?: string
   onRetry: () => void
   visible: boolean
@@ -94,6 +95,7 @@ export function PermissionPicker({ visible, permissions, onClose, onPick, loadin
         >
           {loading && <ActivityIndicator color={colors.primary} />}
           {error && <View><Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text><Button label={zhCN.tools.retry} onPress={onRetry} /></View>}
+          {policyNote && <Text style={styles.permissionOptionDescription}>{policyNote}</Text>}
           {permissions.options.filter(option => option.value !== 'custom').map(option => {
             const current = option.value === permissions.currentValue
             return (

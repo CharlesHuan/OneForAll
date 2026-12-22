@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { IdentityStore, IdentityInvalidError } from '../src/identity-store.ts'
 import { acquireInstanceLock } from '../src/instance-lock.ts'
 import { importPairing } from '../src/import-pairing.ts'
-import { resolveRealmStorage } from '../src/realm-storage.ts'
+import { NodeGrantPending, resolveRealmStorage } from '../src/realm-storage.ts'
 import { generateKeyPair } from '../src/vendor/crypto/index.ts'
 
 const route = (port, realm_id = 'one') => ({ realm_id, endpoint: 'https://127.0.0.1:' + port })
@@ -64,6 +64,24 @@ test('only the explicit profile is used, with durable pinning and endpoint-bound
   await assert.rejects(resolveRealmStorage(home, [alternate]), IdentityInvalidError)
   await assert.rejects(resolveRealmStorage(home, [main, alternate]), IdentityInvalidError)
   await assert.rejects(resolveRealmStorage(home, [{ ...main, ca_pem: 'changed' }]), IdentityInvalidError)
+})
+
+test('a paired node can never adopt or become an unrelated local identity', async t => {
+  const home = await temporaryHome(t)
+  const primary = await resolveRealmStorage(home, [route(9100)])
+  const unrelated = await resolveRealmStorage(home, [route(9101, 'other')])
+  const node = { ...route(9102, 'node'), identity_realm: 'one' }
+  const pair = (r = node, owner = primary.identities, granted = true) =>
+    resolveRealmStorage(home, [r], undefined, granted, owner)
+  await assert.rejects(pair(node, primary.identities, false), NodeGrantPending)
+  await assert.rejects(pair(node, unrelated.identities), IdentityInvalidError)
+  await assert.rejects(pair({ ...node, realm_id: 'other' }), IdentityInvalidError)
+  const joined = await pair()
+  assert.ok(joined.identities === primary.identities)
+  assert.ok(!existsSync(join(joined.realm, 'device.key')) && !existsSync(join(joined.realm, 'device.json')))
+  await assert.rejects(pair({ ...node, identity_realm: 'other' }, unrelated.identities), IdentityInvalidError)
+  await assert.rejects(resolveRealmStorage(home, [route(9102, 'node')]), IdentityInvalidError)
+  assert.ok((await pair(node, primary.identities, false)).identities === primary.identities)
 })
 
 test('a partial pair, wrong key, orphan trust list or deleted bound identity fails closed', async t => {

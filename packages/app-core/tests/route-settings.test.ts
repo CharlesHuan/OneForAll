@@ -4,7 +4,7 @@ import { strings } from '../src/locales/i18n'
 import { RemoteServerApi } from '../src/services/api'
 import { LoginFlow } from '../src/services/login/login-flow'
 import { pairedUpdate } from '../src/services/native-routes'
-import { encodeRouteFile, exportRouteFile, parseRouteFile, pickRouteFile } from '../src/services/route-file'
+import { encodeRouteFile, exportRouteFile, pairingRoutes, parseRouteFile, pickRouteFile } from '../src/services/route-file'
 import {
   activateRoutes, backupUrls, currentBackup, EMPTY_ROUTES, normalizeRoutes, orderedPaths, serverRouteFor, withPaths,
   ServerRoute, testRemoteUrl, type RouteSettings,
@@ -370,6 +370,40 @@ describe('Portable route settings', () => {
     await expect(session.request(send)).rejects.toThrow('denied')
     expect(send).not.toHaveBeenCalled()
     expect(native.request).not.toHaveBeenCalled()
+  })
+
+  it('admits a private built-in relay and rejects unclear or policy-bearing QR routes', () => {
+    const local = 'http://10.0.0.3:18090'
+    const table = [[0, 'relay', local], [1, 'public', backup]]
+    expect(pairingRoutes(local, JSON.stringify(table)).baseUrl).toBe(local)
+    for (const row of [[1, 'lan', 'https://10.0.0.3:18090'], [1, 'public', 'http://10.0.0.9:18090'],
+      [1, 'lan', backup + '/path/..'], [3, 'lan', primary], [1, 'lan', primary, { allow_http: true }],
+      [1, 'lan', 'https://backup.example.invalid.'], [1, 'unknown', primary]]) {
+      expect(() => pairingRoutes(local, JSON.stringify([...table, row]))).toThrow('INVALID_ROUTE_FILE')
+    }
+    expect(() => pairingRoutes(local, '{broken')).toThrow('INVALID_ROUTE_FILE')
+    const tls = 'https://10.0.0.3'
+    expect(() => pairingRoutes(tls, JSON.stringify([
+      [0, 'relay', tls], [1, 'lan', 'http://10.0.0.3:443'],
+    ]))).toThrow('INVALID_ROUTE_FILE')
+  })
+
+  it('imports four ordered QR paths while keeping the primary sign-in and backup separate', () => {
+    const otherLan = 'http://10.0.0.18:18090'
+    const list = [[1, 'lan', otherLan], [0, 'lan', lan], [1, 'public', backup], [0, 'zerotier', primary]]
+    const settings = pairingRoutes(primary, JSON.stringify(list))
+    expect(settings).toMatchObject(routes)
+    expect(settings.paths?.map(p => [p.url, p.realm, p.anchor, p.overlay])).toEqual([
+      [otherLan, 'r0', false, false], [lan, 'main', false, false],
+      [backup, 'r0', true, false], [primary, 'main', true, true],
+    ])
+    expect(backupUrls(settings)).toEqual([backup])
+    expect(() => pairingRoutes(backup, JSON.stringify(list))).toThrow()
+    expect(() => pairingRoutes(primary, JSON.stringify([...list, list[1]]))).toThrow()
+    expect(() => pairingRoutes(primary, JSON.stringify([...list, [1, 'lan', 'http://bad.example.org']]))).toThrow()
+    const embeddedUser = new URL(lan)
+    embeddedUser.username = 'demo'
+    expect(() => pairingRoutes(primary, JSON.stringify([...list, [0, 'lan', embeddedUser.href]]))).toThrow()
   })
 
   it('keeps Hub route priority and separate registrations without importing a trust anchor', () => {

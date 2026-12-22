@@ -335,9 +335,10 @@ export function startBrowseTracking(): () => void {
       },
       items: latestAttention.items,
       digest: latestAttention.digest,
-      shouldNotifyItem: latestAttention.supported
-        ? undefined
-        : item => item.mode === 'agent' && watchedSessions.has(item.sessionId),
+      shouldNotifyItem: item => {
+        if (item.workspaceId && memory.mutedProjects?.includes(JSON.stringify([device.deviceId, item.workspaceId]))) return false
+        return latestAttention.supported || (item.mode === 'agent' && watchedSessions.has(item.sessionId))
+      },
     })
   }
 

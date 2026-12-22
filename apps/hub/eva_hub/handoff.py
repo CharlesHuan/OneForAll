@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 from typing import Any
 
-from .chats import ChatStore
+from .chats import CHAT_ID_RE, VALID_SOURCES, ChatStore, now_ts
 from .memory_bridge import MemoryBridge
 
 
@@ -159,6 +160,8 @@ def _budget(data: dict, maximum: int) -> None:
             entry[key] = _text(entry[key], 200)
     if size() > maximum:
         memory.pop("notes", None)
+    if size() > maximum and "workspace" in data:
+        data["workspace"] = {"state": "review", "issues": ["increase_context_budget"]}
     if size() > maximum:
         for key in ("title", "project", "summary", "handoff_notes", "recent"):
             chat.pop(key, None)
@@ -166,8 +169,94 @@ def _budget(data: dict, maximum: int) -> None:
                 break
 
 
-def get_context(chats: ChatStore, memory: MemoryBridge | None, arguments: dict[str, Any]) -> dict[str, Any]:
-    text_fields = {"query": 200, "project": 240, "chat_key": 260}
+def save_workspace(chats: ChatStore, owner: str, arguments: dict) -> dict:
+    """Only store explicit owner-reported metadata. Never execute Git against a supplied path."""
+    required = {"project_id", "source", "directory", "branch", "commit", "changes", "access", "agent_ready"}
+    if arguments.keys() - {"local_group"} != required:
+        raise ValueError("Incomplete workspace snapshot")
+    for field in ("directory", "branch", "commit", "project_id", "source", "local_group"):
+        value = arguments.get(field, "")
+        if (not isinstance(value, str) or len(value) > (512 if field == "directory" else 128)
+                or any(ord(c) < 32 for c in value) or _SENSITIVE.search(value)):
+            raise ValueError("Invalid workspace metadata")
+    project_id, source = arguments["project_id"], arguments["source"]
+    directory = arguments["directory"].replace("\\", "/")
+    # Interpret the device's path without resolving it on the Hub filesystem.
+    # The source machine can run a different OS from this server.
+    path = PurePosixPath(directory) if directory.startswith("/") else PureWindowsPath(directory)
+    if (not CHAT_ID_RE.fullmatch(project_id) or source not in VALID_SOURCES
+            or not path.is_absolute() or len(path.parts) < 2 or directory.startswith("//")
+            or any(c in directory for c in "?#")
+            or (isinstance(path, PureWindowsPath) and any(":" in part for part in path.parts[1:]))
+            or any(part in (".", "..") for part in directory.split("/"))
+            or not re.fullmatch(r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", arguments["commit"])
+            or not re.fullmatch(r"[\w./-]*", arguments["branch"])
+            or type(arguments["changes"]) is not int or not 0 <= arguments["changes"] <= 10_000_000
+            or arguments["access"] not in ("read", "write", "denied") or type(arguments["agent_ready"]) is not bool):
+        raise ValueError("Invalid workspace metadata")
+    local = arguments.get("local_group", "").strip()
+    payload = {field: arguments[field] for field in required - {"project_id", "source"}}
+    captured = now_ts()
+    key = (project_id, owner, source)
+    with chats.db.transaction() as db:
+        row = db.execute("SELECT project FROM chat_workspaces WHERE project_id=? AND owner_id=? AND source=?", key).fetchone()
+        if not row:
+            # New computers may not yet have a thread. Bind only the invoking device,
+            # with an explicit local group and an existing administrator-created ID.
+            if (not local or not db.execute("SELECT 1 FROM chat_workspaces WHERE project_id=?", (project_id,)).fetchone()
+                    or db.execute("SELECT 1 FROM chat_workspaces WHERE owner_id=? AND source=? AND project=?",
+                                  (owner, source, local)).fetchone()):
+                raise ValueError("Check the mapped project and local Agent group before reporting this workspace")
+            db.execute("INSERT INTO chat_workspaces(project_id,owner_id,source,project) VALUES(?,?,?,?)", (*key, local))
+        elif local and row[0] != local:
+            raise ValueError("The local Agent group does not match")
+        db.execute("""UPDATE chat_workspaces SET checkpoint=?,captured_at=?
+                      WHERE project_id=? AND owner_id=? AND source=?""", (json.dumps(payload), captured, *key))
+    return {"project_id": project_id, "source": source, "captured_at": captured}
+
+
+def workspace_check(chats: ChatStore, chat: dict, owner: str, target: str) -> dict:
+    """A comparison of checkpoints, never a live assertion about permissions or file contents."""
+    issues = []
+    report = {"project_id": chat["project_id"], "target_agent": target, "issues": issues,
+              "reference_only": True, "state": "reported", "files_transferred": False}
+    if chat["completeness"] != "full" or not chat["snapshot_verified"]:
+        issues.append("context_unverified")
+    with chats.db.connect() as db:
+        db.execute("BEGIN")
+        for side, device, agent in (("source", chat["owner_id"], chat["source"]), ("target", owner, target)):
+            row = db.execute("""SELECT project,checkpoint,captured_at FROM chat_workspaces
+                                WHERE project_id=? AND owner_id=? AND source=?""",
+                             (chat["project_id"], device, agent)).fetchone()
+            if not row or (side == "source" and row["project"] != chat["project"]):
+                issues.append(side + "_unmapped")
+                continue
+            if not row["checkpoint"]:
+                issues.append(side + "_missing")
+                continue
+            item = json.loads(row["checkpoint"])
+            if side == "source":
+                item.pop("directory")  # Paths are only returned to the owning device.
+            elif not item["agent_ready"] or item["access"] != "write":
+                issues.append("target_agent_or_permission")
+            if item["changes"]:
+                issues.append(side + "_dirty")
+            if not item["branch"]:
+                issues.append(side + "_detached")
+            if row["captured_at"] < (chat["updated_at"] if side == "source" else now_ts() - 900):
+                issues.append(side + "_stale")
+            report[side] = dict(item, captured_at=row["captured_at"])
+    if "source" in report and "target" in report:
+        for field in ("branch", "commit"):
+            if report["source"][field] != report["target"][field]:
+                issues.append(field + "_mismatch")
+    if issues:
+        report["state"] = "review"
+    return report
+
+
+def get_context(chats: ChatStore, memory: MemoryBridge | None, arguments: dict[str, Any], owner: str = "") -> dict[str, Any]:
+    text_fields = {"query": 200, "project": 240, "chat_key": 260, "project_id": 128, "target_source": 32}
     numbers = {"recent_limit": (0, 12, 6), "max_chars": (2000, 24000, 9000)}
     if arguments.keys() - text_fields.keys() - numbers.keys() - {"include_memory"}:
         raise ValueError("Unsupported context parameter")
@@ -182,21 +271,29 @@ def get_context(chats: ChatStore, memory: MemoryBridge | None, arguments: dict[s
     if type(arguments.get("include_memory", True)) is not bool:
         raise ValueError("Invalid include_memory")
     query, project, key = (arguments.get(k, "").strip() for k in ("query", "project", "chat_key"))
-    if not any((key, project, query)):
+    project_id = arguments.get("project_id", "").strip()
+    if project_id and not CHAT_ID_RE.fullmatch(project_id):
+        raise ValueError("Invalid project ID")
+    target = arguments.get("target_source", "")
+    if target and target not in VALID_SOURCES:
+        raise ValueError("Invalid target agent")
+    if not any((key, project, query, project_id)):
         raise ValueError("Specify a chat_key, project or query")
     count = arguments.get("recent_limit", 6)
     selected = chats.get_chat(key, recent_limit=count) if key else None
     if selected:
-        if project and project != selected["project"]:
+        if (project and project != selected["project"]) or (project_id and project_id != selected["project_id"]):
             raise ValueError("The selected chat is outside this project")
-        project = selected["project"]
+        project_id = selected["project_id"]
+        project = selected["project"] if not project_id else ""
     # A user-selected thread wins even if the optional topic doesn't occur in it.
     matches = []
-    if project or query:
-        matches = chats.list_chats(query=query, project=project, archived="active", limit=5)["items"]
+    if project or project_id or query:
+        matches = chats.list_chats(query=query, project=project, project_id=project_id, archived="active", limit=5)["items"]
     if not selected and matches:
         selected = chats.get_chat(matches[0]["chat_key"], recent_limit=count)
-        if selected["archived"] or (project and selected["project"] != project):
+        if (selected["archived"] or (project and selected["project"] != project)
+                or (project_id and selected["project_id"] != project_id)):
             raise ValueError("Chat list changed. Retry the request.")
     result: dict[str, Any] = {
         "reference_only": True, "truncated": False, "related_chats": [],
@@ -227,6 +324,8 @@ def get_context(chats: ChatStore, memory: MemoryBridge | None, arguments: dict[s
             msg["content"] = _text(msg["content"], 2000)
             brief["recent"].append(msg)
         result["chat"] = brief
+        if selected["project_id"] and owner:
+            result["workspace"] = workspace_check(chats, selected, owner, target or selected["source"])
         for hit in matches:
             if hit["chat_key"] == selected["chat_key"]:
                 continue
@@ -238,6 +337,6 @@ def get_context(chats: ChatStore, memory: MemoryBridge | None, arguments: dict[s
             if len(result["related_chats"]) == 3:
                 break
     result["memory"] = _memory(memory if arguments.get("include_memory", True) else None,
-                               query or project[:200])
+                               query or (project_id or project)[:200])
     _budget(result, arguments.get("max_chars", 9000))
     return result

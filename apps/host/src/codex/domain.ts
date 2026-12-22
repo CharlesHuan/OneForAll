@@ -157,6 +157,7 @@ export class CodexRemoteDomain {
     threadId => this.callUpstream('thread/unsubscribe', { threadId }),
     threadId => {
       this.threadGoals.delete(threadId)
+      this.permissionPresets.delete(threadId)
       for (const threads of this.peerThreads.values()) threads.delete(threadId)
     },
     error => this.logger.warn('Codex thread release could not be confirmed', { code: errorCode(error) }),
@@ -165,7 +166,7 @@ export class CodexRemoteDomain {
   private readonly turnOwners = new Map<string, ActiveTurnOwner>()
   private readonly turnWatchdogs = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly approvals = new Map<string, PendingApproval>()
-  private readonly permissionPresets = new Map<string, CodexPermissionPreset>()
+  private readonly permissionPresets = new Map<string, { preset: CodexPermissionPreset; selectedBy?: string }>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
   private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
   private readonly detachedApprovalGraceMs: number
@@ -491,7 +492,7 @@ export class CodexRemoteDomain {
       if (extractThread(result)?.id === undefined) {
         throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid thread.')
       }
-      this.rememberPermission(extractThread(result)!.id as string, result)
+      this.rememberPermission(extractThread(result)!.id as string, result, permission.fullAccess ? connectionId : undefined)
       return result
     }
 
@@ -533,7 +534,7 @@ export class CodexRemoteDomain {
       return {
         ...page,
         ...(activeTurnId === undefined ? {} : { activeTurnId }),
-        permissionPreset: this.permissionPresets.get(threadId!) ?? null,
+        permissionPreset: this.permissionPresets.get(threadId!)?.preset ?? null,
       }
     }
     if (call.method === 'dsh/sessionAttachment') {
@@ -653,11 +654,18 @@ export class CodexRemoteDomain {
       : undefined
     try {
       const permission = codexPermission(call.params, this.allowFullAccess)
+      // DSH Remote rpc-handlers.ts / sanitizers.ts (6824dfd1, MIT) omit overrides
+      // when continuing a thread. Only inherit an explicit choice confirmed on
+      // this connection. A desktop setting or a different peer is not a grant.
+      const selection = threadId === undefined ? undefined : this.permissionPresets.get(threadId)
+      const inherit = this.allowFullAccess && attached && threadId !== undefined
+        && call.params.permissionPreset === undefined
+        && selection?.selectedBy === connectionId
       const upstreamParams = call.method === 'thread/resume' && allowedThread !== undefined
         ? {
             ...permission.params,
             ...(allowedThread.cwd === undefined ? {} : { cwd: allowedThread.cwd }),
-            ...codexThreadPermissionParams(permission.fullAccess),
+            ...(inherit ? {} : codexThreadPermissionParams(permission.fullAccess)),
             excludeTurns: true,
           }
         : call.method === 'thread/fork' && allowedThread !== undefined
@@ -671,7 +679,7 @@ export class CodexRemoteDomain {
           ? {
               ...permission.params,
               ...(allowedThread?.cwd === undefined ? {} : { cwd: allowedThread.cwd }),
-              ...codexTurnPermissionParams(permission.fullAccess, allowedThread?.cwd),
+              ...(inherit ? {} : codexTurnPermissionParams(permission.fullAccess, allowedThread?.cwd)),
             }
           : permission.params
       let result: unknown
@@ -704,7 +712,8 @@ export class CodexRemoteDomain {
       if (call.method === 'thread/resume' || call.method === 'thread/fork') {
         const resultId = extractThread(result)?.id
         if (typeof resultId === 'string') {
-          this.rememberPermission(resultId, result)
+          const stillSelected = inherit && resultId === threadId && this.permissionPresets.get(resultId)?.selectedBy === connectionId
+          this.rememberPermission(resultId, result, stillSelected ? connectionId : undefined)
           if (call.params.permissionPreset !== undefined) await this.publishPermission(resultId, result)
         }
       }
@@ -784,6 +793,9 @@ export class CodexRemoteDomain {
     const bridge = this.peers.get(connectionId)
     if (bridge !== undefined) this.peers.delete(connectionId)
     this.peerDeviceIds.delete(connectionId)
+    for (const selection of this.permissionPresets.values()) {
+      if (selection.selectedBy === connectionId) delete selection.selectedBy
+    }
     for (const [threadId, owner] of this.turnOwners) {
       if (owner.connectionId !== connectionId) continue
       this.turnOwners.delete(threadId)
@@ -1052,7 +1064,8 @@ export class CodexRemoteDomain {
       if (name !== undefined && name.trim().length > 0) this.rememberThreadMeta(threadId, { name })
     }
     if (message.method === 'thread/settings/updated' && threadId !== undefined) {
-      this.rememberPermission(threadId, message.params)
+      const current = this.permissionPresets.get(threadId)
+      this.rememberPermission(threadId, message.params, current?.selectedBy)
     }
     if (message.method === 'thread/closed' && threadId !== undefined) {
       const releasing = this.threadLifecycle.isReleasing(threadId)
@@ -1402,10 +1415,11 @@ export class CodexRemoteDomain {
     }
   }
 
-  private rememberPermission(threadId: string, value: unknown): void {
+  private rememberPermission(threadId: string, value: unknown, selectedBy?: string): void {
     const preset = codexPermissionPresetFromResponse(value)
     if (preset === undefined) this.permissionPresets.delete(threadId)
-    else this.permissionPresets.set(threadId, preset)
+    else this.permissionPresets.set(threadId, preset === 'danger-full-access' && this.allowFullAccess &&
+      selectedBy !== undefined && this.peers.has(selectedBy) ? { preset, selectedBy } : { preset })
   }
 
   private async changeThreadPermission(
@@ -1423,6 +1437,8 @@ export class CodexRemoteDomain {
       }
     }
     const permission = codexPermission(params, this.allowFullAccess)
+    // Stop inheriting the previous choice even if the new request fails.
+    this.permissionPresets.delete(threadId)
     const settings: Record<string, unknown> = {
       ...codexTurnPermissionParams(permission.fullAccess, allowed.cwd),
       ...(params.model === undefined ? {} : { model: params.model }),
@@ -1433,18 +1449,10 @@ export class CodexRemoteDomain {
       await this.callUpstream('thread/settings/update', { threadId, ...settings })
       assertCanMutate()
       result = { thread: allowed.thread, ...settings, sandbox: settings.sandboxPolicy }
-    } catch (error) {
+    } catch {
       assertCanMutate()
-      // Threads created in this App Server process may not be persisted yet;
-      // the resume contract rejects them even though the thread is usable.
-      // Treating that as a loaded thread keeps new-session permission changes
-      // working while genuine upstream failures still fail closed.
-      if (isUnpersistedThreadError(error)) {
-        return { thread: allowed.thread, ...settings, sandbox: settings.sandboxPolicy }
-      }
-      // Unloaded threads and older App Servers still use the resume contract.
-      // The resume contract also rejects threads created in this App Server
-      // process before their rollout file exists; those threads are usable.
+      // Follow DSH Remote's changeThreadPermission. An unpersisted draft can
+      // reject both operations. Never report an unconfirmed change as applied.
       try {
         result = await this.callUpstream('thread/resume', {
           ...permission.params,
@@ -1452,13 +1460,8 @@ export class CodexRemoteDomain {
           ...codexThreadPermissionParams(permission.fullAccess),
           excludeTurns: true,
         })
+      } finally {
         assertCanMutate()
-      } catch (resumeError) {
-        assertCanMutate()
-        if (isUnpersistedThreadError(resumeError)) {
-          return { thread: allowed.thread, ...settings, sandbox: settings.sandboxPolicy }
-        }
-        throw resumeError
       }
       await this.assertResultThreadAllowed(result)
       assertCanMutate()
@@ -1468,16 +1471,16 @@ export class CodexRemoteDomain {
         result = { ...(isRecord(result) ? result : {}), ...settings, sandbox: settings.sandboxPolicy }
       }
     }
-    await this.publishPermission(threadId, result)
+    await this.publishPermission(threadId, result, permission.fullAccess ? connectionId : undefined)
     return result
   }
 
-  private async publishPermission(threadId: string, value: unknown): Promise<void> {
+  private async publishPermission(threadId: string, value: unknown, selectedBy?: string): Promise<void> {
     if (!this.available) return
     const source = isRecord(value) ? value : {}
     const threadSettings = { approvalPolicy: source.approvalPolicy, sandboxPolicy: source.sandboxPolicy ?? source.sandbox }
     const params = { threadId, threadSettings }
-    this.rememberPermission(threadId, params)
+    this.rememberPermission(threadId, params, selectedBy)
     await this.publishToThread(threadId, { method: 'thread/settings/updated', params })
   }
 
@@ -2850,12 +2853,6 @@ function maskId(value: string): string {
 
 function isActiveWriterMessage(message: string): boolean {
   return message.toLowerCase().includes('active writer')
-}
-
-function isUnpersistedThreadError(error: unknown): boolean {
-  return error instanceof RpcError
-    && error.code === 'CODEX_UPSTREAM_ERROR'
-    && error.message.toLowerCase().includes('not persisted yet')
 }
 
 function extractFrameTurnId(params: unknown): string | undefined {

@@ -4,7 +4,7 @@ Design invariants:
 1. All secret payloads are stored strictly on the server, encrypted per-record
    with AES-256-GCM + AAD(entry_id, version). No client-side vault file exists.
 2. MCP never exposes a bulk secret export. Every read requires a live approved device
-   with `vault_read`, a non-empty reason, per-entry `access_policy == 'device_read'`,
+   with `vault_read`, a non-empty reason, direct access or a one-time scoped read,
    sliding-window rate limiting, and writes an immutable audit log.
 3. Non-admin MCP clients cannot downgrade a `proxy_only` entry to `device_read`.
 4. Every update snapshots the prior encrypted version into `vault_versions` for 1-click rollback.
@@ -13,17 +13,16 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
-import time
-from collections import deque
 from typing import Any
 
+from . import vault_access
 from .crypto import VaultCipher
 from .db import Database
 from .devices import now_ts, write_audit
+from .rate_limit import RateLimiter
 
 
-VALID_POLICIES = ("device_read", "proxy_only", "catalog_only")
+VALID_POLICIES = ("device_read", "proxy_only", "catalog_only", "scoped")
 VALID_STATES = ("active", "unverified", "historical")
 DEFAULT_CATEGORIES = (
     "服务器与 SSH",
@@ -86,21 +85,13 @@ class VaultManager:
         self.db = db
         self.cipher = cipher
         self.read_limit_per_min = max(1, int(read_limit_per_min))
-        self._rate_lock = threading.Lock()
-        self._read_windows: dict[str, deque[float]] = {}
+        self._reads = RateLimiter()
 
     def _allow_read(self, actor_id: str) -> bool:
-        now = time.monotonic()
-        with self._rate_lock:
-            q = self._read_windows.setdefault(actor_id, deque())
-            while q and now - q[0] > 60.0:
-                q.popleft()
-            if len(q) >= self.read_limit_per_min:
-                return False
-            q.append(now)
-            return True
+        return not self._reads.exceeded((actor_id, "vault_read"), self.read_limit_per_min, 60.0)
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, *, device_id: str | None = None) -> dict[str, Any]:
+        source, params = vault_access.catalog(device_id)
         with self.db.connect() as conn:
             row = conn.execute(
                 """SELECT COUNT(*) AS total,
@@ -109,13 +100,15 @@ class VaultManager:
                           SUM(CASE WHEN archived=0 AND access_policy='device_read' THEN 1 ELSE 0 END) AS device_read,
                           SUM(CASE WHEN archived=0 AND access_policy='proxy_only' THEN 1 ELSE 0 END) AS proxy_only,
                           SUM(CASE WHEN archived=0 AND access_policy='catalog_only' THEN 1 ELSE 0 END) AS catalog_only,
+                          SUM(CASE WHEN archived=0 AND access_policy='scoped' THEN 1 ELSE 0 END) AS scoped,
                           MAX(updated_at) AS latest_update
-                   FROM vault_entries"""
+                   FROM """ + source, params
             ).fetchone()
             cats = [
                 {"category": r[0], "count": r[1]}
                 for r in conn.execute(
-                    "SELECT category, COUNT(*) FROM vault_entries WHERE archived=0 GROUP BY category ORDER BY COUNT(*) DESC, category"
+                    "SELECT category, COUNT(*) FROM " + source +
+                    " WHERE archived=0 GROUP BY category ORDER BY COUNT(*) DESC, category", params
                 )
             ]
         return {
@@ -126,6 +119,7 @@ class VaultManager:
                 "device_read": row["device_read"] or 0,
                 "proxy_only": row["proxy_only"] or 0,
                 "catalog_only": row["catalog_only"] or 0,
+                "scoped": row["scoped"] or 0,
             },
             "latest_update": row["latest_update"],
             "categories": cats,
@@ -142,6 +136,7 @@ class VaultManager:
         policy: str = "",
         verified_state: str = "",
         include_archived: bool = False,
+        device_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -165,27 +160,37 @@ class VaultManager:
             clauses.append("verified_state = ?")
             params.append(verified_state)
 
+        source, auth_params = vault_access.catalog(device_id)
         with self.db.connect() as conn:
             where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = conn.execute(
-                "SELECT * FROM vault_entries" + where + " ORDER BY updated_at DESC, name COLLATE NOCASE",
-                params,
+                "SELECT * FROM " + source + where + " ORDER BY updated_at DESC, name COLLATE NOCASE",
+                (*auth_params, *params),
             ).fetchall()
 
         terms = [t.casefold() for t in query.split()[:10] if t.strip()]
-        items = [_meta_from_row(r) for r in rows]
+        items = []
+        for row in rows:
+            item = _meta_from_row(row)
+            if device_id is not None and row["access_policy"] == "scoped":
+                # Exclude account names, notes and aliases before matching any search terms.
+                item = {k: item[k] for k in ("id", "name", "project", "category", "target", "access_policy", "updated_at")}
+                item.update(permission=row["permission"], expires_at=row["grant_until"])
+                if row["permission"] == "use":
+                    item["operation"] = vault_access.ACTION
+            items.append(item)
         if terms:
             scored: list[tuple[int, dict[str, Any]]] = []
             for item in items:
                 haystack = " ".join(
                     [
                         item["name"],
-                        " ".join(item["aliases"]),
+                        " ".join(item.get("aliases", [])),
                         item["category"],
                         item["project"],
-                        item["username"],
+                        item.get("username", ""),
                         item["target"],
-                        item["notes_public"],
+                        item.get("notes_public", ""),
                         item["id"],
                     ]
                 ).casefold()
@@ -193,7 +198,7 @@ class VaultManager:
                     # Rank exact name / alias prefix matches higher.
                     score = 0
                     name_low = item["name"].casefold()
-                    alias_lows = [a.casefold() for a in item["aliases"]]
+                    alias_lows = [a.casefold() for a in item.get("aliases", [])]
                     for t in terms:
                         if name_low == t or t in alias_lows:
                             score += 10
@@ -241,9 +246,82 @@ class VaultManager:
                 )
             ]
         detail = _meta_from_row(row)
+        if row["access_policy"] == "scoped":
+            with self.db.connect() as conn:
+                detail["grants"] = [dict(g) for g in conn.execute(
+                    """SELECT g.device_id, g.permission, g.expires_at, COALESCE(NULLIF(d.alias,''),d.name) AS name
+                       FROM vault_grants g JOIN devices d ON g.device_id=d.id
+                       WHERE entry_id=? AND entry_version=? AND g.expires_at>? AND d.status='approved' AND device_rev=d.rev
+                       ORDER BY g.expires_at""", (entry_id, row["version"], now_ts()))]
+            detail["supports_action"] = vault_access.supports_action(row["project"], row["target"])
         detail["versions"] = versions
         detail["recent_audit"] = audits
         return detail
+
+    def grant(self, entry_id: str, data: dict, ip: str) -> dict:
+        with self.db.transaction() as conn:
+            expires = vault_access.set_grant(conn, entry_id, data)
+        write_audit(self.db, actor_type="admin_web", actor_id="admin", actor_name="管理员", ip=ip,
+                    category="vault", action="grant_" + data["permission"], target_id=entry_id,
+                    reason=f"device={data['device_id']} expires={expires}")
+        return {"ok": True, "expires_at": expires}
+
+    def verify_restored_ciphertexts(self, ip: str) -> dict:
+        """Post-restore, verify current and historical envelopes without returning decrypted fields."""
+        checked = 0
+        try:
+            with self.db.connect() as conn:
+                for row in conn.execute("""
+                    SELECT id, version, secret_ciphertext, secret_nonce FROM vault_entries
+                    WHERE has_secret=1 OR secret_ciphertext IS NOT NULL OR secret_nonce IS NOT NULL UNION ALL
+                    SELECT entry_id, version, secret_ciphertext, secret_nonce FROM vault_versions
+                    WHERE secret_ciphertext IS NOT NULL OR secret_nonce IS NOT NULL
+                    OR json_extract(meta_snapshot,'$.has_secret')=1"""):
+                    self.cipher.decrypt_secret(*row)
+                    checked += 1
+        except Exception:
+            write_audit(self.db, actor_type="admin_web", actor_id="admin", actor_name="管理员", ip=ip,
+                        category="vault", action="verify_restore", status="error")
+            raise ValueError("密文校验失败，请检查恢复的数据库与主密钥是否匹配。") from None
+        write_audit(self.db, actor_type="admin_web", actor_id="admin", actor_name="管理员", ip=ip,
+                    category="vault", action="verify_restore", reason=f"checked={checked}")
+        return {"ok": True, "checked": checked}
+
+    def use(self, data: dict, *, actor_id: str, actor_name: str, ip: str = "", agent: str = "") -> dict:
+        try:
+            request = vault_access.UseRequest.model_validate(data)
+        except ValueError:
+            raise ValueError("仅支持指定项目和目标的 GitHub Actions 状态查询。") from None
+        return self._scoped(request.id, actor_id, actor_name, ip, agent,
+                            request.project, request.target, "use", request.reason)
+
+    def _scoped(self, entry_id, actor_id, actor_name, ip, agent, project, target, permission, reason):
+        if not isinstance(entry_id, str) or not isinstance(reason, str) or not reason.strip():
+            raise ValueError("需要条目编号和用途。")
+        # The audit records the exact operation rather than user-provided text or remote responses.
+        audit = dict(actor_type="device", actor_id=actor_id, actor_name=actor_name, ip=ip, agent=agent,
+                     category="vault", action="scoped_" + permission, target_id=entry_id,
+                     reason=vault_access.ACTION if permission == "use" else "one_time_read")
+        if not self._allow_read(actor_id):
+            write_audit(self.db, **audit, status="rate_limited")
+            raise OverflowError("访问过于频繁。")
+        try:
+            with self.db.transaction() as conn:
+                row = vault_access.authorized_entry(conn, device_id=actor_id, entry_id=entry_id, project=project,
+                                                    target=target, permission=permission)
+                secret = self.cipher.decrypt_secret(row["id"], row["version"], row["secret_ciphertext"], row["secret_nonce"])
+            if permission == "use":
+                result = vault_access.github_status(project, target, secret)
+            else:
+                result = {"entry": _meta_from_row(row), "secret": secret, "security_notice": SECURITY_NOTICE}
+        except PermissionError:
+            write_audit(self.db, **audit, status="denied")
+            raise PermissionError("未获对应设备、项目、地址和操作的有效授权。") from None
+        except Exception:
+            write_audit(self.db, **audit, status="error")
+            raise ValueError("受控操作失败，请管理员核对凭据、仓库权限及网络。") from None
+        write_audit(self.db, **audit, status="ok")
+        return result
 
     def read_secret(
         self,
@@ -255,14 +333,20 @@ class VaultManager:
         ip: str = "",
         agent: str = "",
         reason: str = "",
+        project: str = "",
+        target: str = "",
     ) -> dict[str, Any]:
         is_admin = actor_type == "admin_web"
+        if not isinstance(entry_id, str) or not isinstance(reason, str):
+            raise ValueError("需要条目编号和用途。")
         clean_reason = (reason or "").strip()[:300]
         if not is_admin and not clean_reason:
             raise ValueError("A non-empty reason is required for audited secret access.")
 
         with self.db.connect() as conn:
             row = conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone()
+        if not is_admin and row and row["access_policy"] == "scoped":
+            return self._scoped(entry_id, actor_id, actor_name, ip, agent, project, target, "read", clean_reason)
         if not row:
             raise LookupError("Vault entry not found.")
 
@@ -358,6 +442,7 @@ class VaultManager:
         ip: str = "",
         agent: str = "",
         is_admin: bool = False,
+        confirm_policy: bool = False,
     ) -> dict[str, Any]:
         entry_id = str(data.get("id") or "").strip()
         name = str(data.get("name") or "").strip()[:140]
@@ -375,6 +460,12 @@ class VaultManager:
         policy = str(data.get("access_policy") or "device_read").strip()
         if policy not in VALID_POLICIES:
             raise ValueError(f"access_policy must be one of {VALID_POLICIES}.")
+        if policy == "scoped":
+            if not is_admin:
+                raise PermissionError("只有管理员可以设置按需授权。")
+            if project != str(data.get("project") or "").strip() or target != str(data.get("target") or "").strip():
+                raise ValueError("请检查项目和目标长度。")
+            vault_access.validate_scope(project, target)
         change_reason = str(data.get("reason") or "").strip()[:300]
 
         secret_supplied = "secret" in data and data["secret"] is not None
@@ -397,6 +488,13 @@ class VaultManager:
                 conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone() if entry_id else None
             )
             if existing:
+                if existing["access_policy"] == "scoped" and not is_admin:
+                    raise PermissionError("只有管理员可以修改按需授权的凭据。")
+                if existing["access_policy"] == "scoped" and policy != "scoped" and not confirm_policy:
+                    raise PermissionError("取消按需授权前请再次输入管理员口令。")
+                if (policy == "scoped" and existing["has_secret"] and not secret_supplied
+                        and (existing["target"] != target or existing["project"] != project)):
+                    raise ValueError("更换项目或目标时请重新填写凭据，避免把旧凭据转给其他服务。")
                 expected_version = data.get("expected_version")
                 if expected_version is not None and int(expected_version) != existing["version"]:
                     raise RuntimeError("version_conflict")
@@ -407,6 +505,7 @@ class VaultManager:
                     if policy == "device_read" and existing["access_policy"] != "device_read":
                         raise PermissionError("Only administrator can upgrade access_policy to device_read.")
                 new_version = existing["version"] + 1
+                conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
                 # Snapshot old version before mutating.
                 conn.execute(
                     """INSERT INTO vault_versions
@@ -535,6 +634,7 @@ class VaultManager:
                 raise LookupError("Target version not found.")
 
             new_version = cur["version"] + 1
+            conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
             conn.execute(
                 """INSERT INTO vault_versions
                    (entry_id, version, secret_ciphertext, secret_nonce, meta_snapshot, changed_at, changed_by, change_reason)
@@ -604,15 +704,18 @@ class VaultManager:
         return True
 
     def import_catalog_rows(self, rows: list[dict[str, Any]], *, actor_name: str = "import", ip: str = "") -> dict[str, Any]:
-        """Idempotently import existing catalog.json entries (78 legacy entries) into EVA Hub vault."""
+        """Import legacy entries idempotently. Never replace scoped records through a bulk import."""
         created = 0
         updated = 0
         skipped = 0
         with self.db.connect() as conn:
-            existing_map = {
-                (r["name"], r["username"]): r["id"]
-                for r in conn.execute("SELECT id, name, username FROM vault_entries")
-            }
+            existing_map = {}
+            protected = set()
+            for r in conn.execute("SELECT id,name,username,access_policy FROM vault_entries"):
+                key = (r["name"], r["username"])
+                existing_map[key] = r["id"]
+                if r["access_policy"] == "scoped":
+                    protected.add(key)
 
         for row in rows:
             if not isinstance(row, dict):
@@ -624,6 +727,9 @@ class VaultManager:
                 continue
             username = str(row.get("account") or row.get("username") or "").strip()
             key = (name, username)
+            if key in protected or row.get("access_policy") == "scoped":
+                skipped += 1
+                continue
             state_str = str(row.get("state") or "")
             if "历史" in state_str:
                 verified = "historical"

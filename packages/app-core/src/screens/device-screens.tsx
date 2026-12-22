@@ -31,7 +31,8 @@ import { monoFontFamily, tabularNumsStyle } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useResponsiveLayout } from '../ui/responsive'
 import { useThemedStyles } from '../ui/use-themed-styles'
-import { strings as zhCN } from '../locales/i18n'
+import { strings as zhCN, getActiveLanguage } from '../locales/i18n'
+import { orderedPaths, realmUrl } from '../services/server-route'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { DeviceRenameModal } from './device-rename-modal'
 import { ConnectionHero } from './connection-hero'
@@ -259,6 +260,7 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
             )
           })}
         </View>
+        <RouteDiagnostics />
         {failed && (
           <View style={styles.connectionError}>
             <Text style={styles.connectionErrorTitle}>{zhCN.devices.connectionInterrupted}</Text>
@@ -443,7 +445,43 @@ export function hasConnectionNetworkDetails(
     || stats.bytesReceived !== undefined
 }
 
-/** Read-only diagnostics shared by Host details and conversation information. */
+function RouteDiagnostics({ switchable = false }: { switchable?: boolean }) {
+  const attempts = useAppStore(s => s.routeAttempts)
+  const routes = useAppStore(s => s.routes)
+  const backups = useAppStore(s => s.enrolledBackups)
+  const active = useAppStore(s => s.activeRouteUrl)
+  const reconnect = useAppStore(s => s.reconnect)
+  const busy = useAppStore(s => !!s.busyAction || !!s.selectedSession?.running)
+  const styles = useThemedStyles(createStyles)
+  const zh = getActiveLanguage().startsWith('zh')
+  if (!attempts?.length) return null
+  const reasons = zh ? {
+    timeout: '超时', network: '网络连接失败', handshake: '加密握手失败', authorization: '需要重新授权',
+    trust: '身份不匹配', incompatible: '协议不兼容', offline: '电脑不在线', unavailable: '服务不可用',
+    unverified: '尚未确认同一台电脑在线',
+  } : {
+    timeout: 'Timed out', network: 'Network error', handshake: 'Handshake failed', authorization: 'Sign in again',
+    trust: 'Identity mismatch', incompatible: 'Incompatible protocol', offline: 'Host offline', unavailable: 'Unavailable',
+    unverified: 'Trusted host not confirmed online',
+  }
+  return <View style={styles.group}>
+    {orderedPaths(routes).map((path, index) => {
+      const attempt = attempts.find(a => a.number === index + 1)
+      const allowed = path.realm === 'main' || backups?.includes(realmUrl(routes, path.realm))
+      const current = active === path.url
+      const change = switchable && !busy && !current && allowed && routes.autoSwitch
+      const label = (zh ? '线路 ' : 'Route ') + (index + 1) + (path.overlay ? ' · ZeroTier' : path.realm === 'main' ? '' : ' · ' + (zh ? '节点' : 'Node'))
+      const stage = attempt && attempt.stage !== 'ready' ? zhCN.devices.connectionSteps[attempt.stage].title : ''
+      const result = attempt?.reason ? stage + ' · ' + reasons[attempt.reason]
+        : current ? (zh ? '已连接' : 'Connected') : (zh ? '未尝试' : 'Not tried')
+      return <KeyValue key={path.url} label={label}
+        value={result + (attempt ? ' · ' + attempt.duration + ' ms' : '') + (change ? (zh ? ' · 切换' : ' · Switch') : '')}
+        onPress={change ? () => { void reconnect({ preferredUrl: path.url }) } : undefined} />
+    })}
+  </View>
+}
+
+/** Diagnostics shared by Host details and conversation information. */
 export function DeviceConnectionInfo({ deviceId }: { deviceId?: string }) {
   const selectedId = useAppStore(state => state.selectedDevice?.deviceId)
   const connection = useAppStore(state => state.connection)
@@ -461,6 +499,7 @@ export function DeviceConnectionInfo({ deviceId }: { deviceId?: string }) {
   if (!isConnected) return <>
     <SectionTitle>{zhCN.devices.secureConnection}</SectionTitle>
     <KeyValue label={zhCN.devices.path} value={zhCN.status.disconnected} />
+    {selectedId === deviceId && <RouteDiagnostics />}
   </>
 
   const showNetworkDetails = hasConnectionNetworkDetails(connection.stats, networkDetails)
@@ -475,6 +514,7 @@ export function DeviceConnectionInfo({ deviceId }: { deviceId?: string }) {
       {connectionProbeOrder.length > 0 && <KeyValue label={zhCN.devices.probeOrder} value={probeOrderText(connectionProbeOrder)} />}
       <KeyValue label={zhCN.devices.encryption} value="Noise IK · ChaCha20-Poly1305" />
     </View>
+    <RouteDiagnostics switchable />
 
     {showNetworkDetails && (
       <View style={styles.networkDetails}>

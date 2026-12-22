@@ -111,7 +111,7 @@ export async function importPairing(oldHome: string, home: string, realm: string
     const routes = config.routes.filter(r => r.realm_id === realm && r.enabled)
     // An old URL alone cannot establish continuity for a changed CA, a
     // multi-origin realm, or a plaintext network endpoint.
-    requireMatch(routes.length === 1 && !routes[0].ca_pem)
+    requireMatch(routes.length === 1 && !routes[0].ca_pem && !routes[0].identity_realm)
     const url = new URL(routes[0].endpoint)
     requireMatch(url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
     const parent = join(home, 'realms')

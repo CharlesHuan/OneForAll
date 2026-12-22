@@ -15,10 +15,27 @@ import { parseAcpCall } from '../src/acp/method-policy.ts'
 import { CodexAppServerClient } from '../src/codex/app-server.ts'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from '../src/codex/desktop-groups.ts'
 import { CodexRemoteDomain, codexBinaryCandidates } from '../src/codex/domain.ts'
+import { RpcRouter } from '../src/rpc-router.ts'
+import { RpcError } from '../src/safe-error.ts'
+import { createRpcRequest, decodeMessage, encodeMessage, rpcErrorPayloadSchema } from '../src/vendor/protocol/index.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const logger = { info() {}, warn() {}, debug() {}, error() {} }
 const context = { connectionId: 'first', peerDeviceId: 'phone' }
+
+async function assertHostPolicyDenied(router, endpoint, method, params) {
+  const request = createRpcRequest(endpoint, { method, params })
+  const response = await router.handle(decodeMessage(encodeMessage(request)))
+  const wire = decodeMessage(encodeMessage(response))
+  assert.equal(wire.type, 'rpc.error')
+  assert.deepEqual(rpcErrorPayloadSchema.parse(wire.payload), {
+    requestId: request.id,
+    code: 'PERMISSION_DENIED',
+    details: { reason: 'host-policy' },
+    message: 'This Host requires workspace-write with interactive approval.',
+    retryable: false,
+  })
+}
 
 test('inline SQLite discovers AGY projects and sessions from a read-only snapshot, including committed WAL pages', async t => {
   const folder = await mkdtemp(join(root, '.agy-'))
@@ -294,6 +311,66 @@ test('Codex interactive index grants existing threads only, never arbitrary root
   await assert.rejects(call('thread/start', { cwd: outside }), { code: 'CODEX_PATH_NOT_ALLOWED' })
 })
 
+test('Codex keeps a confirmed selection only for the same thread and live connection', async t => {
+  const project = { id: 'project', name: 'Demo', roots: [{ path: root }] }
+  const thread = { id: 'selected', cwd: root, projectId: project.id, status: { type: 'active' } }
+  const threadId = thread.id
+  const resumes = [], turns = []
+  let persisted = true
+  const app = fakeBackend(async (method, params) => {
+    switch (method) {
+      case 'account/read': return { requiresOpenaiAuth: false }
+      case 'project/list': return { data: [project] }
+      case 'thread/list': return { data: [thread] }
+      case 'thread/read': return { thread }
+      case 'thread/goal/get': return { goal: null }
+      case 'thread/unsubscribe': return { status: 'notLoaded' }
+      case 'thread/settings/update':
+        if (!persisted) throw new RpcError('CODEX_UPSTREAM_ERROR', 'not persisted yet')
+        return {}
+      case 'thread/resume':
+        resumes.push(params)
+        if (!persisted) throw new RpcError('CODEX_UPSTREAM_ERROR', 'not persisted yet')
+        return { thread, approvalPolicy: params.approvalPolicy ?? 'never', sandbox: params.sandbox ?? 'danger-full-access' }
+      case 'thread/start': return { thread, approvalPolicy: params.approvalPolicy, sandbox: params.sandbox }
+      case 'turn/start': turns.push(params); return { turn: { id: 'turn' } }
+      default: throw new Error('Unexpected Codex call ' + method)
+    }
+  })
+  const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' }, logger,
+    () => app, [], 0, 0, 60, undefined, undefined, async () => ({ state: 'not_detected', processes: [] }), true)
+  t.after(() => domain.close())
+  await domain.start()
+  const peer = domain.createPeer(context, async () => {})
+  const other = domain.createPeer({ connectionId: 'other', peerDeviceId: 'other-phone' }, async () => {})
+  const resume = (client, permissionPreset) => client.call({ method: 'thread/resume', params: { threadId, permissionPreset } })
+  await peer.call({ method: 'thread/start', params: { cwd: root, permissionPreset: 'danger-full-access' } })
+  await resume(peer)
+  assert.equal('sandbox' in resumes.at(-1), false)
+  await resume(other)
+  assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+  await resume(peer)
+  assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+  await resume(peer, 'danger-full-access')
+  await resume(peer, 'workspace-write')
+  await resume(peer)
+  assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+  persisted = false
+  await assert.rejects(resume(peer, 'danger-full-access'), { code: 'CODEX_UPSTREAM_ERROR' })
+  persisted = true
+  await resume(peer)
+  assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+  await resume(peer, 'danger-full-access')
+  await resume(peer)
+  assert.equal('approvalPolicy' in resumes.at(-1), false)
+  await peer.call({ method: 'turn/start', params: {threadId, input: [{type: 'text', text: 'continue'}]} })
+  assert.equal('sandboxPolicy' in turns[0], false)
+  await peer.closeAll()
+  const reconnected = domain.createPeer(context, async () => {})
+  await resume(reconnected)
+  assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+})
+
 for (const elevated of [false, true]) test('Codex history, permissions and detached approvals, full access ' + elevated, async t => {
   const threadId = 'test-thread'
   const project = { id: 'project', name: 'Demo', roots: [{ path: root }] }
@@ -339,7 +416,13 @@ for (const elevated of [false, true]) test('Codex history, permissions and detac
   await call('thread/resume', { threadId, model: 'test-model' })
   const turn = { threadId, input: [{ type: 'text', text: 'continue' }], model: 'test-model', serviceTierForTurn: 'priority' }
   const explicit = { ...turn, permissionPreset: 'danger-full-access' }
-  if (!elevated) await assert.rejects(call('turn/start', explicit), { code: 'INVALID_MESSAGE' })
+  if (!elevated) {
+    const router = new RpcRouter(undefined, logger, undefined, undefined, undefined, peer)
+    const permissionPreset = explicit.permissionPreset
+    await assertHostPolicyDenied(router, 'codex.app.call', 'thread/start', { cwd: root, permissionPreset })
+    await assertHostPolicyDenied(router, 'codex.app.call', 'thread/resume', { threadId, permissionPreset })
+    await assertHostPolicyDenied(router, 'codex.app.call', 'turn/start', explicit)
+  }
   await call('turn/start', elevated ? explicit : turn)
   assert.equal(prompts[0].model, 'test-model')
   assert.equal(prompts[0].approvalPolicy, elevated ? 'never' : 'on-request')
@@ -407,7 +490,11 @@ for (const enabled of [false, true]) test('Antigravity quota, workspace, detache
     assert.equal(gateway.autoApproveOwners.has(sessionId), false)
     await select('danger-full-access')
   } else {
-    await assert.rejects(select('danger-full-access'), { code: 'INVALID_MESSAGE' })
+    const router = new RpcRouter(undefined, logger, undefined, undefined, undefined, undefined, peer)
+    await assertHostPolicyDenied(router, 'agent.acp.call', 'dsh/selectPermission', {
+      backend, sessionId, preset: 'danger-full-access',
+    })
+    assert.equal(gateway.autoApproveOwners.has(sessionId), false)
   }
   const prompt = { method: 'session/prompt', params: { backend, sessionId, prompt: [{ type: 'text', text: 'hello' }] } }
   assert.equal((await peer.call(prompt)).accepted, true)
@@ -433,14 +520,15 @@ for (const enabled of [false, true]) test('Antigravity quota, workspace, detache
   assert.equal(promptCount, 1)
 })
 
-test('remote permission changes cannot grant full access or activate automatic approval', () => {
+test('malformed permission requests remain invalid, even when requesting full access', () => {
   const threadId = 'thread'
   const sessionId = 'session'
   const preset = 'danger-full-access'
-  assert.throws(() => parseCodexCall('thread/resume', { threadId, permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
-  assert.throws(() => parseCodexCall('turn/start', { threadId, input: [{ type: 'text', text: 'test' }],
-    permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
-  assert.throws(() => parseAcpCall('dsh/selectPermission', { sessionId, preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseCodexCall('thread/start', { cwd: '', permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseCodexCall('thread/resume', { threadId, permissionPreset: 'unknown' }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseCodexCall('turn/start', { threadId, input: [], permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseAcpCall('dsh/selectPermission', { sessionId: '', preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseAcpCall('dsh/selectPermission', { sessionId, preset: 'unknown' }), { code: 'INVALID_MESSAGE' })
   for (const modeId of ['auto', 'bypassPermissions', 'yolo', 'acceptEdits']) {
     assert.throws(() => parseAcpCall('session/set_mode', { sessionId, modeId }), { code: 'INVALID_MESSAGE' })
   }

@@ -57,6 +57,64 @@ class ContextTests(unittest.TestCase):
     def tools(self):
         return {t["name"] for t in self.gateway._permitted_tools(self.device)}
 
+    def test_mapped_project_search_and_preflight(self):
+        self.chats.link_project(self.key, "Example", "", "stable-id")
+        other = self.chats.push_messages(
+            owner_id=self.device["id"], device_label="Local", source="claude", project="Mapped",
+            chat_id="beta", title="local", messages=[{"seq": 101, "role": "user", "content": "调试搜索"}],
+        )["chat"]["chat_key"]
+        self.chats.push_summary(owner_id="third", device_label="Other", source="codex",
+                                project="Example", title="Same name", chat_id="unrelated")
+        self.chats.link_project(other, "Mapped", "", "stable-id")
+        with self.assertRaises(ValueError):
+            self.chats.link_project(other, "Mapped", "", "incorrect")
+        hits = self.call("chat_search", project_id="stable-id")
+        self.assertEqual({h["chat_key"] for h in hits["items"]}, {self.key, other})
+        self.assertEqual(self.call("chat_search", query="试搜", project_id="stable-id")["items"][0]["match_seq"], 101)
+        tree = self.chats.folder_tree(project_id="stable-id", query="PREVIOUS")
+        self.assertEqual(tree["folders"][0]["items"][0]["match_seq"], 2)
+        self.assertEqual(tree["project_ids"], ["stable-id"])
+        context = self.call(chat_key=self.key, target_source="claude")
+        self.assertEqual([x["chat_key"] for x in context["related_chats"]], [other])
+        self.assertIn("source_missing", context["workspace"]["issues"])
+        state = dict(project_id="stable-id", source="claude", directory="D:/team/product",
+                     branch="main", commit="a"*40, changes=0, access="write", agent_ready=True)
+        self.call("workspace_snapshot", **state)
+        from eva_hub.handoff import save_workspace
+        save_workspace(self.chats, "test", dict(state, source="codex", directory="/other/private",
+                       branch="feature", commit="b"*40, changes=1))
+        context = self.call(chat_key=self.key, target_source="claude")
+        report = context["workspace"]
+        self.assertNotIn("/other/private", json.dumps(context))
+        self.assertEqual(report["target"]["directory"], "D:/team/product")
+        self.assertEqual(report["state"], "review")
+        self.assertTrue({"source_dirty", "branch_mismatch", "commit_mismatch", "context_unverified"}
+                        .issubset(report["issues"]))
+        self.call(chat_key=self.key, project_id="other-id", error=True)
+        self.chats.link_project(other, "Mapped", "stable-id", "")
+        self.assertIn("target_unmapped", self.call(chat_key=self.key, target_source="claude")["workspace"]["issues"])
+        self.assertEqual(self.chats.get_chat(other)["message_count"], 1)
+
+    def test_workspace_report_scopes_and_invalid_fields(self):
+        self.chats.link_project(self.key, "Example", "", "stable-id")
+        state = dict(project_id="stable-id", local_group="Fresh", source="codex", directory="/project",
+                     branch="main", commit="a"*40, changes=0, access="read", agent_ready=False)
+        for field, value in (("owner", "test"), ("directory", "/project/../other"), ("changes", True),
+                             ("directory", "C:/"), ("directory", "C:relative"), ("directory", "/"),
+                             ("directory", r"\\example\share\project"), ("directory", "D:/file:stream"),
+                             ("branch", "https://invalid.example"), ("project_id", "missing")):
+            self.call("workspace_snapshot", **dict(state, **{field: value}), error=True)
+        for key in ("chat_read", "chat_write"):
+            self.device["scopes"][key] = False
+            self.assertNotIn("workspace_snapshot", self.tools())
+            self.call("workspace_snapshot", **state, error=True)
+            self.device["scopes"][key] = True
+        self.call("workspace_snapshot", **state)
+        self.assertIn("target_agent_or_permission", self.call(chat_key=self.key)["workspace"]["issues"])
+        self.call("workspace_snapshot", **dict(state, directory=r"D:\team\product", branch=""))
+        self.assertIn("target_detached", self.call(chat_key=self.key)["workspace"]["issues"])
+        self.call(chat_key=self.key, max_chars=2000)
+
     def test_local_only_and_conversational_tail(self):
         self.assertFalse(self.device["scopes"]["memory"])
         self.assertFalse(self.device["scopes"]["memory_write"])

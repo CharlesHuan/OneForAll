@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('react-native', () => ({ AppState: { addEventListener: vi.fn() }, Platform: { OS: 'android' } }))
+vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: vi.fn() }, Platform: { OS: 'android' } }))
 vi.mock('expo-modules-core', () => ({}))
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => undefined }))
 vi.mock('expo-haptics', () => ({
@@ -31,6 +31,9 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('../src/services/rpc-id', () => ({ createNativeRpcId: () => 'rpc-test-1' }))
 
 import { registerAcpBackendId } from '../src/lib/session-backend'
+import { AgentAcpClient } from '@dsh-remote/client-core'
+import { browseScope, hydrateBrowseMemory, updateBrowseEntry } from '../src/services/browse-memory'
+import { pendingPrompts } from '../src/services/pending-prompts'
 import { strings as zhCN } from '../src/locales/i18n'
 import { acpUnavailableMessage } from '../src/state/acp-backend-helpers'
 import { createPromptActions } from '../src/state/prompt-actions'
@@ -38,6 +41,87 @@ import { createSessionActions } from '../src/state/session-actions'
 import type { ChatItem, RemoteSession } from '../src/types'
 
 describe('prompt-actions ACP dispatch', () => {
+  it('drains an idle queued row once and queries the Host after losing its acknowledgement', async () => {
+    await hydrateBrowseMemory()
+    const session = { backend: 'kimi', sessionId: 'kimi:example', nativeId: 'example', running: true, blank: false }
+    const scope = browseScope({})
+    const id = 'request-abc-123'
+    updateBrowseEntry(scope, session.sessionId, { pending: [{ id, state: 'next', text: 'queued' }] })
+    let state: Record<string, any> = { selectedSession: session, sessions: [session], connection: { phase: 'connected' }, messages: {} }
+    const dispatch = vi.fn(async () => { throw new Error('ack lost') })
+    const lookup = vi.fn().mockResolvedValueOnce({ state: 'unknown' }).mockResolvedValueOnce({ state: 'accepted' })
+    const client = new AgentAcpClient({ rpc: dispatch } as never)
+    const runtime = {
+      connectionGeneration: 1, sessionLoadGeneration: 1,
+      flushPendingMuxFrames: vi.fn(), ensureCursorStream: vi.fn(async () => undefined),
+      connection: { capabilities: () => ['ofa.prompt.receipts.v1'], rpc: lookup, requireKimi: () => client },
+    }
+    const actions = createPromptActions({
+      get: () => state as never,
+      set: updater => { state = { ...state, ...(typeof updater === 'function' ? updater(state as never) : updater) } },
+      runtime: runtime as never,
+    })
+    Object.assign(state, actions)
+    expect(await actions.sendMessage('queued', [], id)).toBe('rejected')
+    expect(dispatch).not.toHaveBeenCalled()
+    state.selectedSession = { ...session, running: false }
+    const first = actions.sendMessage('queued', [], id)
+    expect(state.busyAction).toBe('send-message')
+    expect(await actions.sendMessage('queued', [], id)).toBe('rejected')
+    expect(await first).toBe('kept')
+    expect(dispatch).toHaveBeenCalledWith('agent.acp.call', {
+      method: 'session/prompt', params: { backend: 'kimi', sessionId: 'example', clientPromptId: id,
+        prompt: [{ type: 'text', text: 'queued' }] },
+    }, undefined, expect.any(Number))
+    expect(pendingPrompts(scope, session.sessionId)).toEqual([{ id, state: 'unknown', text: 'queued' }])
+    state.selectedSession = { ...session, running: false }
+    expect(await actions.sendMessage('queued', [], id)).toBe('rejected')
+    runtime.connectionGeneration++
+    expect(await actions.retrySendMessage('local:' + id)).toBe(false)
+    expect(lookup).toHaveBeenCalledWith('ofa.prompt.status', { requestId: id })
+    expect(await actions.retrySendMessage('local:' + id)).toBe(true)
+    expect(dispatch).toHaveBeenCalledOnce()
+    expect(pendingPrompts(scope, session.sessionId)).toEqual([])
+    expect(state.messages[session.sessionId][0].sendState).toBeUndefined()
+    // An app background transition during stream setup must leave only an
+    // editable draft, with no second dispatch or optimistic retry control.
+    const { AppState } = await import('react-native')
+    const nextId = 'request-abc-456'
+    updateBrowseEntry(scope, session.sessionId, { pending: [{ id: nextId, state: 'next', text: 'later' }] })
+    runtime.ensureCursorStream.mockImplementationOnce(async () => { AppState.currentState = 'background' })
+    try {
+      expect(await actions.sendMessage('later', [], nextId)).toBe('rejected')
+      expect(pendingPrompts(scope, session.sessionId)).toEqual([{ id: nextId, state: 'saved', text: 'later' }])
+      expect(dispatch).toHaveBeenCalledOnce()
+      expect(state.messages[session.sessionId]).toHaveLength(1)
+    } finally { AppState.currentState = 'active' }
+  })
+
+  it('steers only the active Codex turn and never sends a read-only Harness prompt', async () => {
+    await hydrateBrowseMemory()
+    const session = { backend: 'codex', sessionId: 'codex:demo', nativeId: 'demo', running: true, blank: false }
+    let state: Record<string, any> = { selectedSession: session, sessions: [session], connection: { phase: 'connected' },
+      codexReadySessionId: session.sessionId, messages: {} }
+    const request = vi.fn(async () => ({}))
+    const runtime = {
+      connectionGeneration: 1, sessionLoadGeneration: 1, activeCodexStream: {},
+      activeCodexTimeline: { session, activeTurnId: 'turn1' }, flushPendingMuxFrames: vi.fn(),
+      connection: { capabilities: () => ['ofa.prompt.receipts.v1', 'ofa.codex.steer.v1', 'ofa.harness.read-only.v1'],
+        requireCodex: () => ({ request }) },
+    }
+    const actions = createPromptActions({
+      get: () => state as never,
+      set: updater => { state = { ...state, ...(typeof updater === 'function' ? updater(state as never) : updater) } },
+      runtime: runtime as never,
+    })
+    expect(await actions.sendMessage('also test')).toBe('sent')
+    expect(request).toHaveBeenCalledWith('turn/steer', { threadId: 'demo', expectedTurnId: 'turn1',
+      clientPromptId: 'rpc-test-1', input: [{ type: 'text', text: 'also test' }] })
+    state.selectedSession = { backend: 'harness', sessionId: 'h1', running: false }
+    expect(await actions.sendMessage('read only')).toBe('rejected')
+    expect(request).toHaveBeenCalledOnce()
+  })
+
   it.each(['kimi', 'my-agent'] as const)(
     'routes sendMessage, stopSession, respondApproval, and respondQuestion through %s ACP client',
     async backend => {

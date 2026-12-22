@@ -187,7 +187,7 @@ export function parseAcpCall(method: string, params: unknown, allowAutoApprove =
     throw new RpcError('INVALID_MESSAGE', 'The ACP parameters are invalid.')
   }
   if (!allowAutoApprove && (parsed.data as Record<string, unknown>).preset === 'danger-full-access') {
-    throw new RpcError('INVALID_MESSAGE', 'This Host requires workspace-write with interactive approval.')
+    throw new RpcError('PERMISSION_DENIED', 'This Host requires workspace-write with interactive approval.', { reason: 'host-policy' })
   }
   return { method: method as AllowedAcpMethod, params: parsed.data as Record<string, unknown> }
 }

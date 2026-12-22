@@ -75,13 +75,20 @@ class TestReleaseFeed(unittest.TestCase):
         self.count += 1
         self.tag = tag
         output = self.root / str(self.count)
-        # Exercise the publisher's real APK checks, replacing only the two SDK commands.
+        # Simulate the export audit and Android SDK on the same staged APK.
         package = f"package: name='{APK_PACKAGE}' versionCode='{code}' versionName='1.2.{code}'\n"
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=package.encode())) as sdk:
             self.prepare(client or self.github, tag, self.apk, self.archive, self.root, output,
                          self.key if signed else None, **source)
-            self.assertEqual(sdk.call_count, 2)
-            self.assertIn("verify", sdk.call_args_list[0].args[0])
+            audit, signature, metadata = sdk.call_args_list
+            self.assertEqual(audit.args[0][-3:-1], [str(ROOT / "scripts/check-clean.py"), "--apk"])
+            self.assertIn("verify", signature.args[0])
+            self.assertIn("badging", metadata.args[0])
+            staged = Path(audit.args[0][-1])
+            self.assertEqual(staged.parts[-3:], ("stage", "release", self.apk.name))
+            for command in (audit, signature, metadata):
+                self.assertTrue(command.kwargs["check"])
+                self.assertEqual(Path(command.args[0][-1]), staged)
         self.assets = output / "release"
         self.config = output / "config" / "updates.json"
         self.downloads.clear()
@@ -436,10 +443,12 @@ class TestReleaseFeed(unittest.TestCase):
 
     def test_invalid_apk_never_leaves_publisher_output(self):
         target = self.root / "rejected"
-        with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "verify")):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.prepare(self.github, TAG, self.apk, self.archive, self.root, target, self.key)
-        self.assertFalse(target.exists())
+        for step, name in enumerate(("check-clean", "verify", "badging")):
+            results = [subprocess.CompletedProcess([], 0)] * step + [subprocess.CalledProcessError(1, name)]
+            with self.subTest(name=name), patch("subprocess.run", side_effect=results):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.prepare(self.github, TAG, self.apk, self.archive, self.root, target, self.key)
+                self.assertFalse(target.exists())
 
     def test_unknown_settings_block_checks_without_disabling_hub(self):
         self.config = self.root / "updates.json"

@@ -18,6 +18,7 @@ from typing import Any, BinaryIO, Callable, Protocol
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import node
 from .config import RelayConfig
 from .crypto import sha256_hex
 from .db import Database
@@ -63,6 +64,10 @@ def _origin(config: RelayConfig, port: int) -> str:
     scheme = "https" if config.relay_tls else "http"
     host = config.relay_bind_host if isinstance(config, RelayConfig) else config.zerotier_host or config.bind_host
     value = config.relay_public_url or f"{scheme}://{_host(host)}:{port}"
+    return _normalize_origin(value)
+
+
+def _normalize_origin(value: str) -> str:
     try:
         url = urlsplit(value)
         if (url.scheme in ("http", "https") and url.hostname and url.username is None
@@ -76,9 +81,30 @@ def _origin(config: RelayConfig, port: int) -> str:
     raise ValueError("EVA_PUBLIC_URL must be an HTTP(S) origin")
 
 
+def _private_ip(value: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if ip.version == 6:
+        return ip in ipaddress.ip_network("fc00::/7")
+    # Use the same private/VPN ranges as the Hub installer.
+    first, second, _, _ = ip.packed
+    return (first == 10 or (first == 172 and 16 <= second <= 31)
+            or (first == 192 and second == 168) or (first == 100 and 64 <= second <= 127))
+
+
 def relay_origins(config: RelayConfig, port: int) -> tuple[str, ...]:
-    """Advertise extra origins only for a Hub publishing its own private HTTP listener."""
+    """Keep aliases explicitly bound to their requested Host, including WebSocket upgrades."""
     primary = _origin(config, port)
+    if isinstance(config, RelayConfig) and config.relay_origins:
+        origins = tuple(dict.fromkeys([primary, *map(_normalize_origin, config.relay_origins)]))
+        if (len(origins) > 16 or len({urlsplit(v).netloc for v in origins}) != len(origins)
+                or any(v.startswith("http:") and not _private_ip(urlsplit(v).hostname) for v in origins)):
+            raise ValueError("Use up to 16 unique HTTPS or private IP relay origins.")
+        return origins
     addresses = getattr(config, "private_ips", ())
     if len(addresses) < 2 or config.relay_tls:
         return (primary,)
@@ -477,7 +503,8 @@ class RemoteRelayServer:
             raise ApiError("INVALID_MESSAGE")
         device = validate_descriptor(body["device"])
         if coded:
-            return self.store.register_with_code(_string(body["code"], 4096), device)
+            return self.store.register_with_code(_string(body["code"], 4096), device,
+                                                 require_node=isinstance(self.config, RelayConfig))
         if source and (source["deviceId"] == device["deviceId"] or source["role"] == device["role"]):
             raise ApiError("INVALID_MESSAGE", 409)
         return self.store.register(device, account_revision=revision,
@@ -490,6 +517,23 @@ class RemoteRelayServer:
             return {"status": "ok"}
         client = self._client_address(req)
         self._rate("api:" + client, 240)
+        if (isinstance(self.config, RelayConfig) and method == "POST"
+                and path in ("/api/v1/node/pair", "/api/v1/node/sync", "/api/v1/devices/register-with-code")):
+            # Never accept an account cookie for management. Public TLS can
+            # terminate at a reverse proxy on a trusted private network.
+            if not self.config.relay_tls and not _private_ip(_ip(req.remote_address)):
+                raise ApiError("AUTH_INVALID", 403)
+            if req.target != path:
+                raise ApiError("INVALID_MESSAGE")
+            if path == "/api/v1/node/pair":
+                self._rate("pair:" + client, 12)
+                return node.pair(self.store, _body(req))
+            if path == "/api/v1/node/sync":
+                return node.sync(self.store, req.headers.get("authorization", ""), _body(req))
+            with self.store.db.connect() as db:
+                if not self.store.is_managed_node(db):
+                    raise ApiError("METHOD_NOT_FOUND", 404)
+            return self._register(req, "register-with-code")
         if method == "POST" and path == "/api/v1/auth/login":
             self._rate("login:" + client, 20)
             return await self._login(req, headers)

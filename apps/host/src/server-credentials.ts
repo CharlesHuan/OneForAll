@@ -38,7 +38,8 @@ export type CredentialLookupFailure = 'credentials_missing' | 'server_url_mismat
 export class ServerCredentialStore {
   private readonly path: string
   private readonly generationPath: string
-  constructor(directory: string, private readonly binding?: string, private readonly singleOrigin = true) {
+  constructor(directory: string, private readonly binding?: string, private readonly singleOrigin = true,
+    private readonly identityDirectory = directory) {
     this.path = join(directory, 'server-credentials.json')
     this.generationPath = join(directory, 'authorization-generation.json')
   }
@@ -98,7 +99,7 @@ export class ServerCredentialStore {
   }
 
   async requireIdentity(deviceId: string): Promise<void> {
-    const path = join(dirname(this.path), 'device.json')
+    const path = join(this.identityDirectory, 'device.json')
     // Only enroll a device while its original public identity is still present.
     const identity = z.object({ deviceId: z.string() }).parse(JSON.parse(await readFile(path, 'utf8')))
     if (identity.deviceId !== deviceId) throw new AuthorizationChangedError()

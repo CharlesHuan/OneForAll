@@ -7,6 +7,7 @@ import { mergeAcpHistoryAndLive } from '../src/services/cursor'
 import { inboxQueuedItems, mergeHistoryAndLive, prependHistory, reconcileDeliveryStates } from '../src/state/message-helpers'
 import { workspaceStableKey } from '../src/lib/workspace-key'
 import { ForegroundConnectionRecovery } from '../src/services/connection-recovery'
+import { AndroidRemoteRuntime } from '../src/services/remote-runtime'
 
 const { proxy, transport, storage, authenticate, acp, codex, botDispatch, network } = vi.hoisted(() => ({
   proxy: { sessionHistory: vi.fn(), messageFeedbackList: vi.fn(), sessionModels: vi.fn(), sessionSelectModel: vi.fn(),
@@ -1727,8 +1728,11 @@ describe('authoritative permission projection', () => {
   it('starts CodeX with the default and remembers the actual permission for that Host and Thread', async () => {
     await runScenarios([
       ...(['default', 'workspace-write', 'danger-full-access'] as const).flatMap(preset =>
-        (preset === 'danger-full-access' ? ['workspace-write', 'danger-full-access'] as const : ['workspace-write'] as const).map(effective => ({
-          name: `requests ${preset} and preserves the returned ${effective} policy`,
+        (preset === 'danger-full-access' ? [
+          { allow: true, effective: 'workspace-write' }, { allow: true, effective: 'danger-full-access' },
+          { allow: false, effective: 'workspace-write' }, { allow: false, effective: 'workspace-write', acpOnly: true },
+        ] : [{ allow: false, effective: 'workspace-write' }]).map(({allow, effective, acpOnly = false}) => ({
+          name: `requests ${preset} with full access allowed=${allow}, ACP only=${acpOnly} and preserves the returned ${effective} policy`,
           run: async () => {
             const workspace = { workspaceId: 'codex:project', backend: 'codex' as const, title: 'project', path: '/project', sessionIds: [], createdAt: '', updatedAt: '' }
             const openSession = vi.fn(async () => true)
@@ -1736,10 +1740,15 @@ describe('authoritative permission projection', () => {
               selectedDevice: { deviceId: 'host', name: 'Host', platform: 'linux', identityKey: 'key', membershipId: 'member', online: true, trusted: true } })
             codex.request.mockResolvedValue({ thread: { id: 'thread', cwd: '/project' },
               approvalPolicy: effective === 'danger-full-access' ? 'never' : 'on-request', sandbox: effective })
-            expect(await useAppStore.getState().createSession(workspace.workspaceId)).toBe(true)
+            const policy = vi.spyOn(AndroidRemoteRuntime.prototype, 'capabilities')
+              .mockReturnValue(allow ? ['ofa.codex.full-access.v1'] : acpOnly ? ['ofa.acp.auto-approve.v1'] : [])
+            try { expect(await useAppStore.getState().createSession(workspace.workspaceId)).toBe(true) }
+            finally { policy.mockRestore() }
             expect(codex.request).toHaveBeenCalledWith('thread/start', {
-              cwd: '/project', permissionPreset: preset === 'default' ? 'workspace-write' : preset,
+              cwd: '/project', permissionPreset: preset === 'default' || !allow ? 'workspace-write' : preset,
             })
+            expect(codex.request).toHaveBeenCalledTimes(1)
+            expect(useAppStore.getState().defaultPermissionPreset).toBe(preset)
             expect(storage.saveCodexPermissionPreset).toHaveBeenCalledWith('host', 'thread', effective)
             expect(openSession).toHaveBeenCalledWith(expect.objectContaining({
               nativeId: 'thread', projections: { values: expect.objectContaining({ permissions: expect.objectContaining({ currentValue: effective }) }) },

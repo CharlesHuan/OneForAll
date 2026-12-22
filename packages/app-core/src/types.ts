@@ -383,6 +383,7 @@ export interface ImageAttachmentLimits {
 }
 
 export interface ToolActivity extends ChatItemBase {
+  testExitCode?: number
   remoteDetail?: {threadId: string; detailId: string}
   kind: 'tool'
   toolName: string
@@ -514,6 +515,10 @@ export type ConnectionNetworkDetails = AdaptiveConnectionDetails & { sameLinkIpv
 
 export interface PairLink {
   server?: string
+  host?: string
+  key?: string
+  until?: number
+  paths?: string
 }
 
 /** Client-side transport routing preference (mirrors the Web Remote console). */

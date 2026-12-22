@@ -1,5 +1,6 @@
 import { extractHandoffOriginFromItems, formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
 import { firstLineSnippet } from '../lib/handoff-preview'
+import { promptFeatures } from '../lib/prompt-features'
 import { isSessionInTargetWorkspace } from '../lib/handoff-workspace'
 import { catalogMutationVersion, invalidateCatalogMetadata, mergeBackendPinnedSessionIds } from '../lib/session-backend'
 import { isSubagentSession } from '../lib/session-kind'
@@ -155,9 +156,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const confirmedRecord = typeof confirmed === 'object' && confirmed !== null
         ? confirmed as Record<string, unknown>
         : undefined
-      const effective = typeof confirmedRecord?.preset === 'string'
-        ? confirmedRecord.preset
-        : defaultPermission
+      const effective = confirmedRecord?.preset
+      if (effective !== defaultPermission) return session
       return {
         ...session,
         projections: {
@@ -189,7 +189,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     excludeSavedDraft?: boolean
     excludeSessionId?: string
   }): Promise<{ ok: true; session: RemoteSession; generation: number } | { ok: false; error?: string }> => {
-    const defaultPermission = get().defaultPermissionPreset
+    const preference = get().defaultPermissionPreset
     const initialHostId = get().selectedDevice?.deviceId
     const initialIdentityKey = get().selectedDevice?.identityKey
     const openOnSameHost = async (target: RemoteSession): Promise<{ ok: true; session: RemoteSession; generation: number } | { ok: false; error?: string }> => {
@@ -211,6 +211,12 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     set({ busyAction: 'create-session', error: undefined })
     try {
       const backend = targetBackend ?? workspace?.backend ?? 'harness'
+      const features = promptFeatures(runtime.connection, backend)
+      if (!features.writable) {
+        set({ error: zhCN.messageActions.unavailable })
+        return { ok: false, error: zhCN.messageActions.unavailable }
+      }
+      const defaultPermission = preference === 'danger-full-access' && !features.fullAccess ? 'workspace-write' : preference
       // Only an explicitly blank, idle conversation in this workspace is
       // reusable. Titles are not evidence that a conversation is empty.
       const state = get()
@@ -234,6 +240,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             const entry = browseEntries?.[browseKey(scope, item.sessionId)]
             if (
               entry?.handoff !== undefined
+              || (entry?.pending?.length ?? 0) > 0
               || (entry?.draft?.trim().length ?? 0) > 0
               || (entry?.images?.length ?? 0) > 0
               || (entry?.quotes?.length ?? 0) > 0
@@ -258,8 +265,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         if (generation !== runtime.connectionGeneration) return { ok: false }
         const display = projectCodexThread(result.thread)
         if (display === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
-        const effectivePreset = codexPermissionPresetFromResponse(result)
-          ?? (defaultPermission === 'default' ? 'workspace-write' : defaultPermission)
+        // Never infer full access from a local preference or retry thread/start.
+        const effectivePreset = codexPermissionPresetFromResponse(result) ?? 'workspace-write'
         const created = codexSession(display, effectivePreset)
         const hostDeviceId = get().selectedDevice?.deviceId
         if (hostDeviceId === undefined) throw new Error(zhCN.runtime.connectHostFirst)
@@ -1310,6 +1317,9 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     },
 
     async handoffSession(params) {
+      if (!promptFeatures(runtime.connection, params.targetBackend).writable) {
+        return { ok: false, error: zhCN.messageActions.unavailable }
+      }
       if (get().connection.phase !== 'connected') {
         return { ok: false, error: zhCN.runtime.connectHostFirst }
       }
@@ -1907,7 +1917,15 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     async selectPermission(preset) {
       const session = get().selectedSession
       if (session === undefined || get().connection.phase !== 'connected' || get().permissionSelecting) return false
-      if (get().acpReadOnlySessionId === session.sessionId) return false
+      const features = promptFeatures(runtime.connection, session.backend)
+      if (!features.writable || get().acpReadOnlySessionId === session.sessionId) {
+        set({ error: zhCN.messageActions.unavailable })
+        return false
+      }
+      if (preset === 'danger-full-access' && !features.fullAccess) {
+        set({ error: zhCN.errors.hostFullAccessDenied })
+        return false
+      }
       const generation = runtime.connectionGeneration
       const loadGeneration = runtime.sessionLoadGeneration
       const token = ++permissionSelectToken
@@ -1926,7 +1944,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const confirmed = await client.selectPermission(cursorNativeId(session), session.backend, preset)
           if (!isCurrent()) { releaseIfLatest(); return false }
           const confirmedRecord = typeof confirmed === 'object' && confirmed !== null ? confirmed as Record<string, unknown> : undefined
-          const effective = typeof confirmedRecord?.preset === 'string' ? confirmedRecord.preset : preset
+          const effective = confirmedRecord?.preset
+          if (effective !== preset) throw new Error(zhCN.errors.permissionNotConfirmed)
           const permissions = acpPermissionsValue(effective)
           set(state => {
             const update = (item: RemoteSession): RemoteSession => {
@@ -1953,13 +1972,18 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const threadId = codexThreadId(session)
           const result = await runtime.connection.requireCodex().request('thread/resume', { threadId, permissionPreset: preset })
           if (!isCurrent()) { releaseIfLatest(); return false }
-          const effectivePreset = codexPermissionPresetFromResponse(result) ?? preset
+          const effectivePreset = codexPermissionPresetFromResponse(result)
+          if (effectivePreset === undefined) throw new Error(zhCN.errors.permissionNotConfirmed)
           await saveCodexPermissionPreset(hostDeviceId, threadId, effectivePreset)
           if (!isCurrent()) { releaseIfLatest(); return false }
           set(state => ({
             ...withCodexPermissionState(state, session.sessionId, effectivePreset),
             permissionSelecting: false,
           }))
+          if (effectivePreset !== preset) {
+            set({ error: zhCN.errors.permissionNotConfirmed })
+            return false
+          }
           return true
         }
         const proxy = runtime.connection.requireProxy()

@@ -28,7 +28,13 @@ class FreshInstall(unittest.TestCase):
             self.port = sock.getsockname()[1]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("EVA_", "PYTHONPATH"))}
         self.env.update(EVA_PORT=str(self.port), EVA_DATA_DIR=str(self.home), PYTHONDONTWRITEBYTECODE="1")
-        self.command = [sys.executable, "-B", "-m", "relay"]
+        # Match CPython's multiprocessing.popen_spawn_win32. Terminating the venv
+        # redirector alone leaves the actual server holding relay.lock and its port.
+        executable = sys.executable
+        if os.name == "nt" and sys.executable != sys._base_executable:
+            self.env["__PYVENV_LAUNCHER__"] = sys.executable
+            executable = sys._base_executable
+        self.command = [executable, "-B", "-m", "relay"]
         self.account = "remote-test"
         self.password = secrets.token_urlsafe(28)
         self.proc = None
@@ -152,6 +158,108 @@ class FreshInstall(unittest.TestCase):
         with closing(sqlite3.connect(db)) as conn:
             self.assertEqual(conn.execute("SELECT device_id, hub_device_id FROM relay_devices").fetchall(),
                              [("retained", "")])
+
+    def test_node_enrollment_lifecycle(self):
+        self.assertEqual(self.run_cli("initialized").strip(), "no")
+        self.assertFalse(self.home.exists())
+        self.init()
+        self.start()
+        self.assertEqual(self.run_cli("initialized").strip(), "yes")
+        self.assertEqual(self.run_cli("paired").strip(), "no")
+        self.run_cli("pair", text="", ok=False)  # no secret to redirected stdout
+        codefile = self.directory / "pairing"
+        self.assertFalse(self.run_cli("pair", "--output", str(codefile)))
+        if os.name != "nt":
+            self.assertEqual(codefile.stat().st_mode & 0o777, 0o600)
+        self.run_cli("pair", "--output", str(codefile), ok=False)
+        code = codefile.read_text().strip()
+        codefile.unlink()
+        self.request("POST", "/api/v1/devices/register-with-code", {}, expected=404)
+        self.request("POST", "/api/v1/node/pair", {"code": code, "account": "wrong"}, expected=409)
+        binding = self.request("POST", "/api/v1/node/pair", {"code": code, "account": self.account})
+        self.assertEqual(binding["account"], self.account)
+        self.assertEqual(self.run_cli("paired").strip(), "yes")
+        self.run_cli("pair", "--output", str(codefile), ok=False)
+        self.assertFalse(codefile.exists())
+        self.request("POST", "/api/v1/node/pair", {"code": code}, expected=401)
+        self.run_cli("unpair", ok=False)
+        manager = binding["management_token"]
+        session = self.login(self.password)
+        phone = self.enroll(session)
+        host = dict(deviceId=str(uuid.uuid4()), name="Test host", platform="win32", role="host",
+                    identityKey=secrets.token_urlsafe(32), clientVersion="1.0")
+        register = {"v": 1, "device": host}
+        self.request("POST", "/api/v1/devices/register", register, session, expected=403)
+        sync = "/api/v1/node/sync"
+        body = {"allowed_device_ids": ["hub-1"], "request_device_id": "hub-1"}
+        for other in ("", session, code, phone["accessToken"]):
+            self.request("POST", sync, body, other, expected=401)
+        for bad in ({"force": 1}, {"allowed_device_ids": []}, {"extra": True},
+                    {"allowed_device_ids": ["hub-1", "hub-1"]}, {"request_device_id": []}):
+            self.request("POST", sync, {**body, **bad}, manager, expected=400)
+        grant = self.request("POST", sync, body, manager)
+        self.assertEqual(grant["registered_device_ids"], [])
+        self.assertEqual(binding["node_id"], grant["node_id"])
+        self.assertGreater(grant["expires_at"], time.time())
+        register["code"] = grant["register_code"]
+        endpoint = "/api/v1/devices/register-with-code"
+        self.request("POST", endpoint, {**register, "device": {**host, "role": "client"}}, expected=400)
+        host_token = self.request("POST", endpoint, register)["accessToken"]
+        self.request("POST", endpoint, register, expected=401)
+        self.stop()
+        with closing(sqlite3.connect(self.home / "relay.sqlite3")) as conn:
+            saved = str(conn.execute("SELECT value FROM relay_settings").fetchall())
+            for sensitive in (code, manager, host_token, register["code"]):
+                self.assertFalse(sensitive in saved)
+        self.start()
+        result = self.request("POST", sync, body, manager)
+        self.assertTrue(result["registered"])
+        self.assertEqual(result["registered_device_ids"], ["hub-1"])
+        self.assertFalse(result["register_code"])
+        pending = self.request("POST", sync, {"allowed_device_ids": ["hub-1", "hub-2"],
+                                             "request_device_id": "hub-2"}, manager)
+        self.assertFalse(pending["registered"])
+        self.assertEqual(pending["registered_device_ids"], ["hub-1"])
+        snapshot = self.request("POST", sync, {**body, "request_device_id": ""}, manager)
+        self.assertEqual(snapshot["registered_device_ids"], ["hub-1"])
+        self.request("GET", "/api/v1/me", auth=host_token)
+        forced = self.request("POST", sync, {**body, "force": True}, manager)
+        self.assertTrue(forced["register_code"])
+        removed = self.request("POST", sync, {"allowed_device_ids": [], "request_device_id": ""}, manager)
+        self.assertEqual(removed["registered_device_ids"], [])
+        self.request("POST", endpoint, {**register, "code": forced["register_code"]}, expected=401)
+        self.request("GET", "/api/v1/me", auth=host_token, expected=401)
+        self.request("GET", "/api/v1/me", auth=phone["accessToken"])
+        resume = self.request("POST", sync, body, manager)
+        self.assertEqual(resume["registered_device_ids"], [])
+        host_token = self.request("POST", endpoint, {**register, "code": resume["register_code"]})["accessToken"]
+        self.stop()
+        self.run_cli("unpair")
+        self.assertEqual(self.run_cli("paired").strip(), "no")
+        self.start()
+        self.request("POST", sync, body, manager, expected=401)
+        self.request("GET", "/api/v1/me", auth=host_token, expected=401)
+
+    def test_node_pairing_rotation_and_account_change(self):
+        self.init()
+        path = self.directory / "pairing"
+
+        def issue():
+            self.run_cli("pair", "--output", str(path))
+            code = path.read_text().strip()
+            path.unlink()
+            return {"code": code}
+
+        stale, valid = issue(), issue()
+        self.start()
+        self.request("POST", "/api/v1/node/pair", stale, expected=401)
+        manager = self.request("POST", "/api/v1/node/pair", valid)["management_token"]
+        self.stop()
+        self.run_cli("passwd", "--password-stdin", text=secrets.token_urlsafe(24))
+        self.assertEqual(self.run_cli("paired").strip(), "no")
+        self.start()
+        self.request("POST", "/api/v1/node/sync", {"allowed_device_ids": [], "request_device_id": ""},
+                     manager, expected=401)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 
 /** Per-authenticated-connection state for the Codex Remote domain. */
 export class CodexPeerBridge {
+  receipts?: import('../prompt-receipts.js').PeerPromptReceipts
   compactHistoryEnabled = false
   private readonly streams = new Map<string, string>()
   private readonly openingStreams = new Map<string, OpeningStream>()
@@ -79,7 +80,8 @@ export class CodexPeerBridge {
   private async callDomain(input: unknown, logFailure: boolean): Promise<unknown> {
     this.requireOpen()
     try {
-      const result = await previewCall(this, input, value => this.domain.call(this.context.connectionId, value))
+      const call = (value: unknown) => this.domain.call(this.context.connectionId, value)
+      const result = await previewCall(this, input, value => this.receipts ? this.receipts.invoke('codex', value, call) : call(value))
       return this.compactHistoryEnabled && safeMethod(input) === 'dsh/sessionHistory' ? compactHistory(result) : result
     } catch (error) {
       if (logFailure) {

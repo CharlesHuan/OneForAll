@@ -296,6 +296,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--primary);box-shadow:0
   align-items:center;gap:14px;font-size:13px;padding:14px 0;
 }
 .remote-route+.remote-route{border-top:1px solid var(--line)}
+#pair-image:not([hidden]){display:block;width:min(100%,320px);height:auto;margin:12px auto;image-rendering:pixelated}
 .remote-route:first-child{padding-top:0}
 .remote-route:last-child{padding-bottom:0}
 .remote-route code{display:block;margin-top:4px;color:var(--muted)}

@@ -109,6 +109,75 @@ class TestRemoteControl(unittest.TestCase):
         manager.seed_guided_routes(cfg)
         self.assertEqual(manager.list_routes(), [])
 
+    def test_scan_requires_a_single_authorized_host_and_never_embeds_grants(self):
+        remote = self.hub.remote
+        route = remote.upsert_route(name="Main", endpoint="https://relay.example.org")
+        body = {"device_id": self.device["id"], "route_id": route["id"]}
+        self.web_post("mobile-pair", body, 403)
+        self.toggle(True)
+        self.web_post("mobile-pair", body, 400)
+        descriptor = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host",
+                      "identityKey": "a" * 42 + "A", "platform": "win32", "name": "Office"}
+        with self.hub.db.transaction() as db:
+            self.hub.relay_store._save_device(db, descriptor, 0, self.device["id"])
+        import segno
+        from urllib.parse import parse_qs, urlsplit
+        with patch("segno.make_qr", wraps=segno.make_qr) as qr:
+            data = self.web_post("mobile-pair", body)
+            self.assertTrue(data["image"].startswith("data:image/png;base64,"))
+            link = urlsplit(qr.call_args.args[0])
+            fields = parse_qs(link.query)
+            self.assertEqual((link.scheme, link.netloc), ("evaclean", "pair"))
+            self.assertEqual(set(fields), {"v", "server", "until", "host", "key"})
+            self.assertEqual(fields["server"], [route["endpoint"]])
+            remote.upsert_route(name="Office", endpoint="https://alt.example.org", kind="public",
+                                priority=3, notes="internal-only")
+            remote.upsert_route(name="Unmanaged", endpoint="https://other.example.org", realm_id="other")
+            self.web_post("mobile-pair", {**body, "include_routes": True})
+            fields = parse_qs(urlsplit(qr.call_args.args[0]).query)
+            self.assertEqual(json.loads(fields["paths"][0]), [[0, "public", "https://alt.example.org"],
+                                                            [0, "lan", "https://relay.example.org"]])
+        self.toggle(False)
+        self.web_post("mobile-pair", body, 403)
+
+    def test_node_recovery_and_local_forget_never_claim_remote_revocation(self):
+        manager = self.hub.remote
+        self.toggle(True)
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        manager.upsert_route(name="main", endpoint="https://primary.example.org")
+        endpoint = "https://branch.example.org"
+        host_id = "ad85c872-95d5-4b80-84cf-916fe63bd722"
+        descriptor = {"deviceId": host_id, "role": "host", "identityKey": "a" * 42 + "A",
+                      "platform": "win32", "name": "Office"}
+        with self.hub.db.transaction() as db:
+            self.hub.relay_store._save_device(db, descriptor, 0, self.device["id"])
+        manager.report_heartbeat(self.device, {"installed": True, "remote_version": "2.0.13"})
+        reply = {"node_id": "733ed599-4922-4344-a2e0-6962ffb4a581", "account": "mobile",
+                 "management_token": secrets.token_urlsafe(32)}
+        with patch.object(manager.nodes, "_schedule") as schedule, patch("eva_hub.relay_nodes._post", return_value=reply):
+            realm = manager.nodes.pair({"endpoint": endpoint, "name": "branch", "code": secrets.token_urlsafe(32)})
+            args = {"realm_id": realm}
+            with patch.object(manager.nodes, "_send", return_value={"registered_device_ids": [self.device["id"]],
+                                                                   "registered": True}):
+                manager.nodes.admin("sync", args, "")
+            # Simulate a missing reply: the node revoked, but the Hub still
+            # holds its former confirmation. Re-enabling must request enrollment.
+            import time
+            with patch.object(manager.nodes, "_send", side_effect=[{"registered_device_ids": []},
+                      {"register_code": secrets.token_urlsafe(32), "expires_at": int(time.time()) + 60}]) as sent:
+                manager.nodes.admin("sync", args, "")
+                self.assertEqual(sent.call_args.args[2], self.device["id"])
+            schedule.reset_mock()
+            self.hub.relay_store.revoke(host_id)
+            schedule.assert_called_once()
+            with patch.object(manager.nodes, "_send", side_effect=ValueError("offline")):
+                self.web_post("nodes/remove", args, 400)
+                self.web_post("nodes/forget", {**args, "local_only": True}, 400)
+                self.assertTrue(manager.nodes.list())
+                self.web_post("nodes/forget", {**args, "local_only": True, "confirm_endpoint": endpoint})
+            self.assertFalse(manager.nodes.list())
+            self.assertEqual(len(manager.list_routes()), 1)
+
     def test_guided_https_proxy_keeps_single_route(self):
         url = "https://relay.example.org"
         cfg = replace(self.hub.config, private_ips=("10.1.1.2", "10.10.1.2"),

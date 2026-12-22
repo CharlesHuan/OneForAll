@@ -37,9 +37,10 @@ import {
   matchTargetWorkspace,
   resolveHandoffTargetSessions,
 } from '../../lib/handoff-workspace'
-import { harnessDisplayName } from '../../lib/handoff-preview'
-import { strings } from '../../locales/i18n'
-import { useAppStore } from '../../state/store'
+import { handoffGitReview, harnessDisplayName } from '../../lib/handoff-preview'
+import { getActiveLanguage, strings } from '../../locales/i18n'
+import { fetchWorkspaceGitStatus } from '../../services/workspace-git'
+import { hostPromptFeatures, useAppStore } from '../../state/store'
 import { selectCustomAcpBackends, type HandoffSessionResult } from '../../state/store-state'
 import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../../types'
 import { ErrorBanner, GroupCard, GroupRow, IconButton } from '../../ui/components'
@@ -93,6 +94,15 @@ type HandoffSubView = 'main' | 'target' | 'workspace' | 'session' | 'preview'
 
 const VISIBLE_EDITED_FILES_CAP = 4
 
+type GitState = Awaited<ReturnType<typeof fetchWorkspaceGitStatus>>
+
+function gitLabel(status?: GitState): string {
+  if (!status) return '—'
+  if (!status.isGitRepo) return strings.tools.changesNotGitRepo
+  return [status.branch || 'HEAD', status.headShortSha || '—', strings.tools.changesSummary(status.totalFiles)]
+    .join(' · ')
+}
+
 export const HandoffModal = memo(function HandoffModal({
   visible,
   sourceSession,
@@ -143,7 +153,9 @@ export const HandoffModal = memo(function HandoffModal({
   const sourceCwd = (trimmedSessionCwd && trimmedSessionCwd.length > 0 ? trimmedSessionCwd : undefined)
     ?? (trimmedWorkspacePath && trimmedWorkspacePath.length > 0 ? trimmedWorkspacePath : undefined)
 
+  const harnessWritable = hostPromptFeatures('harness').writable
   const availability = useMemo(() => ({
+    harnessWritable,
     codexAvailable,
     cursorAvailable,
     antigravityAvailable,
@@ -154,6 +166,7 @@ export const HandoffModal = memo(function HandoffModal({
     kimiAvailable,
     customAcpBackends,
   }), [
+    harnessWritable,
     codexAvailable,
     cursorAvailable,
     antigravityAvailable,
@@ -430,7 +443,46 @@ export const HandoffModal = memo(function HandoffModal({
     return targetSessionResolution.sessions.find(item => item.session.sessionId === sessionChoice.sessionId)
   }, [sessionChoice, targetSessionResolution])
 
+  const newPermission = useGatedStore(useAppStore, state => state.defaultPermissionPreset, visible)
+  const sameDirectory = workspaceChoice?.mode === 'register' || Boolean(selectedExistingWorkspace
+    && selectedExistingWorkspace.workspaceId === workspaceMatch?.matched?.workspaceId)
+  const reviewTarget = selectedTargetOption?.session.sessionId ?? (sameDirectory ? sourceSessionId : undefined)
+  const [refreshGit, setRefreshGit] = useState(0)
+  const [review, setReview] = useState<{ key: string; source?: GitState; target?: GitState }>()
+  const reviewKey = JSON.stringify([selectedDevice?.deviceId, selectedDevice?.identityKey, sourceSessionId,
+    reviewTarget, selectedExistingWorkspace?.workspaceId, refreshGit])
+  useEffect(() => {
+    setReview(undefined)
+    if (!visible || !connected || !sourceSessionId || !hasValidWorkspace) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort()
+      setReview({ key: reviewKey })
+    }, 6000)
+    const status = (id: string) => fetchWorkspaceGitStatus(id, 'all', controller.signal).catch(() => undefined)
+    // Query only session IDs already granted by the Host. A new session in
+    // another directory has no authority to inspect that checkout yet.
+    void status(sourceSessionId).then(async source => {
+      if (controller.signal.aborted) return
+      const target = reviewTarget === sourceSessionId ? source : reviewTarget ? await status(reviewTarget) : undefined
+      if (controller.signal.aborted) return
+      clearTimeout(timer)
+      setReview({ key: reviewKey, source, target })
+    })
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [connected, visible, sourceSessionId, reviewTarget, reviewKey, hasValidWorkspace])
+  const checkingGit = review?.key !== reviewKey
+  const gitState = handoffGitReview(review?.source, review?.target)
+  const zh = getActiveLanguage().startsWith('zh')
+  const reviewHint = {
+    unknown: zh ? '未能完整核对 Git 状态，请先确认目标目录。' : 'Git status is incomplete. Check the destination.',
+    mismatch: zh ? '分支或提交不同，接力不会切换分支。' : 'Branch or commit differs. No checkout will run.',
+    dirty: zh ? '存在未提交变更，接力不会复制文件。' : 'Uncommitted changes exist. Files will not be copied.',
+    clean: strings.tools.changesClean,
+  }[gitState]
+
   const canSubmit = connected
+    && !checkingGit
     && !loadingHistory
     && historyError === undefined
     && hasHandoffContent
@@ -682,6 +734,28 @@ export const HandoffModal = memo(function HandoffModal({
               )}
             </GroupCard>
 
+            {hasValidWorkspace && packet && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.tools.refresh}
+                disabled={checkingGit || submitting}
+                onPress={() => setRefreshGit(value => value + 1)}
+                style={styles.sectionBlock}
+              >
+                <Text style={styles.sectionLabel}>{zh ? '接力检查' : 'Handoff checks'} · {strings.tools.refresh}</Text>
+                <Text style={{ ...type.small, color: colors.ink }}>
+                  {checkingGit ? strings.tools.changesLoading : [
+                    'Git · ' + gitLabel(review?.source),
+                    ...(reviewTarget === sourceSessionId ? [] : ['→ ' + gitLabel(review?.target)]),
+                    reviewHint,
+                    ...(packet.meta.omittedTurns ? [strings.handoff.omittedTurnsNote(packet.meta.omittedTurns)] : []),
+                    sessionChoice.mode === 'new' && (targetBackend === 'codex' || targetBackend === 'harness')
+                      ? (zh ? '新会话默认权限 · ' : 'New session preference · ') + newPermission
+                      : (zh ? '请在目标会话中确认权限。' : 'Check permissions in the target session.'),
+                  ].join('\n')}
+                </Text>
+              </Pressable>
+            )}
             <View style={styles.sectionBlock}>
               <View style={styles.sectionHeaderRow}>
                 <Text style={styles.sectionLabel}>

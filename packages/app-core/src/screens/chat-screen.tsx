@@ -28,12 +28,12 @@ import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-c
 import { isSubagentSession } from '../lib/session-kind'
 import { applyChangeQuoteDraft } from '../lib/unified-diff'
 import { isAcpManagedBackend, workspaceStableKey } from '../lib/workspace-key'
-import { strings } from '../locales/i18n'
+import { getActiveLanguage, strings } from '../locales/i18n'
 import { sessionPermissions } from '../services/session-permissions'
 import type { CustomPrompt } from '../services/storage'
 import { BUILT_IN_PROMPTS } from '../services/storage'
 import type { ChatSection } from '../state/message-helpers'
-import { chatImageConnectionGeneration, refreshCodexModels, requireConnectionRpc, requireSessionTools, sessionChatImageLoader, supportsCodexServiceTier, useAppStore } from '../state/store'
+import { chatImageConnectionGeneration, hostPromptFeatures, refreshCodexModels, requireConnectionRpc, requireSessionTools, sessionChatImageLoader, supportsCodexServiceTier, useAppStore } from '../state/store'
 import { useCodexAvailability } from '../state/use-codex-availability'
 import { type UiArtifact } from '../state/ui-artifacts'
 import type {
@@ -89,6 +89,7 @@ import {
 import { createModalActionQueue } from './chat/modal-action-queue'
 import { TranscriptDisclosureProvider } from '../ui/transcript-disclosure'
 import { BACKEND_CHAT_TEXT_KEYS, ChatComposer } from './chat/composer'
+import { PendingPromptBar } from './chat/pending-prompt-bar'
 import { applyQuickPromptDraft, composerEditable, submitIntent } from './chat/composer-gate'
 import { ExpandedComposer } from './chat/expanded-composer'
 import { ChatHeaderMenuPopover, type HeaderPopoverView } from './chat/header-menu-popover'
@@ -1149,6 +1150,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   ], active, () => (!splitNav && drawerOpenRef.current ? (drawerBackRef.current?.() ?? false) : false))
 
   const connected = connection.phase === 'connected' && !reconnectingSession
+  const features = hostPromptFeatures(session?.backend ?? workspaces[0]?.backend)
 
   const openWorkspaceFile = useCallback((path: string) => {
     if (!connected) {
@@ -1236,7 +1238,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
                 icon={OfficialMenuIcons.newChat}
                 dense
                 onPress={() => void createSession(workspaces[0]?.workspaceId)}
-                disabled={!connected || busy !== undefined}
+                disabled={!connected || busy !== undefined || !features.writable}
               />
               {!connected && (
                 <IconButton
@@ -1510,7 +1512,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     }
   }
 
-  const supportsModeSelection = (session.backend ?? 'harness') === 'harness'
+  const supportsModeSelection = features.writable && (session.backend ?? 'harness') === 'harness'
     || (session.backend !== 'codex' && agentPresetOptions !== undefined && agentPresetOptions.length > 0)
   const currentAgentPresetId = session.agentPreset ?? agentPresetOptions?.find(option => option.isDefault)?.id
   const currentWorkspace = workspaces.find(workspace => workspace.sessionIds.includes(session.sessionId))
@@ -1524,6 +1526,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
 
   const connectionRetrying = reconnectingSession || connection.phase === 'connecting' || connection.phase === 'reconnecting'
   const sendReady = connected && !acpReadOnly && !busy?.startsWith('session:')
+    && features.writable && (!features.receipts || busy !== 'send-message' && (!session.running || features.steer))
     && (session.backend !== 'codex' || codexReadySessionId === session.sessionId)
   const hasComposerContent = draft.trim().length > 0 || quotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined
   const sendGraceActive = recentSendKey === memoryKey && !hasComposerContent
@@ -1541,7 +1544,10 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const composerDisabled = !connected || acpReadOnly || permissionSelecting || uploadingFiles
   const sendDisabled = !sendReady || permissionSelecting || !hasComposerContent || uploadingFiles
   const projectedPermissions = sessionPermissions(session)
-  const permissions = projectedPermissions === undefined ? undefined : { ...projectedPermissions, options: permissionOptions ?? projectedPermissions.options }
+  const permissions = !features.writable || projectedPermissions === undefined ? undefined : {
+    ...projectedPermissions,
+    options: (permissionOptions ?? projectedPermissions.options).filter(option => features.fullAccess || option.value !== 'danger-full-access'),
+  }
   const currentPermission = permissions?.options.find(option => option.value === permissions.currentValue)
   const currentModel = sessionModels?.groups
     .find(group => group.id === sessionModels.current.provider)
@@ -1572,11 +1578,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setToolsMode(mode)
   }
 
-  const quoteChangeToComposer = (reference: string) => {
+  const quoteChangeToComposer = (reference: string, review = false) => {
     const { draft: nextDraft, cursor } = applyChangeQuoteDraft(
       draftRef.current,
-      reference,
-      strings.tools.changesQuotePrompt,
+      review && draftRef.current.trim() ? '\n\n' + reference : reference,
+      review ? value => value : strings.tools.changesQuotePrompt,
     )
     applyDraft(nextDraft)
     mentionInput.setCursor(cursor)
@@ -1794,7 +1800,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const canHandoffCurrentSession = connected && !isSubagentSession(session) && (messages.length > 0 || !session.blank)
-  const agentTeamAvailable = connected && sessionBackend === 'harness' && !isSubagentSession(session)
+  const agentTeamAvailable = connected && features.writable && sessionBackend === 'harness' && !isSubagentSession(session)
   const agentTeamEnabled = teamState?.enabled === true
   const hasComposerTray = images.length > 0 || stagedFiles.length > 0 || uploadingFiles || stagedReferences.length > 0 || pendingHandoff !== undefined
   const composerHeaderSlot = hasComposerTray ? (
@@ -1974,7 +1980,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
                     icon={OfficialMenuIcons.newChat}
                     dense
                     onPress={() => void startNewSession()}
-                    disabled={(sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
+                    disabled={!features.writable || (sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
                   />
                 )}
               <IconButton
@@ -2134,8 +2140,20 @@ const ChatConversationPane = memo(function ChatConversationPane({
               onOpenSession={targetSession => void openSession(targetSession)}
             />
           )}
-          {queueItems.length > 0 && <QueueDock items={queueItems} />}
-          <ComposerFocusGate disabled={composerExpanded}>
+          {features.writable && queueItems.length > 0 && <QueueDock items={queueItems} />}
+          {!acpReadOnly && (session.backend === 'codex' || isAcpManagedBackend(session.backend)) &&
+            <PendingPromptBar key={memoryKey} scope={memoryScope} sessionId={session.sessionId} draft={draft}
+              setDraft={value => { applyDraft(value); resetSelection() }} submit={() => void submit()}
+              ready={sendReady && !permissionSelecting && !uploadingFiles} connected={connected}
+              running={session.running !== false} steer={features.steer} receipts={features.receipts}
+              textOnly={!quotes.length && !images.length && !stagedFiles.length && !stagedReferences.length &&
+                !pendingHandoff && !uploadingFiles && !permissionSelecting} />}
+          {!features.writable ? (
+            <Text style={{ color: colors.muted, padding: 12 }}>
+              {getActiveLanguage().startsWith('zh') ? '此主机的 DSH 对话只支持查看。可接力到其他可用引擎。'
+                : 'DSH chats on this Host are read-only. Hand off to another available agent to continue.'}
+            </Text>
+          ) : <ComposerFocusGate disabled={composerExpanded}>
             <ChatComposer
               backend={session.backend} draft={draft} input={mentionInput}
               quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
@@ -2154,12 +2172,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
               } : undefined}
               onSubmit={() => void submit()} onStop={stopOrCancel}
             />
-          </ComposerFocusGate>
+          </ComposerFocusGate>}
           </View>
         </View>
       )}
       <ExpandedComposer
-        visible={composerExpanded}
+        visible={composerExpanded && features.writable}
         onClose={() => setComposerExpanded(false)}
         backend={session.backend}
         draft={draft}
@@ -2278,7 +2296,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
       <LazySheetHost
         visible={permissionPickerOpen}
         render={() => (
-          <PermissionPicker loading={permissionLoading} error={permissionError} onRetry={() => setPermissionRevision(v => v + 1)} visible={permissionPickerOpen} permissions={permissions} onClose={() => setPermissionPickerOpen(false)} onPick={pickPermission} />
+          <PermissionPicker loading={permissionLoading} error={permissionError}
+            policyNote={!features.fullAccess && (permissionOptions ?? projectedPermissions?.options)?.some(o => o.value === 'danger-full-access')
+              ? strings.errors.hostFullAccessDenied : undefined}
+            onRetry={() => setPermissionRevision(v => v + 1)} visible={permissionPickerOpen}
+            permissions={permissions} onClose={() => setPermissionPickerOpen(false)} onPick={pickPermission} />
         )}
       />
       <LazySheetHost

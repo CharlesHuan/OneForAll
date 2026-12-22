@@ -39,6 +39,7 @@ export function isSessionAuthError(error: unknown): boolean {
 
 export function friendlyError(error: unknown): string {
   const friendlyByCode: Record<string, string> = zhCN.errors
+  if (isHostPolicyDenial(error)) return zhCN.errors.hostFullAccessDenied
   if (isSessionWriterHeldError(error)) return friendlyByCode['session/writer-held']!
   if (error instanceof AccountRequiredError) return friendlyByCode.AUTH_REQUIRED ?? error.message
   if (error instanceof RemoteApiError) return friendlyByCode[error.code] ?? error.message
@@ -52,6 +53,17 @@ export function friendlyError(error: unknown): string {
     return error.message
   }
   return zhCN.errors.unknown
+}
+
+// Host 2.0.12 used INVALID_MESSAGE for both malformed requests and valid
+// presets blocked by local policy. Match only its exact policy rejection.
+function isHostPolicyDenial(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const { code, details } = error as Error & { code?: unknown; details?: unknown }
+  if (code === 'PERMISSION_DENIED' && typeof details === 'object' && details !== null &&
+      'reason' in details && details.reason === 'host-policy') return true
+  return (code === 'INVALID_MESSAGE' || code === 'PERMISSION_DENIED')
+    && error.message === 'This Host requires workspace-write with interactive approval.'
 }
 
 /** Newer Harness exposes a code; older carriers retain only the native message. */

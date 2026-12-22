@@ -47,6 +47,7 @@ const MAX_ACTIVE_TRANSFERS = 2
 
 /** Per-authenticated-connection state for the Cursor Remote domain. */
 export class AcpPeerBridge {
+  receipts?: import('../prompt-receipts.js').PeerPromptReceipts
   compactHistoryEnabled = false
   private readonly toolControllers = new Map<string, AbortController>()
   private readonly streams = new Map<string, string>()
@@ -78,7 +79,8 @@ export class AcpPeerBridge {
   private async callDomain(input: unknown, logFailure: boolean, signal?: AbortSignal): Promise<unknown> {
     this.requireOpen()
     try {
-      const result = await this.domain.call(this.context.connectionId, input, signal)
+      const call = (value: unknown) => this.domain.call(this.context.connectionId, value, signal)
+      const result = await (this.receipts ? this.receipts.invoke('acp', input, call) : call(input))
       signal?.throwIfAborted()
       return this.compactHistoryEnabled && safeMethod(input) === 'dsh/sessionHistory' ? compactHistory(result) : result
     } catch (error) {

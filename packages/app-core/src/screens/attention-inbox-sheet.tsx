@@ -32,9 +32,17 @@ import {
   resolveAttentionBackendIdentity,
   selectAttentionBackendFilters,
 } from '../lib/attention-backend'
-import { strings } from '../locales/i18n'
 import {
-  resolveHostAttentionOverview,
+  buildSortedHostEntries,
+  buildDigestBreakdownDescriptors,
+  computeNextCountdownDelayMs,
+  formatBackendLabel,
+  formatDetachedCountdown,
+  resolveRemoteHintKind,
+} from './attention-inbox-model'
+import { getActiveLanguage, strings } from '../locales/i18n'
+import { browsePreference, useBrowseMemory } from '../services/browse-memory'
+import {
   selectAttentionGroups,
   selectCrossHostAttentionCounts,
   useAttentionStore,
@@ -58,22 +66,7 @@ export interface AttentionInboxSheetProps {
   onOpenRemoteHosts?: () => void
 }
 
-export function formatBackendLabel(item: Pick<AttentionItem, 'backend' | 'acpAdapter'>): string {
-  return resolveAttentionBackendIdentity(item).label
-}
-
-export function formatDetachedCountdown(expiresAt: number, now: number): string | undefined {
-  const remainingSec = Math.max(0, Math.ceil((expiresAt - now) / 1000))
-  if (remainingSec <= 0) return '0s'
-  if (remainingSec < 60) return `${remainingSec}s`
-  const mins = Math.ceil(remainingSec / 60)
-  if (mins >= 60) {
-    const hrs = Math.floor(mins / 60)
-    const remMins = mins % 60
-    return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`
-  }
-  return `${mins}m`
-}
+export { formatBackendLabel, formatDetachedCountdown }
 
 export interface AttentionToneTokens {
   fg: string
@@ -293,50 +286,22 @@ export function AttentionInboxSheet({
 
   const connectedHostId = connectionPhase === 'connected' ? selectedDevice?.deviceId : undefined
 
-  const hostEntries = useMemo(() => {
-    const candidateDevices = devices.length > 0
-      ? devices
-      : selectedDevice !== undefined
-        ? [selectedDevice]
-        : []
-    const seen = new Set<string>()
-    const entries: Array<{ device: RemoteDevice; overview: HostAttentionOverview }> = []
-    for (const device of candidateDevices) {
-      if (seen.has(device.deviceId)) continue
-      seen.add(device.deviceId)
-      const overview = resolveHostAttentionOverview({
-        device,
-        connectedHostId,
-        activeItems: items,
-        cachedSnapshot: cachedByHost[device.deviceId],
-      })
-      entries.push({ device, overview })
-    }
-    return entries.sort((left, right) => {
-      if (left.overview.isConnectedHost !== right.overview.isConnectedHost) {
-        return left.overview.isConnectedHost ? -1 : 1
-      }
-      if ((left.overview.totalUrgent > 0) !== (right.overview.totalUrgent > 0)) {
-        return left.overview.totalUrgent > 0 ? -1 : 1
-      }
-      if (left.device.online !== right.device.online) {
-        return left.device.online ? -1 : 1
-      }
-      if (left.overview.totalActive !== right.overview.totalActive) {
-        return right.overview.totalActive - left.overview.totalActive
-      }
-      return left.device.name.localeCompare(right.device.name)
-    })
-  }, [devices, selectedDevice, connectedHostId, items, cachedByHost])
+  const hostEntries = useMemo(() => buildSortedHostEntries({
+    devices, selectedDevice, connectedHostId, activeItems: items, cachedByHost,
+  }), [devices, selectedDevice, connectedHostId, items, cachedByHost])
 
   const defaultHostId = connectedHostId ?? selectedDevice?.deviceId ?? hostEntries[0]?.device.deviceId
   const [inspectedHostId, setInspectedHostId] = useState<string | undefined>(defaultHostId)
+  const [allHosts, setAllHosts] = useState(false)
+  const quiet = useBrowseMemory(s => s.mutedProjects)
+  const zh = getActiveLanguage().startsWith('zh')
   const [backendFilter, setBackendFilter] = useState<string>('all')
   const [openDropdown, setOpenDropdown] = useState<'host' | 'backend' | null>(null)
 
   useEffect(() => {
     setOpenDropdown(null)
     if (!visible) return
+    setAllHosts(hostEntries.length > 1)
     setInspectedHostId(connectedHostId ?? selectedDevice?.deviceId ?? hostEntries[0]?.device.deviceId)
     setBackendFilter('all')
     if (!useAppStore.getState().refreshing) {
@@ -353,8 +318,9 @@ export function AttentionInboxSheet({
   const isConnectedHostView = activeOverview?.isConnectedHost === true
 
   const displayItems = useMemo(
-    () => (activeOverview ? [...activeOverview.items] : isConnectedHostView || hostEntries.length === 0 ? items : []),
-    [activeOverview, isConnectedHostView, hostEntries.length, items],
+    () => allHosts ? hostEntries.flatMap(e => e.device.trusted ? e.overview.items : [])
+      : activeOverview ? [...activeOverview.items] : isConnectedHostView || hostEntries.length === 0 ? items : [],
+    [allHosts, activeOverview, isConnectedHostView, hostEntries, items],
   )
 
   const backendFilters = useMemo(
@@ -388,13 +354,24 @@ export function AttentionInboxSheet({
     [activeOverview, inspectedHost, colors, palette],
   )
 
-  const filteredItems = useMemo(
-    () => filterAttentionItemsByBackend(displayItems, backendFilter),
-    [displayItems, backendFilter],
+  const groups = useMemo(
+    () => selectAttentionGroups(allHosts ? [] : filterAttentionItemsByBackend(displayItems, backendFilter)),
+    [allHosts, displayItems, backendFilter],
   )
-  const groups = useMemo(() => selectAttentionGroups(filteredItems), [filteredItems])
 
-  const hasUnread = isConnectedHostView && ((activeOverview?.completedUnread ?? 0) + (activeOverview?.failedUnread ?? 0) > 0)
+  const hasUnread = !allHosts && isConnectedHostView && ((activeOverview?.completedUnread ?? 0) + (activeOverview?.failedUnread ?? 0) > 0)
+  const tasks = useMemo(() => {
+    if (!allHosts) return []
+    const rows = hostEntries.flatMap(({ device, overview }) => !device.trusted ? [] :
+      filterAttentionItemsByBackend(overview.items, backendFilter).map(item => ({ ...item, device, overview, item })))
+    const { attention, finished, running } = selectAttentionGroups(rows)
+    return [
+      { title: strings.attention.sectionAttention, rows: attention.filter(r => r.status !== 'failed_unread') },
+      { title: strings.attention.statusFailed, rows: attention.filter(r => r.status === 'failed_unread') },
+      { title: strings.attention.sectionRunning, rows: running },
+      { title: strings.attention.statusCompleted, rows: finished },
+    ].filter(group => group.rows.length > 0)
+  }, [allHosts, hostEntries, backendFilter])
 
   const sections = useMemo(
     () => [
@@ -409,42 +386,20 @@ export function AttentionInboxSheet({
     inspectedHost && !isConnectedHostView && inspectedHost.trusted && inspectedHost.online && onSwitchHost,
   )
 
-  const digestBreakdown = useMemo(() => {
-    if (!activeOverview || isConnectedHostView) return []
-    const chips: Array<{ key: string; label: string; count: number; tone: AttentionToneTokens }> = []
-    if (activeOverview.pendingApprovals > 0) {
-      chips.push({ key: 'approval', label: strings.attention.statusApproval, count: activeOverview.pendingApprovals, tone: palette.approval })
-    }
-    if (activeOverview.pendingQuestions > 0) {
-      chips.push({ key: 'question', label: strings.attention.statusQuestion, count: activeOverview.pendingQuestions, tone: palette.question })
-    }
-    if (activeOverview.runningSessions > 0) {
-      chips.push({ key: 'running', label: strings.attention.statusRunning, count: activeOverview.runningSessions, tone: palette.running })
-    }
-    if (activeOverview.completedUnread > 0) {
-      chips.push({
-        key: 'completed',
-        label: activeOverview.hasFailedSignal ? strings.attention.statusFailed : strings.attention.statusCompleted,
-        count: activeOverview.completedUnread,
-        tone: activeOverview.hasFailedSignal ? palette.failed : palette.completed,
-      })
-    }
-    return chips
-  }, [activeOverview, isConnectedHostView, palette])
-
-  const remoteHintText = useMemo(() => {
-    if (!activeOverview || !inspectedHost || isConnectedHostView) return ''
-    if (!inspectedHost.trusted) return strings.attention.hostUntrusted
-    if (!inspectedHost.online) return strings.attention.hostOffline
-    if (activeOverview.freshness === 'digest-cleared') return strings.attention.hostSnapshotCleared
-    if (activeOverview.freshness === 'digest-match' && activeOverview.items.length > 0) {
-      return strings.attention.hostSnapshotRecent
-    }
-    if (activeOverview.freshness === 'digest-stale' && activeOverview.items.length > 0) {
-      return strings.attention.hostSnapshotStale
-    }
-    return strings.attention.hostBlindHint
-  }, [activeOverview, inspectedHost, isConnectedHostView])
+  const digestBreakdown = buildDigestBreakdownDescriptors(activeOverview, isConnectedHostView)
+    .map(({ key, kind, count }) => ({
+      key, count, tone: palette[kind],
+      label: {
+        approval: strings.attention.statusApproval, question: strings.attention.statusQuestion,
+        running: strings.attention.statusRunning, completed: strings.attention.statusCompleted,
+        failed: strings.attention.statusFailed,
+      }[kind],
+    }))
+  const remoteHintText = {
+    none: '', untrusted: strings.attention.hostUntrusted, offline: strings.attention.hostOffline,
+    'snapshot-cleared': strings.attention.hostSnapshotCleared, 'snapshot-recent': strings.attention.hostSnapshotRecent,
+    'snapshot-stale': strings.attention.hostSnapshotStale, blind: strings.attention.hostBlindHint,
+  }[resolveRemoteHintKind(activeOverview, inspectedHost, isConnectedHostView)]
 
   const steadySheetHeight = sheetAsDialog ? Math.min(sheetMaxHeight, 560) : sheetMaxHeight
   const sheetWidth = sheetAsDialog ? Math.min(width - spacing.xl, DIALOG_SHEET_MAX_WIDTH) : width
@@ -482,12 +437,18 @@ export function AttentionInboxSheet({
     >
       <View style={styles.sheetHeader}>
         <View style={styles.titleColumn}>
-          <Text style={styles.title} numberOfLines={1}>{strings.attention.title}</Text>
+          <Text style={styles.title} numberOfLines={1}>{zh ? '任务中心' : 'Tasks'}</Text>
           {hostEntries.length === 0 && selectedDevice?.name ? (
             <Text style={styles.subtitle} numberOfLines={1}>{selectedDevice.name}</Text>
           ) : null}
         </View>
         <View style={styles.headerActions}>
+          {hostEntries.length > 0 && (
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: allHosts }}
+              onPress={() => { setOpenDropdown(null); setAllHosts(!allHosts) }} hitSlop={6}>
+              <Text style={{color: colors.primary}}>{allHosts ? (zh ? '按电脑查看' : 'By host') : (zh ? '全部电脑' : 'All hosts')}</Text>
+            </Pressable>
+          )}
           {hasUnread && (
             <Pressable
               accessibilityRole="button"
@@ -534,9 +495,9 @@ export function AttentionInboxSheet({
           >
             <View style={[styles.dropdownDot, { backgroundColor: inspectedTone?.dotColor ?? colors.muted }]} />
             <Text style={[styles.dropdownTriggerText, styles.dropdownTriggerTextActive]} numberOfLines={1}>
-              {inspectedHost.name}
+              {allHosts ? (zh ? '全部电脑' : 'All hosts') : inspectedHost.name}
             </Text>
-            {inspectedTotal > 0 && inspectedTone !== undefined && (
+            {!allHosts && inspectedTotal > 0 && inspectedTone !== undefined && (
               <View
                 style={[
                   styles.dropdownCountBadge,
@@ -605,7 +566,37 @@ export function AttentionInboxSheet({
       )}
 
       <View style={styles.bodyStage}>
-        {isConnectedHostView && loading && displayItems.length === 0 ? (
+        {allHosts ? (
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+            {hostEntries.filter(e => e.device.trusted && e.overview.totalActive > e.overview.items.length).map(({device, overview}) => (
+              <Pressable key={device.deviceId} onPress={() => { setAllHosts(false); setInspectedHostId(device.deviceId) }}>
+                <Text style={styles.sectionHeader}>{device.name} · {overview.totalActive} · {zh ? '连接后查看详情' : 'Connect for details'}</Text>
+              </Pressable>
+            ))}
+            {tasks.length === 0 && <Text style={styles.sectionHeader}>{zh ? '暂无可显示的任务' : 'No task details available'}</Text>}
+            {tasks.map(group => <View key={group.title}>
+              <Text style={styles.sectionHeader}>{group.title} · {group.rows.length}</Text>
+              {group.rows.map(({device, overview, item}) => {
+                const project = item.workspaceId && JSON.stringify([device.deviceId, item.workspaceId])
+                const muted = Boolean(project && quiet?.includes(project))
+                return <View key={JSON.stringify([device.deviceId, item.id])} style={styles.hostBridgeCard}>
+                  <View style={styles.hostBridgeTop}>
+                    <Text style={[styles.hostBridgeStatus, { flex: 1 }]} numberOfLines={1}>
+                      {[device.name, item.workspaceLabel, !overview.isConnectedHost ? (zh ? '缓存' : 'Cached') : ''].filter(Boolean).join(' · ')}
+                    </Text>
+                    {project && <Pressable accessibilityRole="button" hitSlop={6} onPress={() => {
+                      const list = useBrowseMemory.getState().mutedProjects ?? []
+                      browsePreference({ mutedProjects: muted ? list.filter(id => id !== project) : [...new Set([...list, project])].slice(-256) })
+                    }}><Text style={{color: colors.primary}}>{muted ? (zh ? '恢复通知' : 'Unmute') : (zh ? '项目免打扰' : 'Mute project')}</Text></Pressable>}
+                  </View>
+                  <AttentionInboxItemRow item={item} first colors={colors} scheme={scheme} palette={palette} styles={styles}
+                    disabled={!overview.isConnectedHost && (!onSwitchHost || !device.online)}
+                    onPress={() => overview.isConnectedHost ? onSelectItem(item) : onSwitchHost?.(device, item)} />
+                </View>
+              })}
+            </View>)}
+          </ScrollView>
+        ) : isConnectedHostView && loading && displayItems.length === 0 ? (
           <View style={styles.emptyState}>
             <ActivityIndicator size="small" color={colors.primary} />
           </View>
@@ -780,6 +771,7 @@ export function AttentionInboxSheet({
                           total > 0 ? String(total) : undefined,
                         ].filter(Boolean).join(', ')}
                         onPress={() => {
+                          setAllHosts(false)
                           setInspectedHostId(entry.device.deviceId)
                           setBackendFilter('all')
                           setOpenDropdown(null)
@@ -941,12 +933,8 @@ function DetachedCountdownChip({
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     const scheduleTick = () => {
-      const current = Date.now()
-      const remainingMs = expiresAt - current
-      if (remainingMs <= 0) return
-      const delayMs = remainingMs <= 60_000
-        ? Math.max(250, (remainingMs % 1000) || 1000)
-        : Math.max(1000, ((remainingMs - 60_000) % 60_000) || 60_000)
+      const delayMs = computeNextCountdownDelayMs(expiresAt, Date.now())
+      if (delayMs === undefined) return
       timer = setTimeout(() => {
         if (!active) return
         setNow(Date.now())

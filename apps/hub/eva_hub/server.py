@@ -23,7 +23,6 @@ import tempfile
 import threading
 import time
 import zipfile
-from collections import deque
 from contextlib import ExitStack
 from http import cookies as http_cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,6 +50,7 @@ from .mcp_gateway import UnifiedMCPGateway
 from .memory_bridge import MemoryBridge
 from .git_releases import ReleaseError, parse_profile, unique_fields
 from .hub_update import HubUpdater
+from .rate_limit import RateLimiter
 from .release_feed import MissingReleaseMetadata, ReleaseFeed
 from .remote_control import RemoteControlManager
 from relay.remote_relay import RemoteRelayServer, initialize_relay_store
@@ -155,27 +155,6 @@ SECURITY_HEADERS = {
         "object-src 'none'; form-action 'self'; img-src 'self' data:"
     ),
 }
-
-
-class RateLimiter:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._hits: dict[tuple[str, str], deque[float]] = {}
-
-    def exceeded(self, key: tuple[str, str], max_hits: int, window_sec: float) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            q = self._hits.setdefault(key, deque())
-            while q and now - q[0] > window_sec:
-                q.popleft()
-            if len(q) >= max_hits:
-                return True
-            q.append(now)
-            return False
-
-    def clear(self, key: tuple[str, str]) -> None:
-        with self._lock:
-            self._hits.pop(key, None)
 
 
 class HubRuntime:
@@ -1077,6 +1056,13 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"ok": True, **self.runtime.remote_overview()})
                 return
 
+            if path == "/api/admin/remote/mobile-pair":
+                self._send_json(200, self.runtime.remote.mobile_pairing(body))
+                return
+            if path.startswith("/api/admin/remote/nodes/"):
+                action = path.removeprefix("/api/admin/remote/nodes/")
+                self._send_json(200, self.runtime.remote.nodes.admin(action, body, ip))
+                return
             if path.startswith("/api/admin/remote/relay/"):
                 action = path.removeprefix("/api/admin/remote/relay/")
                 result = self.runtime.remote.relay_admin(action, body, ip)
@@ -1106,6 +1092,7 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                     device_id=body.get("device_id", body.get("id")), enabled=body.get("enabled"),
                     rev=body.get("rev"), admin_ip=ip,
                 )
+                self.runtime.remote.nodes.changed()
                 self._send_json(200, {"ok": True, "device": device})
                 return
 
@@ -1135,17 +1122,20 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                     admin_ip=ip,
                     replace_duplicate=bool(body.get("replace_duplicate", True)),
                 )
+                self.runtime.remote.nodes.changed()
                 self._send_json(200, {"ok": True, "device": dev})
                 return
 
             if path == "/api/admin/devices/delete":
                 ok = self.runtime.devices.delete_device(str(body.get("id") or ""), admin_ip=ip)
+                self.runtime.remote.nodes.changed()
                 self._send_json(200, {"ok": ok})
                 return
 
             if path == "/api/admin/chats/list":
                 res = self.runtime.chats.list_chats(
                     query=str(body.get("q") or ""),
+                    project_id=str(body.get("project_id") or ""),
                     device=str(body.get("device") or ""),
                     source=str(body.get("source") or ""),
                     project=str(body.get("project") or ""),
@@ -1160,6 +1150,7 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
             if path == "/api/admin/chats/tree":
                 res = self.runtime.chats.folder_tree(
                     query=str(body.get("q") or ""),
+                    project_id=str(body.get("project_id") or ""),
                     device=str(body.get("device") or ""),
                     source=str(body.get("source") or ""),
                     completeness=str(body.get("completeness") or ""),
@@ -1181,6 +1172,13 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
             if path == "/api/admin/chats/action":
                 action = str(body.get("action") or "")
                 chat_key = str(body.get("chat_key") or "")
+                if action == "link_project":
+                    self.runtime.chats.link_project(chat_key, str(body.get("project") or ""),
+                                                    str(body.get("previous") or ""), str(body.get("project_id") or "").strip())
+                    write_audit(self.runtime.db, actor_type="admin_web", actor_id="admin", actor_name="管理员",
+                                ip=ip, category="chat", action=action, status="ok")
+                    self._send_json(200, {"ok": True})
+                    return
                 if action == "delete":
                     ok = self.runtime.chats.delete_chat(chat_key)
                     write_audit(
@@ -1270,6 +1268,26 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, res)
                 return
 
+            confirm_policy = path == "/api/admin/vault/upsert" and "passcode" in body
+            if confirm_policy or path in ("/api/admin/vault/grant", "/api/admin/vault/verify-restore"):
+                if self.runtime.limiter.exceeded((ip, "login"), 8, 90):
+                    self._send_json(429, {"error": "请稍后再试。"})
+                    return
+                passcode = body.pop("passcode", "")
+                if not isinstance(passcode, str) or not self.runtime.verify_admin(passcode):
+                    write_audit(self.runtime.db, actor_type="admin_web", actor_id="admin", actor_name="管理员",
+                                ip=ip, category="vault", action="confirm_access", status="denied")
+                    self._send_json(403, {"error": "请重新核对管理员口令。"})
+                    return
+                self.runtime.limiter.clear((ip, "login"))
+                if not confirm_policy:
+                    if path.endswith("/grant"):
+                        res = self.runtime.vault.grant(str(body.get("id") or ""), body, ip)
+                    else:
+                        res = self.runtime.vault.verify_restored_ciphertexts(ip)
+                    self._send_json(200, res)
+                    return
+
             if path == "/api/admin/vault/reveal":
                 res = self.runtime.vault.read_secret(
                     str(body.get("id") or ""),
@@ -1290,6 +1308,7 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                     actor_name="管理员",
                     ip=ip,
                     is_admin=True,
+                    confirm_policy=confirm_policy,
                 )
                 self._send_json(200, {"ok": True, "entry": res})
                 return
@@ -1529,10 +1548,12 @@ class EvaHubServer:
             except Exception:
                 self.stop()
                 raise
+        self.runtime.remote.nodes.changed()
         self.runtime.refresh_releases(initial=True)
         return mcp_srv.server_address[1], web_srv.server_address[1]
 
     def stop(self) -> None:
+        self.runtime.remote.nodes.stop()
         self.relay_server.stop()
         for srv in (self.mcp_server, self.web_server):
             if srv is not None:

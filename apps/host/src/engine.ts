@@ -3,7 +3,8 @@ import { ActivityTracker } from './activity-tracker.js'
 import { AcpWorkspaceStore } from './acp/workspace-store.js'
 import { resolveConfig } from './config.js'
 import { SafeLogger } from './logging.js'
-import { resolveRealmStorage, type RealmStorage } from './realm-storage.js'
+import { PromptReceipts } from './prompt-receipts.js'
+import { NodeGrantPending, resolveRealmStorage, type RealmStorage } from './realm-storage.js'
 import { standaloneTerminalSpawner } from './remote-terminal-provider.js'
 import { routeBinding, RouteManager, type RemoteConfig, type Route } from './route-manager.js'
 import { routeTransport, probeRoute } from './route-transport.js'
@@ -73,7 +74,7 @@ export class RemoteEngine {
       ] },
     })
     return new HostBackends(hostConfig, this.logger, standaloneTerminalSpawner(this.activity),
-      this.activity, AcpWorkspaceStore.inDirectory(directory), this.options.policy)
+      this.activity, AcpWorkspaceStore.inDirectory(directory), this.options.policy, new PromptReceipts(this.options.dshHome))
   }
 
   private async prepare(config: RemoteConfig) {
@@ -82,14 +83,26 @@ export class RemoteEngine {
     let backends = this.backends
     const groups = enabledGroups(config)
     try {
-      for (const [id, group] of groups) {
+      // A node may be first by route priority, but its identity owner must be
+      // resolved first. parseConfig rejects references to another node.
+      const ordered = [...groups].sort(([, a], [, b]) => Number(!!a[0].identity_realm) - Number(!!b[0].identity_realm))
+      for (const [id, group] of ordered) {
         const active = this.realms.get(id)
         if (active && routeBinding(group) === active.storage.binding) continue
         const grant = config.provisions.some(p => p.realm_id === id && p.expires_at * 1000 > Date.now())
         if (active && !grant) throw new Error('Relay identity changed')
-        const storage = await resolveRealmStorage(this.options.dshHome, group, undefined, grant)
+        const source = group[0].identity_realm
+        const owner = source ? (prepared.get(source) ?? this.realms.get(source))?.storage.identities : undefined
+        let storage: RealmStorage
+        try {
+          storage = await resolveRealmStorage(this.options.dshHome, group, undefined, grant, owner)
+        } catch (error) {
+          if (error instanceof NodeGrantPending && !active) continue
+          throw error
+        }
         if (active) {
-          if (active.storage.identities.current().deviceId !== storage.identities.current().deviceId) {
+          const previous = active.storage.identities.current()
+          if (previous.deviceId !== storage.identities.current().deviceId || previous.publicKey !== storage.identities.current().publicKey) {
             throw new Error('Host identity changed')
           }
           renewals.set(active, { ...storage, identities: active.storage.identities })
@@ -120,7 +133,9 @@ export class RemoteEngine {
   }
 
   private transport(route: Route) {
-    const { runtime, storage } = this.realms.get(route.realm_id)!
+    const realm = this.realms.get(route.realm_id)
+    if (!realm) throw new NodeGrantPending('Waiting for the paired node grant')
+    const { runtime, storage } = realm
     const { fetch, webSocket } = routeTransport(route)
     const api = new HostServerApi(route.endpoint, storage.store, fetch, 'host', [], storage.credentialUrl)
     const identity = storage.identities.current()
@@ -156,6 +171,7 @@ export class RemoteEngine {
         config, identity, storage.identities, api, runtime.connections.forServer(route.realm_id),
         this.logger, webSocket, route.force_relay ? undefined : () => loadNodeRtcFactory({ routeTargets: [route.endpoint] }),
         () => runtime.hostCapabilities(), WORKSPACE_WIRE_VERSION, () => runtime.publishDigest(),
+        !!route.identity_realm,
       )
       runtime.connection = connection
       connection.start()

@@ -1,6 +1,7 @@
 import { decryptFrame, fromBase64Url } from '@dsh-remote/crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
+import { handoffGitReview } from '../src/lib/handoff-preview'
 import type {
   ApprovalActivity,
   ChatItem,
@@ -136,6 +137,7 @@ vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate
 import {
   buildHandoffPacket,
   extractHandoffEditedFiles,
+  reviewEvidence,
   formatHandoffPayload,
   parseHandoffMessage,
   type HandoffMeta,
@@ -226,6 +228,53 @@ function sampleMeta(overrides: Partial<HandoffMeta> = {}): HandoffMeta {
     ...overrides,
   }
 }
+
+describe('handoff Git review', () => {
+  // Absolute, sibling and drive cases from happier-dev/happier's
+  // reconcileWithScmSnapshot.test.ts (MIT, see licenses/Happier.txt).
+  it.each([
+    ['/repo', '/repo/src/app.ts', 'src/app.ts', true],
+    ['/repo', '/repo-other/src/app.ts', 'src/app.ts', false],
+    ['c:/work/repo', 'C:\\Work\\Repo\\src\\app.ts', 'src/APP.ts', true],
+    ['//server/share/repo', '\\\\server\\share\\repo\\x\\..\\src\\App.ts', 'src/app.ts', false],
+    ['//server/share/repo', '\\\\server\\share\\repo\\src\\App.ts', 'src/app.ts', true],
+    ['/repo', '/repo/../outside/app.ts', 'app.ts', false],
+    ['/repo', '/repo/src/App.ts', 'src/app.ts', false],
+    ['/', '/src/app.ts', 'src/app.ts', true],
+  ])('matches in %s only for the same repository path %s', (root, path, relative, matches) => {
+    const item = tool('1', 'edit_file', { arguments: JSON.stringify({ path }) })
+    const review = reviewEvidence([item], true, root)
+    expect(review.matches(relative)).toBe(matches)
+    expect(review.matches('renamed.ts', relative)).toBe(matches)
+  })
+
+  it('restricts last-turn edits to the matching path and only counts explicit test exits', () => {
+    const items = [
+      msg('1', 'user', 'first'),
+      tool('2', 'edit_file', { arguments: JSON.stringify({path: 'old.ts'}) }),
+      msg('3', 'user', 'next'),
+      tool('4', 'edit_file', { arguments: JSON.stringify({path: 'C:/work/src/foo.ts'}) }),
+      tool('5', 'test', { testExitCode: 1, state: 'failed' }),
+      tool('6', 'test', { summary: 'tests passed' }),
+      tool('7', 'test', { testExitCode: 0, state: 'finished' }),
+    ]
+    const review = reviewEvidence(items, true, 'C:/work')
+    expect(review.matches('old.ts')).toBe(false)
+    expect(review.matches('src/FOO.ts')).toBe(true)
+    expect(review.matches('other/foo.ts')).toBe(false)
+    expect([review.passed, review.failed]).toEqual([1, 1])
+    expect(reviewEvidence(items, false).matches('old.ts')).toBe(true)
+  })
+  it('requires both read-only reports to agree before calling a tree clean', () => {
+    const source = { isGitRepo: true, branch: 'main', headShortSha: '123abc4', totalFiles: 0, truncated: false }
+    expect(handoffGitReview(source)).toBe('unknown')
+    expect(handoffGitReview(source, { ...source, truncated: true })).toBe('unknown')
+    expect(handoffGitReview(source, { ...source, branch: 'other' })).toBe('mismatch')
+    expect(handoffGitReview(source, { ...source, headShortSha: '456abc7' })).toBe('mismatch')
+    expect(handoffGitReview(source, { ...source, totalFiles: 2 })).toBe('dirty')
+    expect(handoffGitReview(source, source)).toBe('clean')
+  })
+})
 
 describe('handoff-context', () => {
   it('extractHandoffEditedFiles extracts deduplicated paths across Harness, Codex, and ACP, excluding str_replace_editor view and capping at 40', () => {

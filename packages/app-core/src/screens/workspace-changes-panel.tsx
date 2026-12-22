@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -26,11 +26,15 @@ import {
   formatDiffReference,
   hunkQuoteRange,
   parseUnifiedDiff,
-  type DiffLineRange,
+  formatDiffLineAnchorLabel,
+  formatDiffReviewPrompt,
+  resolveSelectedDiffAnchor,
   type ParsedDiffHunk,
   type ParsedDiffLine,
 } from '../lib/unified-diff'
-import { strings as t } from '../locales/i18n'
+import { strings as t, getActiveLanguage } from '../locales/i18n'
+import { reviewEvidence } from '../lib/handoff-context'
+import { useAppStore } from '../state/store'
 import { fetchWorkspaceGitDiff, fetchWorkspaceGitStatus } from '../services/workspace-git'
 import { BlurHeaderFrame, Button, IconButton, TopBar } from '../ui/components'
 import { monoFontFamily } from '../ui/platform-style'
@@ -42,7 +46,7 @@ import { sessionToolsError } from './session-tools-error'
 export interface WorkspaceChangesPanelProps {
   sessionId: string
   onClose: () => void
-  onQuoteToComposer?: (reference: string) => void
+  onQuoteToComposer?: (reference: string, review?: boolean) => void
   headerAccessory?: ReactNode
 }
 
@@ -105,42 +109,6 @@ function hunkRangeLabel(hunk: ParsedDiffHunk, fileDeleted: boolean): string {
   return hunk.header
 }
 
-function resolveSelectedLineRange(
-  hunk: ParsedDiffHunk,
-  anchorIndex: number,
-  focusIndex: number,
-  fileDeleted: boolean,
-): DiffLineRange | undefined {
-  const startIdx = Math.min(anchorIndex, focusIndex)
-  const endIdx = Math.max(anchorIndex, focusIndex)
-  let minNew: number | undefined
-  let maxNew: number | undefined
-  let minAny: number | undefined
-  let maxAny: number | undefined
-
-  for (let index = startIdx; index <= endIdx; index += 1) {
-    const line = hunk.lines[index]
-    if (line === undefined || line.kind === 'meta') continue
-    if (line.newLine !== undefined && line.newLine > 0) {
-      minNew = minNew === undefined ? line.newLine : Math.min(minNew, line.newLine)
-      maxNew = maxNew === undefined ? line.newLine : Math.max(maxNew, line.newLine)
-    }
-    const candidate = fileDeleted ? (line.oldLine ?? line.newLine) : (line.newLine ?? line.oldLine)
-    if (candidate !== undefined && candidate > 0) {
-      minAny = minAny === undefined ? candidate : Math.min(minAny, candidate)
-      maxAny = maxAny === undefined ? candidate : Math.max(maxAny, candidate)
-    }
-  }
-
-  if (!fileDeleted && minNew !== undefined && maxNew !== undefined) {
-    return { start: minNew, end: maxNew }
-  }
-  if (minAny !== undefined && maxAny !== undefined) {
-    return { start: minAny, end: maxAny }
-  }
-  return undefined
-}
-
 export function WorkspaceChangesPanel({
   sessionId,
   onClose,
@@ -154,6 +122,13 @@ export function WorkspaceChangesPanel({
 
   const [scope, setScope] = useState<WorkspaceGitScope>('all')
   const [status, setStatus] = useState<WorkspaceGitStatusResult>()
+  const zh = getActiveLanguage().startsWith('zh')
+  const [review, setReview] = useState<'worktree' | 'session' | 'reply'>('worktree')
+  const history = useAppStore(s => s.messages[sessionId])
+  const cwd = useAppStore(s => s.selectedSession?.sessionId === sessionId ? s.selectedSession.cwd : undefined)
+  const evidence = useMemo(() => reviewEvidence(history ?? [], review === 'reply', cwd), [history, review, cwd])
+  const visibleFiles = useMemo(() => (status?.files ?? []).filter(file =>
+    review === 'worktree' || evidence.matches(file.path, file.oldPath)), [status, review, evidence])
   const [statusLoading, setStatusLoading] = useState(true)
   const [statusError, setStatusError] = useState<string>()
   const [statusRevision, setStatusRevision] = useState(0)
@@ -178,6 +153,7 @@ export function WorkspaceChangesPanel({
 
   useEffect(() => {
     setScope('all')
+    setReview('worktree')
     setStatus(undefined)
     setStatusError(undefined)
     setSelectedFile(undefined)
@@ -246,17 +222,44 @@ export function WorkspaceChangesPanel({
   const isDiffBinary = diffResult?.isBinary === true || parsedFiles.some(file => file.isBinary)
   const isSelectedDeleted = selectedFile?.status === 'deleted'
 
-  const selectedRange = useMemo(() => {
+  // Adapted from liguobao/ds-harness-remote @ 6824dfd150424836baed18084ff431b996478987 (MIT, see LICENSE). use-changes-review-state.ts
+  const selectedAnchorInfo = useMemo(() => {
     if (selection === undefined) return undefined
     const hunk = allHunks[selection.hunkIndex]
     if (hunk === undefined) return undefined
-    return resolveSelectedLineRange(hunk, selection.anchorIndex, selection.focusIndex, isSelectedDeleted)
+    return resolveSelectedDiffAnchor(hunk, selection.anchorIndex, selection.focusIndex, isSelectedDeleted)
   }, [allHunks, isSelectedDeleted, selection])
 
+  const selectedAnchorLabel = useMemo(
+    () => (selectedAnchorInfo !== undefined ? formatDiffLineAnchorLabel(selectedAnchorInfo.anchor) : undefined),
+    [selectedAnchorInfo],
+  )
+
   const selectedReference = useMemo(() => {
-    if (selectedFile === undefined || selectedRange === undefined) return undefined
-    return formatDiffReference(selectedFile.path, selectedRange)
-  }, [selectedFile, selectedRange])
+    if (selectedFile === undefined || selectedAnchorInfo === undefined) return undefined
+    return formatDiffReference(selectedFile.path, selectedAnchorInfo.anchor.displayRange)
+  }, [selectedFile, selectedAnchorInfo])
+
+  const [comment, setComment] = useState('')
+  useEffect(() => setComment(''), [selection, sessionId, selectedPath, scope])
+
+  const quoteSelection = () => {
+    if (!selectedReference || !selectedFile || !selection || !selectedAnchorInfo) return
+    const hunk = allHunks[selection.hunkIndex]
+    if (!hunk) return
+    const body = comment.trim()
+    if (body) {
+      const prompt = formatDiffReviewPrompt([{
+        id: 'selection', createdAt: Date.now(), path: selectedFile.path,
+        hunkHeader: hunk.header, hunkSnippet: selectedAnchorInfo.snippet,
+        anchor: selectedAnchorInfo.anchor, body,
+      }], zh ? '请按下面的审查意见调整代码。' : 'Please address the following code review comment.')
+      onQuoteToComposer?.(prompt, true)
+    } else {
+      onQuoteToComposer?.(selectedReference)
+    }
+    setSelection(undefined)
+  }
 
   const handleScopeChange = useCallback((nextScope: WorkspaceGitScope) => {
     if (nextScope === scope) return
@@ -513,10 +516,26 @@ export function WorkspaceChangesPanel({
                   </View>
                 </View>
                 <Text style={[styles.summaryCount, { color: colors.muted }]}>
-                  {t.tools.changesSummary(status.totalFiles)}
+                  {t.tools.changesSummary(review === 'worktree' ? status.totalFiles : visibleFiles.length)}
                 </Text>
               </View>
 
+              <View style={styles.scopeBar}>
+                {(['worktree', 'session', 'reply'] as const).map((kind, index) => (
+                  <Pressable key={kind} accessibilityRole="button" accessibilityState={{selected: review === kind}}
+                    onPress={() => setReview(kind)} style={[styles.scopePill, {backgroundColor: review === kind ? colors.primarySoft : colors.surfaceStrong}]}>
+                    <Text style={[styles.scopePillText, {color: review === kind ? colors.primary : colors.muted}]}>
+                      {(zh ? ['工作区', '本次会话', '最近一轮'] : ['Workspace', 'Session', 'Last turn'])[index]}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {review !== 'worktree' && <Text style={[styles.bannerText, {color: colors.muted}]}>
+                {zh ? '按已加载的编辑记录筛选，差异可能包含其他改动。' : 'Filtered by loaded edit history. Diffs can include unrelated edits.'}
+                {evidence.failed + evidence.passed > 0
+                  ? (zh ? ' 测试命令' : ' Test commands') + ' ✓ ' + evidence.passed + ' · ✗ ' + evidence.failed
+                  : (zh ? ' 无可核实的测试结果。' : ' No verified test result.')}
+              </Text>}
               <View style={styles.scopeBar}>
                 {scopeOptions.map(option => {
                   const active = scope === option.id
@@ -583,12 +602,12 @@ export function WorkspaceChangesPanel({
 
           {!statusLoading && statusError === undefined && status !== undefined && status.isGitRepo && (
             <FlatList
-              data={status.files}
+              data={visibleFiles}
               keyExtractor={item => item.path}
               renderItem={renderFileRow}
               contentContainerStyle={[
                 styles.listContent,
-                status.files.length === 0 && styles.emptyListContent,
+                visibleFiles.length === 0 && styles.emptyListContent,
                 { paddingBottom: Math.max(spacing.lg, insets.bottom + spacing.md) },
               ]}
               ListEmptyComponent={
@@ -596,7 +615,8 @@ export function WorkspaceChangesPanel({
                   <View style={[styles.emptyIconBox, { backgroundColor: colors.successSoft }]}>
                     <CircleCheck size={24} color={colors.success} />
                   </View>
-                  <Text style={[styles.emptyTitle, { color: colors.ink }]}>{t.tools.changesClean}</Text>
+                  <Text style={[styles.emptyTitle, { color: colors.ink }]}>{review === 'worktree' ? t.tools.changesClean
+                    : zh ? '没有匹配的未提交文件' : 'No matching uncommitted files'}</Text>
                 </View>
               }
             />
@@ -698,7 +718,7 @@ export function WorkspaceChangesPanel({
                 styles.diffScrollContent,
                 {
                   paddingBottom: selectedReference !== undefined && onQuoteToComposer !== undefined
-                    ? Math.max(96, insets.bottom + 84)
+                    ? Math.max(168, insets.bottom + 156)
                     : Math.max(spacing.xl, insets.bottom + spacing.md),
                 },
               ]}
@@ -773,7 +793,7 @@ export function WorkspaceChangesPanel({
                             >
                               <MessageSquarePlus size={13} color={onPrimaryColor} />
                               <Text style={[styles.hunkQuoteText, { color: onPrimaryColor }]} numberOfLines={1}>
-                                {t.tools.changesQuoteModify}
+                                {comment.trim() ? (zh ? '附代码加入草稿' : 'Draft with code') : t.tools.changesQuoteModify}
                               </Text>
                             </Pressable>
                           )}
@@ -816,8 +836,15 @@ export function WorkspaceChangesPanel({
                 numberOfLines={1}
                 ellipsizeMode="middle"
               >
-                {selectedReference}
+                {selectedFile.path} · {selectedAnchorLabel}
               </Text>
+              <TextInput
+                accessibilityLabel={zh ? '行级审查意见' : 'Line review comment'}
+                placeholder={zh ? '选填意见，填写后会附上所选代码' : 'Optional comment with selected code'}
+                placeholderTextColor={colors.muted}
+                style={[styles.reviewInput, { color: colors.ink, backgroundColor: colors.surfaceStrong }]}
+                multiline maxLength={2000} value={comment} onChangeText={setComment}
+              />
               <View style={styles.selectionBarActions}>
                 <Pressable
                   accessibilityRole="button"
@@ -835,10 +862,7 @@ export function WorkspaceChangesPanel({
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => {
-                    onQuoteToComposer(selectedReference)
-                    setSelection(undefined)
-                  }}
+                  onPress={quoteSelection}
                   style={({ pressed }) => [
                     styles.selectionQuoteButton,
                     { backgroundColor: colors.primary },
@@ -1224,6 +1248,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     includeFontPadding: false,
+  },
+  reviewInput: {
+    ...type.body,
+    minHeight: 38,
+    maxHeight: 76,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.md,
   },
   selectionBarActions: {
     flexDirection: 'row',

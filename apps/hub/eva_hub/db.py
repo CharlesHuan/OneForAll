@@ -65,6 +65,19 @@ CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC, chat_key)
 CREATE INDEX IF NOT EXISTS idx_chats_filter ON chats(owner_id, source, completeness, archived);
 CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project);
 
+-- A project is an explicit link across device-local Agent groups. The optional
+-- Git checkpoint is reported by the owning device, never probed by the Hub.
+CREATE TABLE IF NOT EXISTS chat_workspaces (
+    owner_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    project TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    checkpoint TEXT,
+    captured_at INTEGER,
+    PRIMARY KEY(owner_id, source, project),
+    UNIQUE(project_id, owner_id, source)
+);
+
 CREATE TABLE IF NOT EXISTS chat_messages (
     chat_key        TEXT NOT NULL,
     seq             INTEGER NOT NULL,
@@ -140,7 +153,7 @@ CREATE TABLE IF NOT EXISTS vault_entries (
     aliases_json      TEXT NOT NULL DEFAULT '[]',
     username          TEXT NOT NULL DEFAULT '',
     target            TEXT NOT NULL DEFAULT '',
-    access_policy     TEXT NOT NULL DEFAULT 'device_read', -- device_read | proxy_only | catalog_only
+    access_policy     TEXT NOT NULL DEFAULT 'device_read', -- device_read | proxy_only | catalog_only | scoped
     verified_state    TEXT NOT NULL DEFAULT 'active',      -- active | unverified | historical
     notes_public      TEXT NOT NULL DEFAULT '',
     has_secret        INTEGER NOT NULL DEFAULT 0,
@@ -154,6 +167,19 @@ CREATE TABLE IF NOT EXISTS vault_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_vault_cat ON vault_entries(archived, category, updated_at DESC);
+
+-- A scoped grant never follows a credential edit or a change to the device's permissions.
+CREATE TABLE IF NOT EXISTS vault_grants (
+    entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    entry_version INTEGER NOT NULL,
+    device_rev INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    target TEXT NOT NULL,
+    permission TEXT NOT NULL CHECK (permission IN ('query','use','read')),
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (entry_id, device_id)
+);
 
 CREATE TABLE IF NOT EXISTS vault_versions (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -208,6 +234,28 @@ CREATE TABLE IF NOT EXISTS remote_routes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_remote_routes_priority ON remote_routes(priority, id);
+
+CREATE TABLE IF NOT EXISTS remote_nodes (
+    realm_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL UNIQUE,
+    endpoint TEXT NOT NULL UNIQUE,
+    ca_pem TEXT NOT NULL,
+    account TEXT NOT NULL,
+    name TEXT NOT NULL,
+    ciphertext BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    synced_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS remote_node_hosts (
+    realm_id TEXT NOT NULL REFERENCES remote_nodes(realm_id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    binding TEXT NOT NULL,
+    confirmed INTEGER NOT NULL,
+    retry_at INTEGER NOT NULL,
+    PRIMARY KEY (realm_id, device_id)
+);
 
 CREATE TABLE IF NOT EXISTS remote_devices (
     device_id          TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,

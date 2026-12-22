@@ -83,6 +83,7 @@ module.exports = function withEvaUpdates(config) {
     const licenses = path.join(config.modRequest.platformProjectRoot, 'app/src/main/assets/licenses')
     fs.mkdirSync(licenses, { recursive: true })
     fs.copyFileSync(path.resolve(__dirname, '../../../LICENSE'), path.join(licenses, 'DSH-Remote-MIT.txt'))
+    fs.copyFileSync(path.resolve(__dirname, '../../../licenses/Happier.txt'), path.join(licenses, 'Happier.txt'))
     for (const [folder, name] of [['vendor/ds-bot', 'DS-Bot'], ['screens/bot/assets', 'Bot-Assets']]) {
       for (const doc of ['LICENSE', 'NOTICE']) {
         fs.copyFileSync(path.resolve(__dirname, '../../../packages/app-core/src', folder, doc), path.join(licenses, name + '-' + doc + '.txt'))

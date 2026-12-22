@@ -95,7 +95,7 @@ namespace EvaHub.Remote
     internal sealed class RuntimeSettings
     {
         internal const string Name = "EvaHubRemoteService";
-        internal const string ClientVersion = "2.5.8";
+        internal const string ClientVersion = "2.5.9";
         internal static bool NeedsGitSupervisor(Map status)
         {
             Version installed;

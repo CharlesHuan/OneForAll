@@ -43,10 +43,13 @@ import { dismissClosingSheets } from './src/ui/sheet'
 import { floatingShadow, spacing, type } from './src/ui/theme'
 import { ThemeProvider, useTheme, type ThemeColors } from './src/ui/theme-context'
 import { MermaidRendererHost } from './src/ui/mermaid/mermaid-renderer'
-import { AlertHost } from './src/ui/alert'
+import { Alert, AlertHost } from './src/ui/alert'
+import { parsePairLink } from './src/lib/server-url'
+import { orderedPaths } from './src/services/server-route'
+import { pairingRoutes } from './src/services/route-file'
 import { useReduceMotion } from './src/ui/use-reduce-motion'
 import { useThemedStyles } from './src/ui/use-themed-styles'
-import { strings as zhCN } from './src/locales/i18n'
+import { strings as zhCN, getActiveLanguage } from './src/locales/i18n'
 import { sessionBackendFromId } from './src/lib/session-backend'
 // Keep the native first frame visible until boot completes. The native splash
 // is the only startup view; the app then enters the login or chat route.
@@ -118,6 +121,8 @@ function AppNavigator() {
   const [bootstrapComplete, setBootstrapComplete] = useState(false)
   const deepLinkBufferRef = useRef(new AttentionDeepLinkBuffer())
   const [pendingDeepLink, setPendingDeepLink] = useState<ParsedAttentionDeepLink>()
+  const [pairRequest, setPairRequest] = useState<ReturnType<typeof parsePairLink>>()
+  const [pairTarget, setPairTarget] = useState<ReturnType<typeof parsePairLink>>()
   const [linksReady, setLinksReady] = useState(false)
   const attentionInboxOpen = useAttentionStore(state => state.inboxOpen)
   const setAttentionInboxOpen = useAttentionStore(state => state.setInboxOpen)
@@ -409,6 +414,10 @@ function AppNavigator() {
 
   useEffect(() => {
     const receive = (url: string) => {
+      if (url.startsWith('evaclean://pair?')) {
+        setPairRequest(parsePairLink(url))
+        return
+      }
       const parsed = deepLinkBufferRef.current.enqueueUrl(url)
       if (parsed !== null) setPendingDeepLink(parsed)
     }
@@ -417,7 +426,73 @@ function AppNavigator() {
     return () => subscription.remove()
   }, [])
   useEffect(() => {
-    if (bootPhase !== 'ready' || !bootstrapComplete || !browseReady || !linksReady || !didChooseInitialRoute.current || reauthRequired) return
+    if (!pairRequest || !bootstrapComplete || !initialRouteChosen) return
+    setPairRequest(undefined)
+    const zh = getActiveLanguage().startsWith('zh')
+    const { server, host, until } = pairRequest
+    if (!server || !host || !until || until * 1000 <= Date.now()) {
+      Alert.alert(zh ? '配对码已过期或格式不正确' : 'Invalid or expired pairing link')
+      return
+    }
+    const current = useAppStore.getState().routes.baseUrl
+    if (current && current !== server) {
+      Alert.alert(zh ? '主服务器与二维码不一致' : 'Different primary server',
+        zh ? '请在后台选择当前主地址重新扫码。已保存的线路和信任关系保持不变。' : 'Choose your current primary address in the console and scan again.')
+      return
+    }
+    let suggested
+    try {
+      suggested = pairingRoutes(server, current ? undefined : pairRequest.paths)
+    } catch {
+      Alert.alert(zh ? '配对线路无效，请在后台重新生成二维码。' : 'Invalid routes. Generate a new QR code.')
+      return
+    }
+    autoRestored.current = true
+    const paths = orderedPaths(suggested)
+    const addresses = paths.length === 1 ? server : paths.map(p => {
+      const group = p.realm === 'main' ? (zh ? '主' : 'Primary') : p.realm
+      return group + ' · ' + p.url
+    }).join('\n')
+    const scope = paths.length === 1 ? '' : (zh ? '同组地址共享登录授权，其他组需分别登录。请逐条核对。' : 'Addresses within a group share authentication. Check every address. Other groups need separate sign-in.')
+    const warning = paths.some(p => p.url.startsWith('http:')) ? (zh ? '仅在加密专网中使用 HTTP。' : 'Only use HTTP in an encrypted private network.') : ''
+    Alert.alert(zh ? '确认电脑配对地址' : 'Confirm pairing address',
+      [addresses, scope, warning, zh ? '请核对后台地址。首次使用仍需登录并确认电脑指纹。' : 'Verify the address. Sign in and check the computer fingerprint before connecting.'].filter(Boolean).join('\n'),
+      [{ text: zhCN.common.cancel, style: 'cancel' }, { text: zh ? '继续' : 'Continue', onPress: async () => {
+        const state = useAppStore.getState()
+        if (state.routes.baseUrl !== current || until * 1000 <= Date.now()) return
+        if (!current && !await state.saveRoutes(suggested, 'file')) return
+        setPairTarget(pairRequest)
+        if (current && !state.reauthRequired) void state.refreshDevices()
+      } }])
+  }, [pairRequest, bootstrapComplete, initialRouteChosen])
+
+  useEffect(() => {
+    if (!pairTarget?.until) return
+    const expiry = setTimeout(() => {
+      setPairTarget(current => current === pairTarget ? undefined : current)
+    }, Math.max(0, pairTarget.until * 1000 - Date.now()))
+    return () => clearTimeout(expiry)
+  }, [pairTarget])
+
+  useEffect(() => {
+    if (!pairTarget?.until || !config || reauthRequired) return
+    if (config.baseUrl !== pairTarget.server) {
+      setPairTarget(undefined)
+      return
+    }
+    const found = devices.find(d => d.deviceId === pairTarget.host)
+    if (!found) return
+    setPairTarget(undefined)
+    if (pairTarget.until * 1000 <= Date.now() || found.identityKey !== pairTarget.key) {
+      Alert.alert(getActiveLanguage().startsWith('zh') ? '配对码过期或设备身份不匹配' : 'Expired link or device identity mismatch')
+      return
+    }
+    // Use the normal device screen. A deep link can never establish or rotate a pin.
+    push({ name: 'device', deviceId: found.deviceId })
+  }, [pairTarget, devices, config, reauthRequired])
+
+  useEffect(() => {
+    if (bootPhase !== 'ready' || !bootstrapComplete || !browseReady || !linksReady || !didChooseInitialRoute.current || reauthRequired || pairRequest || pairTarget) return
     if (pendingDeepLink !== undefined) {
       autoRestored.current = true
       const target = deepLinkBufferRef.current.take() ?? pendingDeepLink
@@ -472,7 +547,7 @@ function AppNavigator() {
         setHostSwitcherOpen(true)
       }
     }
-  }, [bootPhase, bootstrapComplete, browseReady, linksReady, devices, pendingDeepLink, reauthRequired, route.name])
+  }, [bootPhase, bootstrapComplete, browseReady, linksReady, devices, pendingDeepLink, reauthRequired, route.name, pairRequest, pairTarget])
 
   // Zhihu OAuth deep link: evaclean://oauth?token=... completes the
   // account authorization started from the server setup screen.

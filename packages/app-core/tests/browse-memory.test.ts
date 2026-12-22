@@ -22,6 +22,23 @@ const session = (updatedAt: number): RemoteSession => ({sessionId:'codex:s',nati
 beforeEach(() => {vi.useFakeTimers(); files.clear(); keys.clear()})
 afterEach(() => {vi.clearAllTimers(); vi.useRealTimers()})
 
+it('persists pending rows encrypted, and an interrupted send only restores as unknown', async () => {
+  const a = await load()
+  const scope = 'authenticated-account-host'
+  a.updateBrowseEntry(scope, 'codex:example', { pending: [
+    { id: 'queued-example', text: 'private queue', state: 'next' },
+    { id: 'sending-example', text: 'private send', state: 'sending' },
+    { id: 'saved-example', text: 'private save', state: 'saved' },
+  ] })
+  await a.flushBrowseMemory(true)
+  expect(files.get('file:///app/remote-browse.enc')).not.toMatch(/private|sending-example/)
+  const b = await load()
+  const entries = b.useBrowseMemory.getState().entries
+  expect(entries[b.browseKey(scope, 'codex:example')]?.pending?.map(item => item.state)).toEqual(['next', 'unknown', 'saved'])
+  expect(entries[b.browseKey('another-host', 'codex:example')]).toBeUndefined()
+  await b.clearBrowseMemory()
+})
+
 it('restores encrypted scoped drafts and sanitized message snapshots without raw image bytes or execution authority', async () => {
   const a = await load()
   const scope = a.browseScope({config:{baseUrl:'https://example.com',account:'a'},selectedDevice:{deviceId:'host',identityKey:'key'}} as never)

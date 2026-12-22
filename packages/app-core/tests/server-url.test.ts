@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest'
+import { generateKeyPair } from '@dsh-remote/crypto'
 import { normalizeServerUrl, parsePairLink, websocketUrl } from '../src/lib/server-url'
 
 describe('server URL handling', () => {
+  it('validates host identity, scheme and lifetime in a console pairing link', () => {
+    const until = Math.floor(Date.now() / 1000) + 290
+    const prefix = 'evaclean://pair?v=1&server=https%3A%2F%2Fremote.example.org&host=ad85c872-95d5-7b80-84cf-916fe63bd722&key=' + generateKeyPair().publicKey
+    const url = prefix + '&until=' + until
+    expect(parsePairLink(url).server).toBe('https://remote.example.org')
+    expect(parsePairLink(url.replace('https', 'http'))).toEqual({})
+    expect(parsePairLink(url + '&key=unknown')).toEqual({})
+    expect(parsePairLink(prefix + '&until=1')).toEqual({})
+    expect(parsePairLink(url + '&trust=1')).toEqual({})
+    expect(parsePairLink(url + '&%73erver=https%3A%2F%2Fother.example')).toEqual({})
+    expect(parsePairLink(url.replace(/key=[^&]+/, 'key=' + 'a'.repeat(43)))).toEqual({})
+    expect(parsePairLink(url.replace('example.org', 'example.org%2Fsub%2F..'))).toEqual({})
+    expect(parsePairLink(url.replace('until=', 'until=0'))).toEqual({})
+    expect(parsePairLink('evaclean://pair?v=1&server=http%3A%2F%2F127.1')).toEqual({})
+  })
   it('normalizes secure server and websocket URLs', () => {
     expect(normalizeServerUrl('remote.example.com/')).toBe('https://remote.example.com')
     expect(websocketUrl('https://remote.example.com')).toBe('wss://remote.example.com/ws/v1/connect')

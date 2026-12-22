@@ -11,7 +11,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from cryptography import x509
 from cryptography.exceptions import InvalidTag
@@ -20,6 +20,7 @@ from .config import HubConfig
 from .crypto import VaultCipher, sha256_hex
 from .db import Database
 from .release_feed import ReleaseFeed
+from .relay_nodes import RelayNodes
 from .devices import LiveDeviceState, now_ts, public_remote, write_audit
 from relay.remote_relay import RemoteRelayServer, relay_origins
 from relay.remote_relay_store import MAX_DEVICE_NAME_LENGTH, RemoteRelayStore, validate_device_id
@@ -178,13 +179,17 @@ class RemoteControlManager:
         self.default_realm = relay_server.config.relay_realm_id if relay_server else "remote"
         self._external_routes = self._read_routes(routes_file) if routes_file else None
         self._digests: dict[str, tuple[tuple[int, ...], str]] = {}
+        self.nodes = RelayNodes(self)
+        if self.relay_store:
+            # Both the mobile account API and the console can revoke a Host.
+            self.relay_store.on_host_revoke = self.nodes.changed
 
     def _audit(self, action: str, target_id: str, actor_name: str, ip: str) -> None:
         write_audit(self.db, actor_type="admin_web", actor_id="admin", actor_name=actor_name,
                     category="remote", action=action, target_id=target_id, ip=ip)
 
     def overview(self) -> dict:
-        return {"relay": self.relay_overview(), "routes": self.list_routes(),
+        return {"relay": self.relay_overview(), "routes": self.list_routes(), "nodes": self.nodes.list(),
                 "routes_managed": self._external_routes is not None, "releases": self.get_releases_manifest()}
 
     def relay_overview(self) -> dict:
@@ -201,6 +206,46 @@ class RemoteControlManager:
                             "role": descriptor["role"], "platform": descriptor["platform"],
                             "online": descriptor["deviceId"] in online, "last_seen_at": record["lastSeenAt"]})
         return {**status, "account": store.account, "devices": devices}
+
+    def mobile_pairing(self, body: dict) -> dict:
+        """Render offline. No login grant, server secrets, trust anchors or device tokens."""
+        import segno
+        device = _identifier(body.get("device_id"), "device_id")
+        route_id = _identifier(body.get("route_id"), "route_id")
+        with self.db.connect() as db:
+            if not _has_access(db, device):
+                raise PermissionError("请先启用电脑远控。")
+            routes = self._enabled_routes(db)
+            route = next((r for r in routes if r["realm_id"] == self.default_realm
+                          and r["id"] == route_id), None)
+            # Include only this computer's managed registrations. Keep aliases in the
+            # same group and preserve Hub priority, without exporting names or CAs.
+            groups = {self.default_realm: 0}
+            if body.get("include_routes") is True:
+                for node in db.execute("""SELECT realm_id,binding FROM remote_node_hosts
+                                          WHERE device_id=? ORDER BY realm_id""", (device,)):
+                    if node["binding"] == _route_binding(routes, node["realm_id"]):
+                        groups[node["realm_id"]] = len(groups)
+            hosts = db.execute("""SELECT device_id, identity_key FROM relay_devices WHERE hub_device_id=?
+                                AND role='host' AND revoked=0""", (device,)).fetchall()
+        if route is None or len(hosts) != 1:
+            raise ValueError("请确认电脑已在主中继登记，且只有一个有效身份。")
+        if urlsplit(route["endpoint"]).path:
+            raise ValueError("扫码时请选用主中继根地址。")
+        expiry = now_ts() + 300
+        params = {"v": 1, "server": route["endpoint"], "host": hosts[0][0],
+                  "key": hosts[0][1], "until": expiry}
+        paths = [[groups[r["realm_id"]], r["kind"], r["endpoint"]] for r in routes if r["realm_id"] in groups]
+        if body.get("include_routes") is True and len(paths) > 1:
+            if any(urlsplit(row[2]).path for row in paths):
+                raise ValueError("多线路扫码仅支持根地址，请核对线路或取消勾选多线路。")
+            if len({urlsplit(row[2]).netloc.lower() for row in paths}) != len(paths):
+                raise ValueError("线路包含重复地址，请先核对，或仅扫码主地址。")
+            params["paths"] = json.dumps(paths, separators=(",", ":"))
+        link = "evaclean://pair?" + urlencode(params)
+        if len(link) > 1500 or ("paths" in params and len(paths) > 16):
+            raise ValueError("配对内容过长，请缩短地址或取消勾选多线路。")
+        return {"image": segno.make_qr(link, error="m").png_data_uri(scale=5), "expires_at": expiry}
 
     def relay_admin(self, action: str, body: dict, ip: str) -> dict:
         store = self.relay_store
@@ -236,6 +281,8 @@ class RemoteControlManager:
                     store.rename(target, name)
                 else:
                     store.revoke(target)
+            if action == "account":
+                self.nodes.changed()
             status = "ok"
             return result
         finally:
@@ -351,6 +398,7 @@ class RemoteControlManager:
             self._save_route(conn, values)
             route = _route(conn.execute("SELECT * FROM remote_routes WHERE id=?", (route_id,)).fetchone())
         self._audit("route_upsert", route_id, actor_name, ip)
+        self.nodes.changed()
         return route
 
     @staticmethod
@@ -375,6 +423,7 @@ class RemoteControlManager:
             deleted = conn.execute("DELETE FROM remote_routes WHERE id=?", (route_id,)).rowcount
         if deleted:
             self._audit("route_delete", route_id, actor_name, ip)
+            self.nodes.changed()
         return bool(deleted)
 
     def issue_provision(
@@ -446,6 +495,9 @@ class RemoteControlManager:
         result = []
         for row in rows:
             realm, ident, expires = row["realm_id"], row["id"], row["expires_at"]
+            if (not any(r["realm_id"] == realm for r in routes) and
+                    conn.execute("SELECT 1 FROM remote_nodes WHERE realm_id=?", (realm,)).fetchone()):
+                continue
             if expires <= ts:
                 conn.execute("DELETE FROM remote_provisions WHERE id=?", (ident,))
                 continue
@@ -479,7 +531,7 @@ class RemoteControlManager:
             with self.db.transaction() as conn:
                 if _has_access(conn, device["id"]):
                     config["remote_enabled"] = True
-                    config["routes"] = self._enabled_routes(conn)
+                    config["routes"] = self.nodes.for_host(conn, device["id"], self._enabled_routes(conn))
                     config["desired_remote_version"] = release["version"] if release["available"] else ""
                     self._auto_provision(conn, device["id"], config["routes"])
                     provisions = self._take_provisions(conn, device["id"], config["routes"])

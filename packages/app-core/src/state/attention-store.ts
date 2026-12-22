@@ -28,13 +28,13 @@ import type { BotObject, BotState } from '../services/bot-catalog'
 import type { ChatItem, RemoteDevice, RemoteSession, WorkspaceView } from '../types'
 import { supportsClientAttention } from '../lib/product-features'
 
-export interface AttentionGroups {
+export interface AttentionGroups<T extends AttentionItem = AttentionItem> {
   /** `waiting_question`, `waiting_approval`, `failed_unread` */
-  attention: AttentionItem[]
+  attention: T[]
   /** `completed_unread` */
-  finished: AttentionItem[]
+  finished: T[]
   /** `running` */
-  running: AttentionItem[]
+  running: T[]
 }
 
 export interface AttentionCounts {
@@ -272,11 +272,11 @@ function latestAssistantSnippet(items: readonly ChatItem[]): string | undefined 
  * Splits items into the three exclusive Attention Inbox buckets while preserving
  * deterministic `compareAttentionItems` priority ordering within each bucket.
  */
-export function selectAttentionGroups(items: readonly AttentionItem[]): AttentionGroups {
+export function selectAttentionGroups<T extends AttentionItem>(items: readonly T[]): AttentionGroups<T> {
   const sorted = [...items].sort(compareAttentionItems)
-  const attention: AttentionItem[] = []
-  const finished: AttentionItem[] = []
-  const running: AttentionItem[] = []
+  const attention: T[] = []
+  const finished: T[] = []
+  const running: T[] = []
   for (const item of sorted) {
     if (
       item.status === 'waiting_question'

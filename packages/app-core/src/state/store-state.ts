@@ -88,6 +88,8 @@ export interface AppState {
   selectedDevice?: RemoteDevice
   connection: ConnectionSnapshot
   connectionStage?: ConnectionStage
+  routeAttempts?: Array<{ number: number; stage: ConnectionStage; duration: number;
+    reason?: ReturnType<typeof import('../services/connection-log').connectionFailure> | 'unverified' }>
   connectionProbeOrder: ConnectionProbeTransport[]
   connectionNetworkDetails?: ConnectionNetworkDetails
   hostDescriptor?: HostDescriptor
@@ -206,13 +208,14 @@ export interface AppState {
   trustDevice(device: RemoteDevice): Promise<boolean>
   forgetDevice(deviceId: string): Promise<boolean>
   renameDevice(deviceId: string, name: string): Promise<boolean>
-  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean }): Promise<boolean>
-  reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean }): Promise<boolean>
+  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean; preferredUrl?: string }): Promise<boolean>
+  reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean; preferredUrl?: string }): Promise<boolean>
   disconnect(): Promise<void>
   restoreCodexSession(preferredId: string): Promise<boolean>
   openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean; autoRestore?: { fallback?: RemoteSession | undefined } }): Promise<boolean>
   sendMessage(text: string, images?: PromptImage[], reuseRpcId?: string, files?: import('../types').ChatFile[]): Promise<SendMessageResult>
   retrySendMessage(itemId: string): Promise<boolean>
+  checkPromptReceipt(id: string): Promise<boolean>
   updateQueueItem(itemId: string, action: 'remove' | 'steer', rpcId?: string): Promise<boolean>
   forkChatMessage(message: ChatMessage): Promise<boolean>
   quoteChatMessage(text: string, sessionId?: string): void

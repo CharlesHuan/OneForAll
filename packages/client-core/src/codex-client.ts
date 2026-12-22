@@ -729,7 +729,11 @@ export function projectCodexItem(
     }
   }
   if (type === 'commandExecution') {
-    return { ...base, kind: 'tool', text: commandExecutionText(item), status: projectItemStatus(item.status), details: { type } }
+    // Only report an actual exit status for single, recognized test commands.
+    const test = typeof item.command === 'string' && !/[;&|<>$\x60\r\n]/.test(item.command) &&
+      /^(?:(?:npm|yarn|pnpm|bun|cargo|go|dotnet) (?:run )?test|(?:python3? -m )?(?:pytest|unittest)|(?:npx )?(?:vitest|jest)|node --test)(?:\s|$)/.test(item.command.trim())
+    const result = test && Number.isInteger(item.exitCode) ? { testExitCode: item.exitCode } : {}
+    return { ...base, kind: 'tool', text: commandExecutionText(item), status: projectItemStatus(item.status), details: { type, ...result } }
   }
   if (type === 'subAgentActivity') {
     const kind = subAgentActivityKind(item.kind)

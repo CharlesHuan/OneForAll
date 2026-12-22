@@ -10,6 +10,7 @@ const safeWords = new Set(['auto', 'lan', 'p2p', 'turn', 'relay', 'starting', 's
   'gathering', 'complete', 'host', 'srflx', 'prflx', 'GET', 'POST', 'PATCH', 'DELETE',
   'tcp', 'udp', 'reassembly', 'message-handler', 'control-closed', 'webrtc-closed', 'timeout', 'network', 'control-close', 'control-error', 'invalid-control-frame',
   'transport-close', 'data-channel-close', 'decrypt', 'decode', 'dispatch', 'unknown',
+  'authenticating', 'transport', 'loading', 'incompatible', 'offline', 'trust',
   'auth', 'devices', 'account', 'turn', 'routing', 'primary', 'backup', 'other', 'authorization', 'handshake', 'unavailable', 'Relay', 'TURN', 'P2P', 'LAN', 'activated', 'skipped-not-higher', 'rejected', 'aborted', 'reorder-gap-timeout', 'TimeoutError', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'ZodError'])
 
 // Never stringify arbitrary errors, URLs, server responses, SDP or business data.
@@ -57,7 +58,15 @@ export function connectionLogText(version: string): string {
 }
 
 /** Categorize failure without retaining arbitrary messages from the network. */
-export function connectionFailure(error: unknown): string {
+export function connectionFailure(error: unknown) {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string') {
+    if (/^(PROTOCOL_VERSION|UNSUPPORTED_VERSION|VERSION_MISMATCH|PROTOCOL_MISMATCH|METHOD_NOT_FOUND)/.test(code)) return 'incompatible'
+    if (/^(HOST_OFFLINE|DEVICE_OFFLINE|DEVICE_NOT_FOUND)$/.test(code)) return 'offline'
+    if (/IDENTITY|UNTRUSTED|KEY_MISMATCH/.test(code)) return 'trust'
+    if (/^AUTH_|TOKEN_|DEVICE_REVOKED|MEMBERSHIP_REQUIRED/.test(code)) return 'authorization'
+    if (/TIMEOUT/.test(code)) return 'timeout'
+  }
   const message = error instanceof Error ? error.message.toLowerCase() : ''
   if (/timed? ?out|timeout/.test(message)) return 'timeout'
   if (/unauthor|forbidden|credential|token|401|403/.test(message)) return 'authorization'

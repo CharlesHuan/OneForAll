@@ -39,6 +39,8 @@ def inspect_apk(apk: Path, sdk: Path) -> dict:
     size = apk.stat().st_size
     if not 0 < size <= MAX_APK_BYTES:
         raise ValueError('APK exceeds Android client limits.')
+    subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/check-clean.py'), '--apk', str(apk.resolve())],
+                   cwd=ROOT, check=True)
     subprocess.run(['java', '-jar', tools / 'lib/apksigner.jar', 'verify', apk], check=True, capture_output=True)
     result = subprocess.run([aapt, 'dump', 'badging', apk], check=True, capture_output=True)
     package = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'(?:\s|$)",
@@ -190,6 +192,10 @@ def main() -> None:
     args = cli.parse_args()
     try:
         client = GitReleases(args.provider, args.repository, args.server)
+        # Run the checked-out release's isolated clients before opening the signing key.
+        if args.signing_key:
+            subprocess.run([sys.executable, "-B", str(ROOT / "scripts/verify.py"), "--skip-install"],
+                           cwd=ROOT, check=True)
         key = signing_key(args.signing_key) if args.signing_key else None
         prepare(client, args.tag, args.apk, args.kit, args.sdk, args.output, key,
                 source_url=args.source_url, source_commit=args.source_commit,

@@ -1,5 +1,6 @@
-import { EMPTY_ROUTES, normalizeRoutes, withPaths, type RouteSettings } from './server-route'
-import { normalizeServerUrl } from '../lib/server-url'
+import { EMPTY_ROUTES, MAX_ROUTES, normalizeRoutes, withPaths, type RouteSettings } from './server-route'
+import { mobilePairPathsSchema } from '@dsh-remote/protocol'
+import { normalizeServerUrl, pairingOrigin } from '../lib/server-url'
 
 const MAX_BYTES = 256 * 1024
 // The old optional update URL is accepted on import only. normalizeRoutes drops it.
@@ -63,6 +64,38 @@ function hubRoutes(values: unknown[], current: RouteSettings): RouteSettings {
     url: row.url, realm: row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
     anchor: anchors.get(row.realm) === row, overlay: row.kind === 'zerotier', direct: false,
   }))))
+}
+
+/** Compact QR input goes through the same realm and URL checks as a route file. */
+export function pairingRoutes(server: string, paths?: string): RouteSettings {
+  try {
+    const initial = { ...EMPTY_ROUTES, baseUrl: pairingOrigin(server) }
+    if (paths === undefined) return normalizeRoutes(initial)
+    if (paths.length > 1500) invalid()
+    const rows = mobilePairPathsSchema.parse(JSON.parse(paths))
+    const groups = new Set(rows.map(([group]) => group))
+    const authorities = new Set<string>()
+    const sockets = new Set<string>()
+    const values = rows.map(([group, kind, input], i) => {
+      if (group >= groups.size || group >= MAX_ROUTES) invalid()
+      const endpoint = pairingOrigin(input)
+      const address = new URL(endpoint)
+      // Match the Hub's unique authorities even across HTTP/HTTPS and
+      // root-dot aliases. A QR cannot opt a public route into cleartext.
+      if (kind === 'public' && address.protocol === 'http:') invalid()
+      const authority = address.host.replace(/\.(?=:|$)/, '')
+      const socket = authority + (address.port ? '' : address.protocol === 'https:' ? ':443' : ':80')
+      if (authorities.has(authority) || sockets.has(socket)) invalid()
+      authorities.add(authority)
+      sockets.add(socket)
+      return { id: String(i), name: String(i), realm_id: String(group), kind, endpoint,
+        priority: i, allow_http: kind !== 'public' }
+    })
+    if (!values.some(row => row.realm_id === '0' && row.endpoint === initial.baseUrl)) invalid()
+    return hubRoutes(values, initial)
+  } catch {
+    invalid()
+  }
 }
 
 export function parseRouteFile(text: string, current: RouteSettings) {

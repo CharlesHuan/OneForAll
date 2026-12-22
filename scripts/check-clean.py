@@ -87,10 +87,13 @@ def verify_apk(filename, abi):
         names = set(apk.namelist())
         if len(names) != len(apk.namelist()):raise ValueError('duplicate APK entry')
         abis = {p.split('/')[1] for p in names if p.startswith('lib/')}
-        required = {'assets/index.android.bundle', 'assets/licenses/DSH-Remote-MIT.txt',
+        required = {'assets/index.android.bundle', 'assets/licenses/DSH-Remote-MIT.txt', 'assets/licenses/Happier.txt',
                     'assets/licenses/libzt.txt', 'assets/licenses/ZeroTierOne.txt',
                     f'lib/{abi}/libeva_zt.so', f'lib/{abi}/libappmodules.so', 'AndroidManifest.xml'}
         if abis != {abi} or not required <= names:raise ValueError('wrong ABI or missing runtime/license')
+        for asset, source in [('DSH-Remote-MIT.txt', 'LICENSE'), ('Happier.txt', 'licenses/Happier.txt')]:
+            if apk.read('assets/licenses/' + asset).splitlines() != (ROOT / source).read_bytes().splitlines():
+                raise ValueError('Bundled license differs from source: ' + asset)
         for name in sorted(names):
             data = apk.read(name)
             if name.startswith('lib/') and name.endswith('.so'):
@@ -156,7 +159,7 @@ def main():
     ap.add_argument('--installer', type=Path, help='Create an optional offline server archive (.pyz only)')
     args=ap.parse_args()
     files=list(sources())
-    if any(ROOT / name not in files for name in TOP):
+    if any(ROOT / name not in files for name in [*TOP, 'licenses/Happier.txt', 'apps/android/plugins/package.json']):
         raise ValueError("Required deployment files are missing")
     for f in files:inspect(f.relative_to(ROOT).as_posix(),f.read_bytes(),True)
     print(f'Source selection: {len(files)} files')
@@ -177,7 +180,9 @@ def main():
                           'tools/build_windows.ps1', 'tools/eva_sync_chats.py', 'tools/eva_enroll.py',
                           'scripts/deploy.py', 'scripts/install.py', 'scripts/install.sh',
                           'scripts/prepare-release.py', 'scripts/bootstrap.sh', 'tests/test_full_install.py',
-                          'tests/test_remote_e2e.py', 'tests/mobile.test.ts']
+                          'tests/test_remote_e2e.py', 'tests/mobile.test.ts', 'tests/test_node_e2e.py',
+                          'apps/hub/eva_hub/relay_nodes.py', 'apps/relay/relay/node.py',
+                          'tests/test_backend_e2e.py', 'tests/backend.test.ts', 'tests/backend-fixture.mjs']
         missing = [name for name in required if ROOT / name not in files]
         if missing:
             raise ValueError('Missing files in export: ' + ', '.join(missing))

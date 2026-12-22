@@ -1,4 +1,4 @@
-"""Linux full setup. Uses the same Compose project and persistent state as deploy.py."""
+"""Linux setup for a full Hub or a separate remote relay node."""
 from __future__ import annotations
 
 import argparse
@@ -24,6 +24,9 @@ from scripts import deploy
 
 PROJECT = "eva-remote-hub"
 MARKER = "# EVA Linux setup 1\n"
+NODE_PROJECT = "eva-remote-node"
+NODE_MARKER = "# OneForAll relay node 1\n"
+DOMAIN = r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
 
 
 def capture(*args: str) -> str:
@@ -144,8 +147,7 @@ def network_settings(args: argparse.Namespace) -> dict[str, str]:
         domain = ask("提供中继 HTTPS 的域名（DNS 须指向本机，开放 80/443）。留空改用隔离测试网")
         if not domain and not confirm("私网 HTTP 不加密，仅适合隔离测试网或加密专网。确认使用吗？"):
             raise ValueError("未选择中继线路。")
-    if domain and (len(domain) > 253 or not re.fullmatch(
-            r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
+    if domain and (len(domain) > 253 or not re.fullmatch(DOMAIN, domain)):
         raise ValueError("请填写有效域名，不含协议、路径或端口。")
     for address in addresses:
         check_ports(address, (18095, 18096) if domain else (18095, 18096, 18090))
@@ -258,10 +260,150 @@ def prepare(directory: Path, values: dict[str, str], updates: bytes | None, *, s
     (directory / "hub.env").chmod(0o600)
 
 
-def existing_project() -> bool:
+def existing_project(project: str = PROJECT) -> bool:
     volumes = capture("docker", "volume", "ls", "--format", "{{.Name}}").splitlines()
-    return (any(v in volumes for v in (PROJECT + "_hub_data", PROJECT + "_basic_memory_data"))
-            or bool(capture("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + PROJECT)))
+    return (any(v.startswith(project + "_") for v in volumes)
+            or bool(capture("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project)))
+
+
+def node_config(host: str, port: int, domain: str, proxy: str) -> dict[str, str]:
+    if not 1 <= port <= 65535:
+        raise ValueError("节点端口需为 1 到 65535。")
+    if domain and (proxy or len(domain) > 253 or not re.fullmatch(DOMAIN, domain)):
+        raise ValueError("请填写有效的 HTTPS 域名，不含协议、路径或端口。")
+    if proxy:
+        if not re.fullmatch(r"https://" + DOMAIN + r"(?::[1-9][0-9]{0,4})?", proxy):
+            raise ValueError("反向代理入口格式为 https://域名 或 https://域名:端口。")
+        if len(urlsplit(proxy).hostname) > 253 or (urlsplit(proxy).port or 443) > 65535:
+            raise ValueError("请检查反向代理域名与端口。")
+    if host != "127.0.0.1":
+        private_ip(host)
+    elif not domain and not proxy:
+        raise ValueError("请选择 HTTPS 入口或指定私网地址。")
+    private = f"http://{host}:{port}" if host != "127.0.0.1" else ""
+    public = "https://" + domain if domain else proxy
+    return {"EVA_PUBLISH_IP": host, "EVA_PUBLISH_PORT": str(port), "EVA_DOMAIN": domain,
+            "EVA_PUBLIC_URL": public or private, "EVA_RELAY_ORIGINS": private if public else ""}
+
+
+def node_settings(args: argparse.Namespace) -> dict[str, str]:
+    domain, proxy = args.domain or "", args.proxy_url or ""
+    private = args.private_http
+    if not (domain or proxy or private):
+        mode = ask("节点入口  1 自动 HTTPS（80/443）  2 已有 HTTPS 反代  3 仅隔离私网", "1")
+        if mode == "1":
+            domain = ask("提供 HTTPS 的域名，DNS 须指向本机")
+        elif mode == "2":
+            proxy = ask("已有反向代理的完整 HTTPS 入口")
+        elif mode != "3":
+            raise ValueError("请选择 1、2 或 3。")
+        if mode != "3" and not (domain or proxy):
+            raise ValueError("未填写 HTTPS 入口。")
+        private = confirm("允许在隔离测试网或加密专网额外开放未加密 HTTP 入口吗？")
+    if args.ip and not private:
+        raise ValueError("指定私网节点地址须同时确认 --private-http。")
+    host = "127.0.0.1"
+    if private:
+        host = args.ip or ask("节点监听的私网 IPv4，仅选一个", next(iter(local_addresses()), ""))
+        private_ip(host)
+    port = args.port if args.port is not None else 18090
+    values = node_config(host, port, domain.lower(), proxy.lower())
+    check_ports(host, (port,))
+    if domain:
+        if port in (80, 443):
+            raise ValueError("内置 HTTPS 占用 80 和 443，请另选节点端口。")
+        check_ports("0.0.0.0", (80, 443))
+    return values
+
+
+def node_env(values: dict[str, str]) -> str:
+    return NODE_MARKER + "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def read_node_env(path: Path) -> dict[str, str]:
+    # Only pass the exact, validated format generated here to Compose.
+    raw = path.read_text(encoding="utf-8")
+    try:
+        data = dict(line.split("=", 1) for line in raw.splitlines()[1:])
+        proxy = data["EVA_PUBLIC_URL"] if not data["EVA_DOMAIN"] and data["EVA_PUBLIC_URL"].startswith("https:") else ""
+        values = node_config(data["EVA_PUBLISH_IP"], int(data["EVA_PUBLISH_PORT"]), data["EVA_DOMAIN"], proxy)
+        if node_env(values) == raw:
+            return values
+    except (ValueError, KeyError):
+        pass
+    raise ValueError("节点配置不是向导生成的有效配置，未覆盖原文件。")
+
+
+def install_node(args: argparse.Namespace, home: Path) -> None:
+    if not (ROOT / "apps/relay/Dockerfile").is_file():
+        raise ValueError("请从完整 Git 源码运行节点向导。")
+    if args.network or args.memory is not None or args.with_updates or args.updates:
+        raise ValueError("中继节点无需 Hub 管理网段、知识库或客户端下载源。")
+    path = home / "node.env"
+    fresh = not path.exists()
+    if fresh:
+        if args.action != "node":
+            raise ValueError("找不到 node.env，请指定原 --home。")
+        if existing_project(NODE_PROJECT):
+            raise ValueError("发现现有节点容器或卷，请使用原 --home。")
+        values = node_settings(args)
+    else:
+        if args.ip or args.domain or args.proxy_url or args.private_http or args.port is not None:
+            raise ValueError("已有 node.env，重复运行只需指定原 --home。")
+        values = read_node_env(path)
+    print("轻量中继入口    " + values["EVA_PUBLIC_URL"])
+    if values["EVA_RELAY_ORIGINS"]:
+        print("隔离私网入口    " + values["EVA_RELAY_ORIGINS"])
+    if not values["EVA_DOMAIN"] and values["EVA_PUBLIC_URL"].startswith("https:"):
+        print("现有反向代理请保留 Host 和 WebSocket 升级，上游为 http://"
+              + values["EVA_PUBLISH_IP"] + ":" + values["EVA_PUBLISH_PORT"])
+    services = ["relay", "https"] if values["EVA_DOMAIN"] else ["relay"]
+    env = {key: val for key, val in os.environ.items() if not key.startswith(("EVA_", "COMPOSE_"))}
+
+    def docker(*command: str, read: bool = False, source: Path = path) -> str:
+        prefix = ["docker", "compose", "--project-name", NODE_PROJECT, "--env-file", str(source),
+                  "-f", str(deploy.DEPLOY / "compose.yaml")]
+        if "https" in services:
+            prefix.extend(["--profile", "https"])
+        result = subprocess.run([*prefix, *command], cwd=deploy.DEPLOY, env=env, check=True,
+                                stdout=subprocess.PIPE if read else None, text=True)
+        return result.stdout.strip() if read else ""
+
+    if fresh:
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "node.env"
+            preview.write_text(node_env(values), encoding="utf-8")
+            docker("config", "--quiet", source=preview)
+    else:
+        docker("config", "--quiet")
+    if args.dry_run:
+        print("节点配置预检通过，未写入配置或启动容器。")
+        return
+    if args.action == "status":
+        docker("ps", *services)
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError("请在交互终端操作，禁止将配对码重定向到日志。")
+    if args.action != "pair":
+        if not confirm("确认构建并启动轻量中继节点？", True):
+            return
+        if fresh:
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8", newline="\n") as output:
+                output.write(node_env(values))
+            path.chmod(0o600)
+        docker("build", "relay")
+        initialized = docker("run", "--rm", "--no-deps", "-T", "relay", "initialized", read=True)
+        if initialized == "no" and args.action == "node":
+            print("请使用和主 Hub 手机远控相同的账号名，另设节点登录密码。")
+            docker("run", "--rm", "--no-deps", "relay", "init")
+        elif initialized != "yes":
+            raise ValueError("未找到已初始化的节点卷，停止升级。请检查原部署。")
+        docker("up", "--wait", "-d", *services)
+        if args.action == "upgrade" or docker("exec", "-T", "relay", "python", "-m", "relay", "paired", read=True) == "yes":
+            return
+    print("在主 Hub 的远控管理中添加中继节点，填入节点入口和一次性配对码。请勿转发或截图。")
+    docker("exec", "relay", "python", "-m", "relay", "pair")
 
 
 def updater_supported() -> bool:
@@ -299,8 +441,35 @@ def setup_updater(home: Path, *, attached: bool = False) -> None:
 def run(args: argparse.Namespace, bundled: bytes | None = None) -> None:
     home = deploy.resolve_home(args.home)
     env_file = home / "hub.env"
-    settings = deploy.settings_dir(home)
     print("配置目录    " + str(home))
+    node_file = home / "node.env"
+    if node_file.is_symlink() or env_file.is_symlink() or (node_file.exists() and env_file.exists()):
+        raise ValueError("请选择只含一套服务配置的真实目录。")
+    if node_file.exists():
+        if args.action in ("enable-updater", "disable-updater"):
+            raise ValueError("中继节点未安装 Hub 更新器。")
+        if args.action == "install":
+            args.action = "node"
+    elif (not env_file.exists() and args.action == "install" and sys.stdin.isatty()
+          and (ROOT / "apps/relay/Dockerfile").is_file()
+          and not (args.network or args.memory is not None or args.updates or args.with_updates
+                   or args.ip or args.private_http or args.domain or args.proxy_url or args.port is not None)):
+        mode = ask("选择部署模式  1 完整主服务器  2 轻量中继节点", "1")
+        if mode == "2":
+            args.action = "node"
+        elif mode != "1":
+            raise ValueError("请选择 1 或 2。")
+    if args.action in ("node", "pair") or node_file.exists():
+        if env_file.exists():
+            raise ValueError("当前目录已有 Hub 配置。请在另一台机器安装节点或用 --home 指定独立目录。")
+        preflight(args.dry_run or args.action != "node")
+        install_node(args, home)
+        return
+    if args.proxy_url or args.port is not None:
+        raise ValueError("--proxy-url 和 --port 仅用于 node。")
+    if args.domain and args.private_http:
+        raise ValueError("完整版请选择域名 HTTPS 或隔离私网 HTTP 其中一种。")
+    settings = deploy.settings_dir(home)
     if args.action in ("enable-updater", "disable-updater"):
         if (args.dry_run or args.ip or args.network or args.domain or args.private_http or args.memory is not None
                 or args.with_updates or args.no_updates or (args.action == "disable-updater" and args.updates)):
@@ -383,15 +552,18 @@ def run(args: argparse.Namespace, bundled: bytes | None = None) -> None:
 
 
 def main(bundled: bytes | None = None) -> None:
-    parser = argparse.ArgumentParser(description="OneForAll Linux 全功能部署向导")
-    parser.add_argument("action", choices=("install", "upgrade", "status", "enable-updater", "disable-updater"),
-                        nargs="?", default="install")
+    parser = argparse.ArgumentParser(description="OneForAll Linux 主服务器与轻量中继节点部署向导")
+    parser.add_argument("action", choices=("install", "node", "pair", "upgrade", "status",
+                                         "enable-updater", "disable-updater"), nargs="?", default="install",
+                        help="首次交互安装可选择模式。node 仅部署中继，pair 重新生成节点配对码。")
     parser.add_argument("--home", type=Path, help="配置目录，首次安装默认使用源码根目录下的 config")
     parser.add_argument("--ip", help="监听的私网 IPv4，多个用逗号分隔，首项优先")
     parser.add_argument("--network", help="允许的客户端 CIDR，多个用逗号分隔")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--domain", help="由 Caddy 自动配置 HTTPS 的中继域名")
-    mode.add_argument("--private-http", action="store_true", help="明确允许隔离网或加密专网中的 HTTP 中继")
+    mode.add_argument("--proxy-url", help="中继节点已有 HTTPS 反向代理的完整外部入口")
+    parser.add_argument("--port", type=int, help="中继节点的本机上游端口，默认 18090")
+    parser.add_argument("--private-http", action="store_true", help="明确允许隔离网或加密专网中的 HTTP 中继")
     parser.add_argument("--memory", action=argparse.BooleanOptionalAction, help="启用独立知识库")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--updates", type=Path, help="可信 updates.json 文件路径")

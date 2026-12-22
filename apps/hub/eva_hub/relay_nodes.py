@@ -1,0 +1,285 @@
+"""Explicitly paired, independently authenticated relay nodes.
+
+Node control credentials never appear in route payloads. Only the immutable
+management origin, not an editable route alias, receives the credential.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import re
+import secrets
+import ssl
+import threading
+import uuid
+from urllib.parse import urlsplit
+
+from .devices import now_ts
+
+
+def _post(endpoint, ca, action, body, token=""):
+    url = urlsplit(endpoint)
+    if url.path or action not in ("pair", "sync"):
+        raise ValueError("节点地址仅填写协议、主机和端口。")
+    conn = None
+    try:
+        if url.scheme == "https":
+            context = ssl.create_default_context(cadata=ca or None)
+            conn = http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=4)
+        else:
+            # Caller validates an explicit literal private address + opt-in.
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=4)
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("POST", "/api/v1/node/" + action, json.dumps(body), headers)
+        response = conn.getresponse()
+        if response.status == 200:
+            data = response.read(65537)
+            if len(data) <= 65536:
+                result = json.loads(data)
+                if isinstance(result, dict):
+                    return result
+    except (http.client.HTTPException, OSError, ValueError):
+        pass
+    finally:
+        if conn:
+            conn.close()
+    raise ValueError("节点请求失败，请核对地址、证书、账号和配对状态。")
+
+
+def _compatible(version):
+    return bool(re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version or "") and
+                tuple(map(int, version.split("."))) >= (2, 0, 13))
+
+
+def _aad(row):
+    return "node:" + hashlib.sha256(json.dumps([row[k] for k in
+        ("node_id", "realm_id", "endpoint", "ca_pem", "account")]).encode()).hexdigest()
+
+
+class RelayNodes:
+    def __init__(self, manager):
+        self.manager = manager
+        self.db = manager.db
+        self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._wake = threading.Event()
+        self._closed = threading.Event()
+        self._worker = None
+
+    def list(self):
+        with self.db.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT realm_id, name, endpoint, status, synced_at FROM remote_nodes ORDER BY name")]
+
+    def pair(self, body):
+        m = self.manager
+        if m._external_routes is not None or not m.relay_store or not m.relay_store.account:
+            raise ValueError("请先启用内置中继、设置手机远控账号并使用后台线路管理。")
+        account = m.relay_store.account
+        code = body.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", code):
+            raise ValueError("请填写节点生成的一次性配对码。")
+        realm = "node-" + secrets.token_hex(8)
+        route = m._validate_route({**{key: body[key] for key in
+            ("name", "endpoint", "ca_pem", "allow_http", "priority", "kind") if key in body},
+            "realm_id": realm, "id": secrets.token_hex(8), "enabled": True})
+        if urlsplit(route["endpoint"]).path:
+            raise ValueError("请填写中继根地址。")
+        with self._lock:
+            with self.db.connect() as db:
+                routes = m._enabled_routes(db)
+                if len(routes) >= 64 or not any(r["realm_id"] == m.default_realm for r in routes):
+                    raise ValueError("请先启用主中继线路，并确保启用线路少于 64 条。")
+                if db.execute("SELECT 1 FROM remote_nodes WHERE endpoint=? UNION ALL SELECT 1 FROM remote_routes WHERE endpoint=?",
+                              (route["endpoint"], route["endpoint"])).fetchone():
+                    raise ValueError("地址已被使用，请检查现有线路。")
+            result = _post(route["endpoint"], route["ca_pem"], "pair", {"code": code, "account": account})
+            secret = result.get("management_token")
+            if (not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", secret)
+                    or result.get("account") != account):
+                raise ValueError("节点账号或配对响应不匹配。")
+            row = dict(route, account=account, node_id=str(uuid.UUID(str(result.get("node_id")))))
+            ciphertext, nonce = m.cipher.encrypt_secret(_aad(row), 1, {"token": secret})
+            with self.db.transaction() as db:
+                db.execute("""INSERT INTO remote_nodes(realm_id,node_id,endpoint,name,ca_pem,account,ciphertext,nonce)
+                              VALUES (:realm_id,:node_id,:endpoint,:name,:ca_pem,:account,:ciphertext,:nonce)""",
+                           dict(row, ciphertext=ciphertext, nonce=nonce))
+                m._save_route(db, route)
+        self.changed()
+        return realm
+
+    def admin(self, action, body, ip):
+        from .remote_control import _identifier
+        m = self.manager
+        if action == "pair":
+            realm = self.pair(body)
+        elif action in ("sync", "remove", "forget"):
+            realm = _identifier(body.get("realm_id"), "realm_id")
+            with self._lock:
+                with self.db.connect() as db:
+                    row = db.execute("SELECT * FROM remote_nodes WHERE realm_id=?", (realm,)).fetchone()
+                    if not row:
+                        raise ValueError("中继节点不存在。")
+                if action in ("remove", "forget"):
+                    if action == "remove":
+                        # Never claim a successful unlink until the edge suspended all hosts.
+                        self._send(row, [], "")
+                    elif body.get("confirm_endpoint") != row["endpoint"] or body.get("local_only") is not True:
+                        raise ValueError("仅忘记本地记录需再次核对节点地址，无法代替远端撤销。")
+                    with self.db.transaction() as db:
+                        for table in ("remote_provisions", "remote_routes", "remote_nodes"):
+                            db.execute("DELETE FROM " + table + " WHERE realm_id=?", (realm,))
+                else:
+                    self._reconcile(row, force=bool(body.get("reauthorize") is True))
+        else:
+            raise LookupError("Unknown node action")
+        m._audit("node_" + action, realm, "管理员", ip)
+        return {"ok": True, "realm_id": realm}
+
+    def _send(self, row, allowed, device, force=False):
+        token = self.manager.cipher.decrypt_secret(_aad(row), 1, row["ciphertext"], row["nonce"])["token"]
+        result = _post(row["endpoint"], row["ca_pem"], "sync",
+                       {"allowed_device_ids": allowed, "request_device_id": device, "force": force}, token)
+        if result.get("node_id") != row["node_id"]:
+            raise ValueError("节点身份不匹配。")
+        return result
+
+    def _snapshot(self, db, row):
+        from .remote_control import _route_binding
+        m = self.manager
+        routes = m._enabled_routes(db)
+        if (m._external_routes is not None or not m.relay_store or m.relay_store.get_account(db) != row["account"]
+                or not any(r["realm_id"] == m.default_realm for r in routes)):
+            return "", []
+        binding = _route_binding(routes, row["realm_id"])
+        if not binding:
+            return "", []
+        hosts = db.execute("""SELECT d.id, d.scopes_json, r.remote_version FROM devices d
+            JOIN remote_devices r ON d.id=r.device_id WHERE d.status='approved'
+            AND EXISTS (SELECT 1 FROM relay_devices p WHERE p.hub_device_id=d.id
+                AND p.role='host' AND p.revoked=0) ORDER BY d.id""")
+        return binding, [h[0] for h in hosts if json.loads(h[1]).get("remote_control") is True and _compatible(h[2])]
+
+    def _reconcile(self, row, force=False):
+        realm = row["realm_id"]
+        with self.db.connect() as db:
+            binding, allowed = self._snapshot(db, row)
+            known = {r["device_id"]: r for r in db.execute(
+                "SELECT * FROM remote_node_hosts WHERE realm_id=?", (realm,))}
+        # A revocation can reach the node even if its reply is lost. Compare
+        # actual registrations before trusting a previously confirmed binding.
+        snapshot = self._send(row, allowed, "")
+        active = snapshot.get("registered_device_ids")
+        if not isinstance(active, list) or any(d not in allowed for d in active):
+            raise ValueError("请更新中继节点以支持登记状态核对。")
+        targets = [d for d in allowed if force or d not in known or known[d]["binding"] != binding or
+                   (known[d]["confirmed"] and d not in active) or
+                   (not known[d]["confirmed"] and known[d]["retry_at"] <= now_ts())]
+        with self.db.transaction() as db:
+            if self._snapshot(db, row) != (binding, allowed):
+                self._wake.set()
+                return
+            for old in known.keys() - set(allowed):
+                db.execute("DELETE FROM remote_node_hosts WHERE realm_id=? AND device_id=?", (realm, old))
+                db.execute("DELETE FROM remote_provisions WHERE realm_id=? AND device_id=?", (realm, old))
+            for device in active:
+                if device in known and not known[device]["confirmed"] and device not in targets:
+                    db.execute("UPDATE remote_node_hosts SET confirmed=1, retry_at=0 WHERE realm_id=? AND device_id=?",
+                               (realm, device))
+        for device in targets:
+            reissue = force or (device in known and known[device]["binding"] != binding)
+            result = self._send(row, allowed, device, reissue)
+            with self.db.transaction() as db:
+                if self._snapshot(db, row) != (binding, allowed):
+                    self._wake.set()
+                    return
+                code, expiry = result.get("register_code"), result.get("expires_at")
+                if code:
+                    if (not isinstance(code, str) or len(code) > 4096 or type(expiry) is not int
+                            or not now_ts() < expiry <= now_ts() + 900):
+                        raise ValueError("节点授权响应无效。")
+                    self.manager._queue(db, device, realm, code, expiry)
+                elif result.get("registered") is not True:
+                    raise ValueError("节点未确认设备授权。")
+                db.execute("INSERT OR REPLACE INTO remote_node_hosts VALUES (?,?,?,?,?)",
+                           (realm, device, binding, int(not code), expiry if code else 0))
+        with self.db.transaction() as db:
+            db.execute("UPDATE remote_nodes SET status=?, synced_at=? WHERE realm_id=?",
+                       ("ok" if binding else "inactive", now_ts(), realm))
+
+    def for_host(self, db, device, routes):
+        """Exclude paired routes for legacy engines with strict route schemas."""
+        from .remote_control import _route_binding
+        nodes = {r[0] for r in db.execute("SELECT realm_id FROM remote_nodes")}
+        if not nodes:
+            return routes
+        base = [r for r in routes if r["realm_id"] not in nodes]
+        m = self.manager
+        version = db.execute("SELECT remote_version FROM remote_devices WHERE device_id=?", (device,)).fetchone()
+        if (not version or not _compatible(version[0]) or m._external_routes is not None
+                or not any(r["realm_id"] == m.default_realm for r in base)
+                or not db.execute("SELECT 1 FROM relay_devices WHERE role='host' AND revoked=0 AND hub_device_id=?",
+                                  (device,)).fetchone()):
+            return base
+        ready = set()
+        for row in db.execute("""SELECT n.realm_id,h.binding,h.confirmed,h.retry_at,n.status FROM remote_nodes n
+            LEFT JOIN remote_node_hosts h ON h.realm_id=n.realm_id AND h.device_id=? WHERE n.account=?""",
+                              (device, m.relay_store.get_account(db))):
+            realm = row[0]
+            binding = _route_binding(routes, realm)
+            if not binding:
+                continue
+            # Only the one-time enrollment expires. The registered Host can
+            # remain live while we confirm its status with the paired node.
+            if binding == row[1]:
+                ready.add(realm)
+            if row[4] != "retry" and (binding != row[1] or (not row[2] and row[3] <= now_ts())):
+                self._schedule()
+        return [dict(r, identity_realm=m.default_realm) if r["realm_id"] in ready else r
+                for r in routes if r["realm_id"] not in nodes or r["realm_id"] in ready]
+
+    def changed(self):
+        if self.list():
+            self._schedule()
+
+    def _schedule(self):
+        # Called even from a config transaction: never wait on network or a worker lock.
+        self._wake.set()
+        with self._start_lock:
+            if self._worker is None and not self._closed.is_set():
+                self._worker = threading.Thread(target=self._run, name="relay-node-sync", daemon=True)
+                self._worker.start()
+
+    def _run(self):
+        delay = None
+        while not self._closed.is_set():
+            self._wake.wait(delay)
+            if self._closed.is_set():
+                break
+            self._wake.clear()
+            failed = False
+            with self.db.connect() as db:
+                realms = [r[0] for r in db.execute("SELECT realm_id FROM remote_nodes")]
+            for realm in realms:
+                if self._closed.is_set():
+                    return
+                with self._lock:
+                    with self.db.connect() as db:
+                        row = db.execute("SELECT * FROM remote_nodes WHERE realm_id=?", (realm,)).fetchone()
+                    if row:
+                        try:
+                            self._reconcile(row)
+                        except Exception:
+                            failed = True
+                            with self.db.transaction() as db:
+                                db.execute("UPDATE remote_nodes SET status='retry' WHERE realm_id=? AND status!='retry'", (realm,))
+            delay = min((delay or 5) * 2, 300) if failed else None
+
+    def stop(self):
+        self._closed.set()
+        self._wake.set()
+        if self._worker:
+            self._worker.join(timeout=6)

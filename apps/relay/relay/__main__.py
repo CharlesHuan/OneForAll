@@ -16,8 +16,9 @@ from typing import Iterator
 
 from .config import RelayConfig
 from .db import Database
+from .node import create_pair_code
 from .remote_relay import RemoteRelayServer, initialize_relay_store
-from .remote_relay_store import ApiError, validate_device_id
+from .remote_relay_store import ApiError, RemoteRelayStore, validate_device_id
 
 
 @contextmanager
@@ -69,6 +70,22 @@ def serve(server: RemoteRelayServer) -> None:
         server.stop()
 
 
+def pairing_code(store: RemoteRelayStore, output: Path | None) -> None:
+    if output is None:
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ValueError("Use an interactive terminal or --output with a new private file.")
+        print("Enter this one-time code in Hub within 10 minutes:")
+        print(create_pair_code(store))
+        return
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(create_pair_code(store) + "\n")
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Manage a single-user EVA Remote relay.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,15 +96,34 @@ def main() -> None:
         sub.add_argument("--password-stdin", action="store_true", help="Read one line from a secure pipe.")
     commands.add_parser("serve")
     commands.add_parser("devices")
+    commands.add_parser("initialized", help="Check whether the local account is initialized.")
+    commands.add_parser("paired", help="Check whether the node is managed by a Hub.")
+    commands.add_parser("pair", help="Create a single-use Hub pairing code, valid for 10 minutes.").add_argument(
+        "--output", type=Path, help="Write only to a new private file instead of an interactive terminal.")
+    commands.add_parser("unpair", help="Offline only. Revoke the manager and all managed Host credentials.")
     commands.add_parser("revoke").add_argument("device_id")
     options = parser.parse_args()
     if os.name != "nt":
         os.umask(0o077)
     config = RelayConfig.from_env()
     db = Database(config.data_dir)
+    if options.command in ("initialized", "paired"):
+        ready = False
+        if db.path.exists():
+            if db.path.is_symlink() or not db.path.is_file():
+                raise ValueError("Use a regular file for the relay database.")
+            store = initialize_relay_store(db, config)
+            with db.connect() as conn:
+                ready = bool(store.get_account(conn)) if options.command == "initialized" else store.is_managed_node(conn)
+        print("yes" if ready else "no")
+        return
     if options.command != "init" and not db.path.is_file():
         raise ValueError("No database. Run init in this data directory first.")
-    # The CLI shares neither an HTTP administration endpoint nor an administrator credential.
+    if db.path.is_symlink():
+        raise ValueError("Use a regular file for the relay database.")
+    if options.command == "pair":
+        pairing_code(initialize_relay_store(db, config), options.output)
+        return
     if options.command == "devices":
         store = initialize_relay_store(db, config)
         for row in store.list_active():
@@ -110,7 +146,11 @@ def main() -> None:
             return
         if not store.account:
             raise ValueError("No account. Run init first.")
-        if options.command == "passwd":
+        if options.command == "unpair":
+            with db.transaction() as conn:
+                store.clear_node_binding(conn)
+            print("Manager and pending pairing codes revoked. Managed Hosts suspended.")
+        elif options.command == "passwd":
             value = read_password(options.password_stdin)
             if store.verify_account(store.account, value):
                 raise ValueError("Choose a different password.")

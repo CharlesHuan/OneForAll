@@ -322,7 +322,7 @@ namespace EvaHub.Remote
         {
             return data.Items("routes").OfType<Map>()
                 .Where(r => r.Text("realm_id") == realm && r.Flag("enabled"))
-                .Select(r => Json.Encode(new object[] { r.Text("id"), r.Text("endpoint"), r.Text("ca_pem"), r.Flag("force_relay") }))
+                .Select(r => Json.Encode(new object[] { r.Text("id"), r.Text("endpoint"), r.Text("ca_pem"), r.Flag("force_relay"), r.Text("identity_realm") }))
                 .OrderBy(s => s, StringComparer.Ordinal);
         }
 

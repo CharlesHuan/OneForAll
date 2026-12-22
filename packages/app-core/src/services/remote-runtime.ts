@@ -95,6 +95,7 @@ export class AndroidRemoteRuntime {
   requireCodex() { return this.client.requireCodex() }
   supportsCodexServiceTier(): boolean { return this.connected && this.client.supportsCodexServiceTier?.() === true }
   supportsCodexWriterStatus(): boolean { return this.connected && this.client.supportsCodexWriterStatus?.() === true }
+  capabilities(): readonly string[] { return this.connected ? this.client.capabilities?.() ?? [] : [] }
   requireSessionTools(sessionId?: string) { return this.client.requireSessionTools(sessionId) }
   hasSessionEvents() { return typeof this.client.hasSessionEvents === 'function' ? this.client.hasSessionEvents() : false }
   hasWorkspaceGit() { return typeof this.client.hasWorkspaceGit === 'function' ? this.client.hasWorkspaceGit() : false }

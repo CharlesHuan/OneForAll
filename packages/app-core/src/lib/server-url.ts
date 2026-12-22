@@ -1,3 +1,4 @@
+import { mobilePairLinkSchema } from '@dsh-remote/protocol'
 import type { PairLink } from '../types'
 import { strings as zhCN } from '../locales/i18n'
 
@@ -66,13 +67,33 @@ export function websocketUrl(baseUrl: string): string {
   return url.toString()
 }
 
+/** QR addresses are explicit origins. Do not let URL parsing erase a path or credentials. */
+export function pairingOrigin(value: string): string {
+  if (!/^https?:\/\/[^/?#@\\\s%]+\/?$/i.test(value)) throw new Error(zhCN.validation.serverInvalid)
+  const origin = normalizeServerUrl(value)
+  const { protocol, hostname } = new URL(origin)
+  // WHATWG URL expands shorthand and alternate-radix IPv4 spellings. The
+  // console authorizes only literal private addresses for cleartext routes.
+  if (protocol === 'http:' && !hostname.includes(':') &&
+      value.slice(7).split(/[:/]/, 1)[0]?.toLowerCase() !== hostname) throw new Error(zhCN.validation.serverInvalid)
+  return origin
+}
+
 export function parsePairLink(url: string): PairLink {
   try {
+    if (url.length > 1500 || !url.startsWith('evaclean://pair?') || /[\s#\\]/.test(url)) return {}
     const parsed = new URL(url)
-    if (parsed.protocol !== 'evaclean:' || parsed.hostname !== 'pair') return {}
-    if (parsed.searchParams.get('v') !== '1') return {}
-    const server = parsed.searchParams.get('server') ?? undefined
-    return server === undefined ? {} : { server }
+    const fields = new Map<string, string>()
+    parsed.searchParams.forEach((value, name) => {
+      if (fields.has(name)) throw new Error(zhCN.validation.serverInvalid)
+      fields.set(name, value)
+    })
+    const data = mobilePairLinkSchema.parse(Object.fromEntries(fields))
+    const server = pairingOrigin(data.server)
+    if (!('host' in data)) return { server }
+    const now = Date.now() / 1000
+    if (data.until <= now || data.until > now + 360) return {}
+    return { server, host: data.host, key: data.key, until: data.until, paths: data.paths }
   } catch {
     return {}
   }

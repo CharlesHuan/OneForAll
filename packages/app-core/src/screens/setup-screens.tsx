@@ -11,7 +11,7 @@ import { Toggle } from '../ui/toggle'
 import { AlertTriangle, ArrowUp, BatteryCharging, Bell, BellRing, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Laptop, Layers, ListCollapse, LogOut, MoreVertical, Network, Palette, PanelTop, Puzzle, QrCode as QrCodeIcon, RotateCcw, Route, Server, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Terminal, UserRound, X, Zap, type LucideIcon } from 'lucide-react-native'
 import appPackage from '../../package.json'
 import { ChatAppearanceScreen } from './chat-appearance-screen'
-import { useAppStore } from '../state/store'
+import { hostPromptFeatures, useAppStore } from '../state/store'
 import type { QrLoginStart } from '../state/store-state'
 import { foregroundService } from '../services/foreground-service'
 import { backupEnabled } from '../services/backup-session'
@@ -847,6 +847,12 @@ export function SettingsScreen({
   const setStatusBarVisible = useAppStore(state => state.setStatusBarVisible)
   const [statusBarSaving, setStatusBarSaving] = useState(false)
   const defaultPermission = useAppStore(state => state.defaultPermissionPreset)
+  const connectedToHost = useAppStore(state => state.connection.phase === 'connected')
+  const codexFullAccess = hostPromptFeatures('codex').fullAccess
+  const acpFullAccess = hostPromptFeatures('cursor').fullAccess
+  const allowFullAccess = !connectedToHost || codexFullAccess || acpFullAccess
+  const limitedDefault = connectedToHost && (!codexFullAccess || !acpFullAccess)
+    && (defaultPermission === 'danger-full-access' || !allowFullAccess)
   const setDefaultPermission = useAppStore(state => state.setDefaultPermissionPreset)
   const [permissionSaving, setPermissionSaving] = useState(false)
   const reset = useAppStore(state => state.resetLocalData)
@@ -1093,8 +1099,9 @@ export function SettingsScreen({
                   { value: 'default', name: zhCN.settings.defaultPermissionHost, description: zhCN.settings.defaultPermissionHostDescription, icon: ShieldCheck },
                   { value: 'workspace-write', name: zhCN.chat.permissionWorkspaceWrite, description: zhCN.chat.permissionWorkspaceWriteDescription, icon: FolderPen },
                   { value: 'danger-full-access', name: zhCN.chat.permissionFullAccess, description: zhCN.chat.permissionFullAccessDescription, icon: ShieldAlert },
-                ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: LucideIcon }>).map((option, index) => {
-                  const chosen = option.value === defaultPermission
+                ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: LucideIcon }>)
+                  .filter(option => option.value !== 'danger-full-access' || allowFullAccess).map((option, index) => {
+                  const chosen = option.value === (!allowFullAccess && defaultPermission === 'danger-full-access' ? 'workspace-write' : defaultPermission)
                   return (
                     <GroupRow
                       key={option.value}
@@ -1112,7 +1119,7 @@ export function SettingsScreen({
                 })}
               </View>
             </GroupCard>
-            <Text style={styles.preferenceNote}>{zhCN.settings.defaultPermissionNote}</Text>
+            <Text style={styles.preferenceNote}>{limitedDefault ? zhCN.settings.defaultPermissionLimited : zhCN.settings.defaultPermissionNote}</Text>
 
             <SectionTitle>{zhCN.devices.secureConnection}</SectionTitle>
             <GroupCard>

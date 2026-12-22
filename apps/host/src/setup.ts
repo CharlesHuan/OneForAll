@@ -58,7 +58,7 @@ export async function setupHost(home: string, configPath: string, options: {
   const route = config.routes[0]
   if (options.realm !== undefined) {
     const existing = (await readConfig(configPath)).routes.filter(r => r.enabled && r.realm_id === options.realm)
-    if (existing.length !== 1 || existing[0].endpoint !== route.endpoint || existing[0].ca_pem !== route.ca_pem) {
+    if (existing.length !== 1 || existing[0].identity_realm || existing[0].endpoint !== route.endpoint || existing[0].ca_pem !== route.ca_pem) {
       throw new SetupError('Select the original realm, URL and certificate in the current profile.')
     }
     route.realm_id = options.realm

@@ -3,13 +3,13 @@
     "name": "EVA 纯净版",
     "slug": "eva-remote-clean",
     "scheme": "evaclean",
-    "version": "0.6.9-clean.7",
+    "version": "0.6.9-clean.8",
     "orientation": "default",
     "icon": "../../docs/oneforall.png",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.eva.remote.clean",
-      "versionCode": 609007,
+      "versionCode": 609008,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",

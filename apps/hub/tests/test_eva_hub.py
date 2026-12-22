@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import ssl
 import tempfile
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
@@ -100,6 +102,124 @@ class TestVaultAndChatsCore(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._td.cleanup()
+
+    def test_shared_rate_window_and_vault_limit(self):
+        from eva_hub.rate_limit import RateLimiter
+        limiter = RateLimiter()
+        actor = ("admin", "login")
+        vault = VaultManager(self.db, self.cipher, read_limit_per_min=1)
+        with patch("eva_hub.rate_limit.time.monotonic", return_value=100.0) as clock:
+            self.assertFalse(limiter.exceeded(actor, 1, 60))
+            self.assertTrue(vault._allow_read("admin"))
+            self.assertFalse(vault._allow_read("admin"))
+            self.assertTrue(vault._allow_read("other"))
+            clock.return_value += 60
+            self.assertTrue(limiter.exceeded(actor, 1, 60))
+            self.assertFalse(vault._allow_read("admin"))
+            limiter.clear(actor)
+            self.assertFalse(limiter.exceeded(actor, 1, 60))
+            self.assertFalse(vault._allow_read("admin"))
+            clock.return_value += 0.01
+            self.assertTrue(vault._allow_read("admin"))
+
+    def test_scoped_vault_snapshot_expiry_and_restore(self):
+        dev = self.devices.provision_device(name="Test", scopes={"vault_read": True})["device"]
+        secret = secrets.token_urlsafe(32)
+        data = dict(name="Example", project="example/repo", target="https://api.github.com:443",
+                    access_policy="scoped", secret={"token": secret})
+        admin = dict(actor_type="admin_web", actor_id="admin", actor_name="admin", is_admin=True)
+        entry = self.vault.upsert_entry(data, **admin)
+        ident = entry["id"]
+        grant = dict(project=data["project"], target=data["target"], version=1, device_id=dev["id"],
+                     permission="read", minutes=1)
+        actor = dict(actor_type="device", actor_id=dev["id"], actor_name="test", reason="CI",
+                     project=data["project"], target=data["target"])
+        for bad in ({"version": True}, {"minutes": True}, {"minutes": "1"}, {"minutes": 61},
+                    {"permission": "manage"}, {secret: True}, {"id": "other"},
+                    {"permission": "revoke", "device_id": dev["id"] + "\n"}):
+            with self.assertRaises(ValueError) as error:
+                self.vault.grant(ident, {**grant, **bad}, "")
+            self.assertFalse(secret in str(error.exception))
+        self.assertEqual(self.vault.stats(device_id=dev["id"])["total"], 0)
+        self.vault.grant(ident, grant, "")
+        with patch("eva_hub.vault_access.now_ts", return_value=int(time.time()) + 61):
+            self.assertEqual(self.vault.stats(device_id=dev["id"])["total"], 0)
+            with self.assertRaises(PermissionError):
+                self.vault.read_secret(ident, **actor)
+        self.vault.grant(ident, grant, "")
+        self.assertTrue(self.vault.read_secret(ident, **actor)["secret"]["token"] == secret)
+        with self.assertRaises(PermissionError):
+            self.vault.read_secret(ident, **actor)
+        self.assertEqual(self.vault.import_catalog_rows([{"name": "Example"}])["skipped"], 1)
+        self.vault.grant(ident, {**grant, "permission": "query"}, "")
+        self.assertEqual(self.vault.stats(device_id=dev["id"])["total"], 1)
+        self.devices.decide_device(device_id=dev["id"], rev=dev["rev"], action="pause")
+        self.devices.decide_device(device_id=dev["id"], rev=dev["rev"] + 1, action="resume")
+        self.assertEqual(self.vault.stats(device_id=dev["id"])["total"], 0)
+        self.vault.grant(ident, grant, "")
+        self.vault.upsert_entry({**data, "id": ident, "secret": {"token": secrets.token_urlsafe(32)}}, **admin)
+        self.assertEqual(self.vault.stats(device_id=dev["id"])["total"], 0)
+        with self.assertRaises(ValueError):
+            self.vault.grant(ident, grant, "")
+        # Restore a consistent SQLite backup into an isolated destination and authenticate every envelope.
+        copy = Database(Path(self._td.name) / "restored.db")
+        with self.db.connect() as src, copy.connect() as dest:
+            src.backup(dest)
+        restored = VaultManager(copy, self.cipher)
+        self.assertEqual(restored.verify_restored_ciphertexts("")["checked"], 2)
+        with self.assertRaises(ValueError):
+            VaultManager(copy, VaultCipher(secrets.token_bytes(32))).verify_restored_ciphertexts("")
+        with copy.transaction() as conn:
+            conn.execute("UPDATE vault_versions SET secret_nonce=randomblob(12)")
+        with self.assertRaises(ValueError):
+            restored.verify_restored_ciphertexts("")
+
+    def test_scoped_github_operation_is_bounded(self):
+        from eva_hub.vault_access import github_status, supports_action, validate_scope
+        project, target = "demo/repo", "https://api.github.com:443"
+        secret = {"token": secrets.token_urlsafe(32)}
+        for allowed in (target, "https://api.github.com", "https://xn--bcher-kva.example:8443"):
+            validate_scope(project, allowed)
+        for other in ("http://api.github.com", "https://api.github.com:443/other",
+                      "https://api.github.com@localhost", "https://*.example.com",
+                      "https://api.github.com:0443", "https://api.github.com:0", "https://api.github.com:",
+                      "https://api.github.com.", "https://API.github.com", "https://api.github.com\n",
+                      "https://api.github.com/", "https://api.github.com#", "https://api.github.com?",
+                      "https://.github.com", "https://api..github.com", "https://api%2egithub.com",
+                      "https://api.github.com?x", "https://api.github.com:65536"):
+            with self.assertRaises(ValueError):
+                validate_scope(project, other)
+        for other in ("org/..", "org/repo/actions", "org/repo%2f", "org/repo?query"):
+            self.assertFalse(supports_action(other, target))
+        with patch("eva_hub.vault_access.HTTPSConnectionPool") as pool, patch("eva_hub.vault_access.socket.getaddrinfo") as dns:
+            dns.return_value = [(None, None, None, "", ("127.0.0.1", 443))]
+            with self.assertRaises(ValueError):
+                github_status(project, target, secret)
+            self.assertFalse(pool.called)
+            dns.return_value = [(None, None, None, "", ("1.1.1.1", 443))]
+            request = pool.return_value.__enter__.return_value.urlopen
+            response = request.return_value.__enter__.return_value
+            response.status = 302
+            with self.assertRaises(ValueError):
+                github_status(project, target, secret)
+            self.assertFalse(request.call_args.kwargs["redirect"])
+            response.status, response.headers = 200, {}
+            response.read.return_value = json.dumps({"workflow_runs": [
+                {"status": "completed", "conclusion": "success", "title": secret["token"]}]}).encode()
+            self.assertEqual(github_status(project, target, secret), {"status": "completed", "conclusion": "success"})
+            self.assertEqual(request.call_args.args, ("GET", "/repos/demo/repo/actions/runs?per_page=1"))
+            self.assertEqual(pool.call_args.args, ("1.1.1.1", 443))
+            self.assertEqual(pool.call_args.kwargs["server_hostname"], "api.github.com")
+            self.assertEqual(pool.call_args.kwargs["assert_hostname"], "api.github.com")
+            response.read.return_value = b'{"workflow_runs":[]}'
+            self.assertEqual(github_status(project, target, secret), {"status": "empty", "conclusion": None})
+            for invalid in (b'{"workflow_runs":[],"workflow_runs":[]}', b'{"workflow_runs":[{},{}]}',
+                            json.dumps({"workflow_runs": [{"status": "completed",
+                                                           "conclusion": secret["token"]}]}).encode()):
+                response.read.return_value = invalid
+                with self.assertRaises(ValueError) as error:
+                    github_status(project, target, secret)
+                self.assertFalse(secret["token"] in str(error.exception))
 
     def test_vault_encryption_policies_ratelimit_and_rollback(self) -> None:
         # 1. Create device_read, proxy_only, and catalog_only entries
@@ -508,6 +628,69 @@ class TestEndToEndHTTPSServer(unittest.TestCase):
             self.assertTrue(updated["vault_catalog"])
             self.assertTrue(retired.keys().isdisjoint(updated))
             self.assertEqual(row["ssh_fingerprint"], "legacy")
+
+    def test_scoped_vault_management_and_mcp(self):
+        password, value = secrets.token_urlsafe(28), secrets.token_urlsafe(32)
+        code, _, headers = _http_call(self.web_base + "/api/bootstrap/setup", body={"code": password},
+                                      headers=self._web_headers())
+        self.assertEqual(code, 200)
+        web = self._web_headers(headers["Set-Cookie"].split(";", 1)[0])
+
+        def admin(path, body, expected=200):
+            status, response, _ = _http_call(self.web_base + "/api/admin/vault/" + path, body=body, headers=web)
+            self.assertEqual(status, expected)
+            return response
+
+        devices = self.server.runtime.devices
+        first = devices.provision_device(name="First", scopes={"vault_catalog": True, "vault_write": True})
+        second = devices.provision_device(name="Second", scopes={"vault_read": True})
+
+        def mcp(name, arguments, actor=first, denied=False):
+            status, response, _ = _http_call(self.mcp_base + "/mcp",
+                headers={"Authorization": "Bearer " + actor["token"]},
+                body={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": name, "arguments": arguments}})
+            self.assertEqual(status, 200)
+            self.assertFalse(value in json.dumps(response))
+            self.assertEqual(response["result"]["isError"], denied)
+            return response["result"]["structuredContent"]
+
+        scope = {"project": "demo/repo", "target": "https://api.github.com:443"}
+        entry = admin("upsert", {**scope, "name": "CI", "access_policy": "scoped", "username": "private",
+                                 "secret": {"token": value}})["entry"]
+        ident = entry["id"]
+        grant = {**scope, "id": ident, "device_id": first["device"]["id"], "version": 1,
+                 "permission": "use", "minutes": 5, "passcode": password}
+        use = {**scope, "id": ident, "operation": "github_actions_status", "reason": "CI"}
+        admin("grant", {**grant, "passcode": ""}, 403)
+        admin("grant", {**grant, "permission": "read"}, 400)
+        self.assertEqual(mcp("vault_stats", {})["total"], 0)
+        admin("grant", grant)
+        self.assertEqual(mcp("vault_stats", {})["total"], 1)
+        self.assertEqual(mcp("vault_search", {}, second)["total"], 0)
+        self.assertFalse("private" in json.dumps(mcp("vault_search", {"project": scope["project"]})))
+        with patch("eva_hub.vault_access.github_status", return_value={"status": "queued"}) as upstream:
+            for change in ({"project": "other/repo"}, {"target": "https://api.github.com:444"},
+                           {"target": "https://api.github.com.evil.example"}, {"url": "https://example.invalid"},
+                           {"reason": True}, {"reason": " "}, {"operation": value}, {value: True}):
+                mcp("vault_use", {**use, **change}, denied=True)
+            mcp("vault_use", use, second, denied=True)
+            mcp("vault_upsert", {"id": ident, "name": "other", "access_policy": "device_read"}, denied=True)
+            mcp("vault_get", {"id": ident, "reason": "test"}, second, denied=True)
+            self.assertFalse(upstream.called)
+            self.assertEqual(mcp("vault_use", use)["status"], "queued")
+            self.assertEqual(upstream.call_count, 1)
+            admin("grant", {**grant, "permission": "revoke"})
+            self.assertEqual(mcp("vault_stats", {})["total"], 0)
+            mcp("vault_use", use, denied=True)
+            self.assertEqual(upstream.call_count, 1)
+        self.assertEqual(admin("verify-restore", {"passcode": password})["checked"], 1)
+        events = admin("detail", {"id": ident})["recent_audit"]
+        self.assertTrue(any(a["action"] == "scoped_use" and a["status"] == "ok" for a in events))
+        self.assertFalse(value in json.dumps(events) or password in json.dumps(events))
+        change = {"id": ident, "name": "CI", "access_policy": "proxy_only"}
+        admin("upsert", change, 403)
+        admin("upsert", {**change, "passcode": password})
 
     def test_full_zerotier_pause_resume_chat_and_vault_flow(self) -> None:
         # 1. Bootstrap admin passcode via Web Console API

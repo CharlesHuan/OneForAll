@@ -55,7 +55,7 @@ sudo bash scripts/install.sh
 3. **接入电脑。** 运行 `EVA-Hub-Connect.exe`，填主机地址，核对指纹，选择要接入的 Agent。在后台批准设备，勾选共享对话读写权限。
 4. **验证第一条存档。** 在「本地对话 · 上传」选一条容易辨认的对话，上传正文。在网页「共享对话」里搜一句原话，打开「对话正文」核对最后一条消息。
 
-[完整部署指南](docs/DEPLOY.md#linux-setup) · [多地址与 ZeroTier](docs/DEPLOY.md#multi-ip) · [只装轻量中继](docs/DEPLOY.md#standalone)
+[完整部署指南](docs/DEPLOY.md#linux-setup) · [多地址与 ZeroTier](docs/DEPLOY.md#multi-ip) · [给已有 Hub 增加中继节点](docs/DEPLOY.md#paired-node) · [只装轻量中继](docs/DEPLOY.md#standalone)
 
 ## 实际用法
 
@@ -145,5 +145,7 @@ python -B scripts/verify.py
 首次运行会安装锁定的依赖并重建 Host 依赖目录。已准备好依赖时可加 `--skip-install --offline`。提交 [Issue](https://github.com/CharlesHuan/OneForAll/issues) 时请附平台、版本、复现步骤和脱敏截图。
 
 ## 许可与致谢
+
+手机端的行级审查和任务收件箱复用了 [DSH Remote](https://github.com/liguobao/ds-harness-remote/tree/6824dfd150424836baed18084ff431b996478987/packages/app-core) 的实现。会话编辑记录与 Git 文件的路径匹配改编自 [Happier](https://github.com/happier-dev/happier/blob/aff2074abfd0087ed3a3da953ccee0d265a194fc/packages/protocol/src/sessionChanges/reconcileWithScmSnapshot.ts)，保留其 [MIT 许可](licenses/Happier.txt)。
 
 OneForAll 沿用 [DSH Remote](https://github.com/liguobao/ds-harness-remote) 的 [MIT 许可](LICENSE)。保留 [Host 上游声明](apps/host/LICENSE-remote)、[DS-Bot 许可](packages/app-core/src/vendor/ds-bot/LICENSE) 和 [NOTICE](packages/app-core/src/vendor/ds-bot/NOTICE)。第三方组件遵循各自许可，详见 [ZeroTier 插件说明](apps/android/plugins/eva-zerotier/README.md) 和 [第三方许可](licenses/)。

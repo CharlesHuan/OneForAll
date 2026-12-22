@@ -5,6 +5,9 @@ import { firstLineSnippet, harnessDisplayName, isHandoffRawText, sanitizeHandoff
 import { strings as zhCN } from '../locales/i18n'
 import { browseScope, recordHandoffOrigin } from '../services/browse-memory'
 import { createNativeRpcId } from '../services/rpc-id'
+import { promptFeatures } from '../lib/prompt-features'
+import { canSubmitPending } from '../lib/pending-prompts'
+import { admitPrompt, pendingPrompts, queryPrompt, settlePrompt } from '../services/pending-prompts'
 import { requestCodexAvailabilityRefresh } from '../services/codex-availability'
 import {
   codexPermissionPresetFromResponse,
@@ -25,7 +28,7 @@ import type { AppState } from './store-state'
 
 /** Prompt actions use the store's single connection/session runtime. */
 export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<AppState,
-  'sendMessage' | 'updateQueueItem' | 'retrySendMessage' | 'stopSession' | 'cancelCompaction' | 'respondApproval' | 'respondQuestion'> {
+  'sendMessage' | 'updateQueueItem' | 'retrySendMessage' | 'checkPromptReceipt' | 'stopSession' | 'cancelCompaction' | 'respondApproval' | 'respondQuestion'> {
   return {
     async sendMessage(input, images = [], reuseRpcId, files = []) {
       if (get().busyAction?.startsWith('session:')) return 'rejected'
@@ -38,6 +41,10 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
       // offline prompt becomes a `local:` row marked failed/unconfirmed and the
       // call returns 'kept', which forbids the caller from restoring the draft.
       if (get().connection.phase !== 'connected' || get().acpReadOnlySessionId === session.sessionId) return 'rejected'
+      const features = promptFeatures(runtime.connection, session.backend)
+      const selectedTurn = session.backend === 'codex' ? runtime.activeCodexTimeline?.activeTurnId : undefined
+      if (!features.writable || features.receipts && (get().busyAction === 'send-message' ||
+          session.running && (!features.steer || !selectedTurn))) return 'rejected'
       if (session.backend === 'codex' && (get().codexReadySessionId !== session.sessionId
         || runtime.activeCodexStream === undefined
         || runtime.activeCodexTimeline?.session.nativeId !== codexThreadId(session))) return 'rejected'
@@ -119,6 +126,12 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           ? (sanitizeHandoffDisplayTitle(text, zhCN.handoff.title) ?? zhCN.handoff.title)
           : (text.slice(0, 60) || zhCN.chat.unnamedImage)
       const requestRpcId = reuseRpcId ?? createNativeRpcId()
+      const scope = browseScope(get())
+      const rows = features.receipts ? pendingPrompts(scope, session.sessionId) : []
+      const queued = rows.find(row => row.id === requestRpcId)
+      if (queued && (!reuseRpcId || !canSubmitPending(rows, queued, text) ||
+        queued.state === 'next' && (session.running !== false || selectedTurn !== undefined))) return 'rejected'
+      const promptId = features.receipts ? { clientPromptId: requestRpcId } : {}
       // DSH semantics (`ui-conversation.busyEnter`): while a turn is active,
       // prompts default to `'queue'` unless the user selected `'steer'`.
       const runningAtSend = session.running === true || get().busyAction === 'send-message'
@@ -167,7 +180,25 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
         error: undefined,
       }))
       const availabilityConnectionGeneration = runtime.connectionGeneration
+      let attempted = false
+      let visibility: typeof import('react-native').AppState | undefined
+      const settle = (state?: 'unknown' | 'saved') => {
+        if (features.receipts) settlePrompt(scope, session.sessionId, requestRpcId, state)
+      }
+      const assertCurrent = (allowSessionChange = false) => {
+        if (visibility && visibility.currentState !== 'active' ||
+            runtime.connectionGeneration !== availabilityConnectionGeneration || get().connection.phase !== 'connected' ||
+            (!allowSessionChange && get().selectedSession?.sessionId !== session.sessionId) || browseScope(get()) !== scope) {
+          throw new Error(zhCN.runtime.hostClosed)
+        }
+      }
       try {
+        if (features.receipts) {
+          await admitPrompt(scope, session.sessionId, requestRpcId, text, queued)
+          // The app can be suspended during storage, thread resume or stream binding.
+          if (queued) visibility = (await import('react-native')).AppState
+          assertCurrent()
+        }
         if (session.backend === 'codex') {
           const client = runtime.connection.requireCodex()
           const threadId = codexThreadId(session)
@@ -183,8 +214,12 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           const activeTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
             ? runtime.activeCodexTimeline.activeTurnId
             : undefined
+          if (features.receipts && selectedTurn !== activeTurnId) throw new Error(zhCN.errors.AGENT_BUSY)
           if (activeTurnId !== undefined) {
-            await client.request('turn/steer', { threadId, expectedTurnId: activeTurnId, input: promptInput })
+            if (queued?.state === 'next' || !features.steer) throw new Error(zhCN.errors.AGENT_BUSY)
+            attempted = true
+            await client.request('turn/steer', { ...promptId, threadId, expectedTurnId: activeTurnId, input: promptInput })
+            settle()
           } else {
             const selection = get().sessionModels?.current
             // Continuing a thread inherits its current Host policy. Permission
@@ -194,6 +229,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
               ...(selection?.provider === 'codex' ? { model: selection.model } : {}),
             })
             if (!isCurrentTarget()) {
+              settle(queued ? 'saved' : undefined)
               set(state => ({
                 messages: {
                   ...state.messages,
@@ -210,7 +246,11 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
             if (serverPreset !== undefined) {
               set(state => withCodexPermissionState(state, session.sessionId, serverPreset))
             }
+            assertCurrent()
+            if (features.receipts && runtime.activeCodexTimeline?.activeTurnId !== undefined) throw new Error(zhCN.errors.AGENT_BUSY)
+            attempted = true
             const result = record(await client.request('turn/start', {
+              ...promptId,
               threadId,
               input: promptInput,
               ...(selection?.provider === 'codex' ? {
@@ -219,6 +259,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
                 ...(selection.serviceTier === undefined ? {} : { serviceTierForTurn: selection.serviceTier }),
               } : {}),
             }))
+            settle()
             runtime.flushPendingCodexFrames()
             if (!isCurrentTarget()) {
               set(state => state.busyAction === 'send-message' ? { busyAction: undefined } : {})
@@ -251,6 +292,11 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           const streamGeneration = runtime.sessionLoadGeneration
           await runtime.ensureCursorStream(session, () => streamGeneration === runtime.sessionLoadGeneration
             && get().selectedSession?.sessionId === session.sessionId)
+          // A direct prompt is explicitly addressed to the original ACP session.
+          // Session navigation may close its stream but must not redirect it.
+          // Queued prompts, on the other hand, require the chat to remain open.
+          assertCurrent(!queued)
+          if (features.receipts && get().selectedSession?.running) throw new Error(zhCN.errors.AGENT_BUSY)
           set(state => ({
             sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: true, blank: false, title: item.blank ? optimisticAcpTitle : item.title } : item),
             selectedSession: state.selectedSession?.sessionId === session.sessionId
@@ -260,9 +306,11 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           // Host may return immediately with stopReason=in_progress so frames can
           // interleave; keep running until prompt_completed / failure.
           const acpClient = acpClientForBackend(runtime.connection, session.backend)
+          attempted = true
           const promptResult = await acpClient.prompt(cursorNativeId(session), text, undefined, images.map(image => ({
             type: 'image' as const, mimeType: image.mediaType, data: image.data,
-          })), session.backend)
+          })), session.backend, ...(features.receipts ? [requestRpcId] as const : []))
+          settle()
           const inProgress = isRecord(promptResult)
             && promptResult.accepted === true
             && promptResult.stopReason === 'in_progress'
@@ -333,7 +381,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           return 'sent'
         }
         set(state => state.busyAction === 'send-message' ? { busyAction: undefined } : {})
-        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
+        try { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light) } catch { /* Haptic feedback is optional. */ }
         return 'sent'
       } catch (error) {
         if (session.backend === 'codex' && availabilityConnectionGeneration === runtime.connectionGeneration
@@ -341,11 +389,25 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           && isRecord(error) && (error.code === 'CODEX_THREAD_BUSY' || error.code === 'CODEX_TURN_OWNED')) {
           requestCodexAvailabilityRefresh(codexThreadId(session))
         }
+        // No command was dispatched. Keep the queued copy as a draft or let
+        // the composer restore it. A second optimistic failure row would give
+        // the user two controls to submit the same instruction.
+        if (features.receipts && !attempted) {
+          settle(queued ? 'saved' : undefined)
+          set(state => ({
+            messages: { ...state.messages, [session.sessionId]:
+              (state.messages[session.sessionId] ?? []).filter(item => item.id !== optimistic.id) },
+            ...(state.busyAction === 'send-message' ? { busyAction: undefined } : {}),
+            ...(state.selectedSession?.sessionId === session.sessionId ? { error: friendlyError(error) } : {}),
+          }))
+          return 'rejected'
+        }
         // Keep the row as the single error surface (inline state + retry). A
         // deleted row plus a Host that already accepted the prompt is exactly the
         // "message vanished / reappears after reload" mismatch; timeout/transport
         // errors leave the outcome unknown and must never be judged by timers.
-        const unconfirmed = isRpcTimeoutError(error) || isRecoverableTransportError(error)
+        const unconfirmed = isRpcTimeoutError(error) || isRecoverableTransportError(error) || features.receipts && attempted
+        settle(attempted ? 'unknown' : queued ? 'saved' : undefined)
         set(state => ({
           messages: {
             ...state.messages,
@@ -452,9 +514,28 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
       if (session === undefined) return false
       const row = (state.messages[session.sessionId] ?? []).find(item => item.id === itemId)
       if (row?.kind !== 'message' || (row.sendState !== 'failed' && row.sendState !== 'unconfirmed') || row.requestRpcId === undefined) return false
+      if (row.sendState === 'unconfirmed' && promptFeatures(runtime.connection, session.backend).receipts) {
+        return get().checkPromptReceipt(row.requestRpcId)
+      }
       // Reuse the original request rpcId: a prompt the Host already accepted
       // (unconfirmed outcome) must not be executed twice where the Host dedupes.
       return (await get().sendMessage(row.text, row.promptImages ?? [], row.requestRpcId, row.files)) === 'sent'
+    },
+
+    async checkPromptReceipt(id) {
+      const state = get()
+      const session = state.selectedSession
+      if (!session || state.connection.phase !== 'connected' || !promptFeatures(runtime.connection, session.backend).receipts) return false
+      const scope = browseScope(state)
+      const generation = runtime.connectionGeneration
+      const status = await queryPrompt((method, params) => runtime.connection.rpc(method, params), id)
+      if (status !== 'accepted' || generation !== runtime.connectionGeneration || browseScope(get()) !== scope) return false
+      settlePrompt(scope, session.sessionId, id)
+      set(current => ({ messages: { ...current.messages, [session.sessionId]:
+        (current.messages[session.sessionId] ?? []).map(item =>
+          item.kind === 'message' && item.requestRpcId === id && item.sendState === 'unconfirmed'
+            ? { ...item, sendState: undefined, sendError: undefined } : item) } }))
+      return true
     },
 
     async cancelCompaction() {

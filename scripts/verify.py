@@ -19,10 +19,10 @@ def execute(command: list[str], cwd: Path = ROOT) -> str:
     return subprocess.check_output(command, cwd=cwd, text=True).strip()
 
 
-def run(*command: str, cwd: Path = ROOT) -> None:
+def run(*command: str, cwd: Path = ROOT, quiet: bool = False) -> None:
     print(f"> {cwd.relative_to(ROOT)}: {Path(command[0]).name} {' '.join(command[1:])}", flush=True)
     exe = shutil.which(command[0]) or command[0]
-    result = subprocess.run([exe, *command[1:]], cwd=cwd)
+    result = subprocess.run([exe, *command[1:]], cwd=cwd, stdout=subprocess.DEVNULL if quiet else None)
     if result.returncode:
         raise SystemExit(result.returncode)
 
@@ -41,6 +41,7 @@ def main() -> None:
     os.environ.update(CI="1", PYTHONDONTWRITEBYTECODE="1", EXPO_NO_TELEMETRY="1")
     if args.offline:
         os.environ["COREPACK_ENABLE_NETWORK"] = "0"
+        os.environ["EXPO_OFFLINE"] = "1"
     # Keep npm on the system PATH for the standalone Host's separate lockfile.
     pnpm = ["corepack", "pnpm"] if shutil.which("corepack") else ["pnpm"]
     expected = json.loads((ROOT / "package.json").read_text("utf-8"))["packageManager"]
@@ -50,16 +51,29 @@ def main() -> None:
     run(sys.executable, "-B", "scripts/check-clean.py")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "apps/hub/tests")
     run(sys.executable, "-B", "tests/test_full_install.py")
+    run(sys.executable, "-B", "tests/test_hub_updater.py")
+    run(sys.executable, "-B", "tests/test_workspace_snapshot.py")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", cwd=RELAY)
     if not args.skip_install:
         cache = ["--offline"] if args.offline else []
         run("npm", "ci", "--no-audit", "--no-fund", *cache, cwd=HOST)
         run(*pnpm, "install", "--frozen-lockfile", "--prod=false", "--ignore-scripts", *cache)
     run("npm", "run", "check", cwd=HOST)
-    run("npm", "run", "build", cwd=HOST)
+    run("npm", "test", cwd=HOST)
     run("node", "dist/eva-remote-host.mjs", "--self-test", cwd=HOST)
     run(*pnpm, "--filter", "@dsh-remote/app-core...", "--fail-if-no-match", "-r", "run", "build")
+    # Keep the pinned package manager even on PCs with a second pnpm on PATH.
+    # The package's shorthand "check" shells out to a bare pnpm.
+    for step in ("build:renderers", "verify:workspace"):
+        run(*pnpm, "--filter", "@dsh-remote/app-core", "run", step)
+    # Resolve the actual Android plugins without generating a native project or printing configuration.
+    run(*pnpm, "exec", "expo", "config", "--type", "prebuild", "--json", cwd=ROOT / "apps/android", quiet=True)
+    run(*pnpm, "--filter", "@dsh-remote/app-core", "exec", "tsc", "--noEmit")
+    run("node", "node_modules/vitest/vitest.mjs", "run", "packages/app-core/tests", "--no-cache",
+        "--silent", "--maxWorkers=3", "--minWorkers=1")
     run(sys.executable, "-B", "tests/test_remote_e2e.py")
+    run(sys.executable, "-B", "tests/test_node_e2e.py")
+    run(sys.executable, "-B", "tests/test_backend_e2e.py")
     print("PASS: standalone and integrated relay, Hub, Host and Android connection code")
 
 

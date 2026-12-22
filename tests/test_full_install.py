@@ -48,6 +48,30 @@ class FullInstall(unittest.TestCase):
                                 check=True, capture_output=True, timeout=15)
         self.assertIn(b"--with-updates", result.stdout)
 
+    def test_apk_requires_upstream_notices(self):
+        verify = runpy.run_path(str(ROOT / "scripts/check-clean.py"))["verify_apk"]
+        arm64 = b"\x7fELF\x02" + bytes(13) + b"\xb7\0"
+        entries = {"assets/index.android.bundle": b"js", "AndroidManifest.xml": b"<manifest/>",
+                   "lib/arm64-v8a/libeva_zt.so": arm64, "lib/arm64-v8a/libappmodules.so": arm64,
+                   "assets/licenses/libzt.txt": b"fixture", "assets/licenses/ZeroTierOne.txt": b"fixture",
+                   "assets/licenses/DSH-Remote-MIT.txt": (ROOT / "LICENSE").read_bytes(),
+                   "assets/licenses/Happier.txt": (ROOT / "licenses/Happier.txt").read_bytes()}
+
+        def check(files):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as apk:
+                for path, content in files.items():
+                    apk.writestr(path, content)
+            with contextlib.redirect_stdout(io.StringIO()):
+                verify(data, "arm64-v8a")
+
+        check(entries)
+        for name in ("assets/licenses/DSH-Remote-MIT.txt", "assets/licenses/Happier.txt"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing runtime/license"):
+                check({k: v for k, v in entries.items() if k != name})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "license differs"):
+                check({**entries, name: b"wrong notice"})
+
     def test_git_installer_rejects_bad_source(self):
         generate = runpy.run_path(str(ROOT / "scripts/prepare-release.py"))["git_installer"]
         profile = json.dumps(dict(provider="github", repository="demo/releases",
@@ -164,6 +188,85 @@ class FullInstall(unittest.TestCase):
             install.main(bundled)
             self.setup_updater = setup
         return docker
+
+    def node_wizard(self, *args, responses=(), initialized="no", paired="no", tty=True, occupied=False):
+        calls = []
+
+        def command(cmd, **options):
+            self.assertEqual(cmd[:4], ["docker", "compose", "--project-name", "eva-remote-node"])
+            self.assertFalse(any(k.startswith(("EVA_", "COMPOSE_")) for k in options["env"]))
+            self.assertNotIn("hub", cmd)
+            self.assertNotIn("basic-memory", cmd)
+            self.assertTrue(Path(cmd[cmd.index("--env-file") + 1]).is_file())
+            calls.append(cmd)
+            if cmd[-1] in ("init", "pair"):
+                self.assertIsNone(options["stdout"])
+                self.assertNotIn("-T", cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout={"initialized": initialized, "paired": paired}.get(cmd[-1]))
+
+        with (patch.dict(os.environ, EVA_PUBLISH_IP="0.0.0.0", COMPOSE_PROFILES="full"),
+              patch.object(install, "ask", side_effect=responses),
+              patch.object(sys.stdin, "isatty", return_value=tty),
+              patch.object(sys.stdout, "isatty", return_value=tty),
+              patch.object(subprocess, "run", side_effect=command)):
+            full = self.wizard(*args, occupied=occupied)
+        full.assert_not_called()
+        self.setup_updater.assert_not_called()
+        return calls
+
+    def test_interactive_node_pair_and_reuse(self):
+        calls = self.node_wizard(responses=["2", "2", "https://relay.example.org:8443", "10.3.0.7"])
+        self.assertEqual([cmd[-1] for cmd in calls], ["--quiet", "relay", "initialized", "init", "relay", "paired", "pair"])
+        self.assertEqual(calls[-1][-5:], ["relay", "python", "-m", "relay", "pair"])
+        self.assertEqual(set(self.home.iterdir()), {self.home / "node.env"})
+        env = (self.home / "node.env").read_bytes()
+        self.assertIn(b"EVA_RELAY_ORIGINS=http://10.3.0.7:18090", env)
+        self.assertIn(b"EVA_PUBLIC_URL=https://relay.example.org:8443", env)
+        self.assertNotIn(b"PASSWORD", env)
+        self.assertEqual(self.node_wizard("status", tty=False)[-1][-2:], ["ps", "relay"])
+        self.assertEqual([cmd[-1] for cmd in self.node_wizard("pair")], ["--quiet", "pair"])
+        for action in ["install", "upgrade"]:
+            calls = self.node_wizard(action, initialized="yes", paired="yes")
+            self.assertFalse(any(cmd[-1] in ("init", "pair") for cmd in calls))
+            self.assertEqual((self.home / "node.env").read_bytes(), env)
+        with self.assertRaises(SystemExit):
+            self.node_wizard("upgrade", initialized="no")
+        with self.assertRaises(SystemExit):
+            self.node_wizard("pair", tty=False)
+
+    def test_node_dry_run_and_builtin_https(self):
+        dry = self.node_wizard("node", "--private-http", "--ip", "10.3.0.7", "--port", "8123",
+                               "--dry-run", tty=False)
+        self.assertEqual([cmd[-1] for cmd in dry], ["--quiet"])
+        self.assertFalse(list(self.home.iterdir()))
+        calls = self.node_wizard("node", "--domain", "relay.example.org")
+        self.assertIn(["up", "--wait", "-d", "relay", "https"], [cmd[-5:] for cmd in calls])
+        env = (self.home / "node.env").read_text()
+        self.assertIn("EVA_PUBLISH_IP=127.0.0.1", env)
+        self.assertIn("EVA_DOMAIN=relay.example.org", env)
+        self.assertNotIn("http://", env)
+        with self.assertRaises(SystemExit):
+            self.node_wizard("node", "--domain", "other.example.org")
+        (self.home / "node.env").write_text(env + "COMPOSE_PROFILES=full\n")
+        with self.assertRaises(SystemExit):
+            self.node_wizard("upgrade")
+
+    def test_node_rejects_mixed_state_or_insecure_endpoints(self):
+        for args in [("--private-http", "--ip", "0.0.0.0"), ("--private-http", "--ip", "203.0.113.5"),
+                     ("--domain", "relay.example.org", "--ip", "10.0.0.1"),
+                     ("--domain", "relay.example.org", "--port", "443"),
+                     ("--proxy-url", "http://relay.example.org"), ("--proxy-url", "https://relay.example.org/api"),
+                     ("--proxy-url", "https://relay.example.org?query"), ("--domain", "invalid"),
+                     ("--domain", "relay.example.org", "--memory")]:
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.node_wizard("node", *args)
+        with self.assertRaises(SystemExit):
+            self.node_wizard("node", occupied=True)
+        self.assertFalse(list(self.home.iterdir()))
+        (self.home / "hub.env").write_text("existing")
+        with self.assertRaises(SystemExit):
+            self.node_wizard("node", "--domain", "relay.example.org")
+        self.assertEqual((self.home / "hub.env").read_text(), "existing")
 
     def test_updater_bootstrap_after_success_only(self):
         flags = ["--ip", "10.0.3.4", "--network", "10.0.3.0/24", "--private-http", "--no-memory"]

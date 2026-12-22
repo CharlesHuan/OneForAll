@@ -14,6 +14,7 @@ import type { ResolvedConfig } from './config.js'
 import type { IdentityStore } from './identity-store.js'
 import type { SafeLogger } from './logging.js'
 import { RpcRouter } from './rpc-router.js'
+import type { PromptReceipts } from './prompt-receipts.js'
 import type { HostServerConnection } from './server-connection.js'
 import { acpBackendLabel } from './acp/virtual-catalog.js'
 import { CodexRemoteDomain } from './codex/domain.js'
@@ -47,7 +48,8 @@ export class HostBackends {
     private readonly terminalSpawner: RemoteTerminalSpawner,
     private readonly tracker: ActivityTracker,
     readonly acpWorkspaces: AcpWorkspaceStore,
-    policy?: import('./host-policy.js').HostPolicy,
+    private readonly policy?: import('./host-policy.js').HostPolicy,
+    private readonly receipts?: PromptReceipts,
   ) {
     const terminalEnabled = () => config.terminal.enabled
     this.attention = new HostAttentionTracker({
@@ -115,6 +117,12 @@ export class HostBackends {
         peer,
         (event, data) => send(createEvent(event, data)),
       )
+      // Only the Noise-authenticated device ID and key survive a route switch.
+      // Never fall back to the connection, the relay or an unpinned device ID.
+      const receipts = context.peerIdentityKey
+        ? this.receipts?.forPeer(JSON.stringify([context.peerDeviceId, context.peerIdentityKey])) : undefined
+      if (codex) codex.receipts = receipts
+      if (cursor) cursor.receipts = receipts
       const workspaceUpload = new WorkspaceUploadHost(resolveRoot, undefined, undefined, Date.now, this.uploadBudget, tracker)
       const workspaceGit = new WorkspaceGitHost(resolveRoot)
       const lanUpload = context.peerIdentityKey && context.transportMode ? new LanUploadHost(workspaceUpload, {
@@ -127,7 +135,7 @@ export class HostBackends {
         codex, cursor, new LoopbackHost(() => config.loopback.ports), () => this.hostWorkspaceTypes(),
         workspaceUpload, lanUpload, context.createTransportUpgradeHost?.(send), context.sameLinkIpv6Endpoints,
         workspaceGit, this.attention.createPeerRoute(peer.connectionId,
-          event => send(createEvent('attention.follow.event', event))), tracker,
+          event => send(createEvent('attention.follow.event', event))), tracker, receipts,
       )
     }, logger)
     this.realms.add(realm)
@@ -181,9 +189,12 @@ export class HostBackends {
   }
 
   hostCapabilities(): string[] {
-    const capabilities = ['workspace.upload.v1', 'harness.remote.v3', 'harness.remote.transfer.v1']
+    const capabilities = ['workspace.upload.v1', 'harness.remote.v3', 'harness.remote.transfer.v1', 'ofa.harness.read-only.v1']
+    if (this.receipts) capabilities.push('ofa.prompt.receipts.v1')
     if (this.config.terminal.enabled) capabilities.push('harness.terminal.v1')
     if (this.codex.isAvailable()) {
+      capabilities.push('ofa.codex.steer.v1')
+      if (this.policy?.codex_full_access) capabilities.push('ofa.codex.full-access.v1')
       capabilities.push(
         'codex.appserver.v1',
         'codex.appserver.transfer.v1',
@@ -195,6 +206,7 @@ export class HostBackends {
     }
     // Protocol support is stable during background warmup; workspaceTypes reports readiness.
     if (this.acp.enabledBackends().length > 0) {
+      if (this.policy?.acp_auto_approve) capabilities.push('ofa.acp.auto-approve.v1')
       capabilities.push('agent.acp.v1', 'agent.acp.transfer.v1', 'agent.acp.workspace-files.v1', 'agent.acp.history.page.v1', ACP_SESSION_TOOLS_CAPABILITY)
       if (this.acp.enabledBackends().includes('opencode')) capabilities.push('agent.acp.opencode.archive.v1')
       if (this.config.terminal.enabled) capabilities.push('agent.acp.terminal.v1')

@@ -13,6 +13,7 @@ class RelayConfig:
     relay_bind_host: str = "127.0.0.1"
     relay_port: int = 8080
     relay_public_url: str = ""
+    relay_origins: tuple[str, ...] = ()
     relay_realm_id: str = "remote"
     relay_cert: str = ""
     relay_key: str = ""
@@ -50,6 +51,7 @@ class RelayConfig:
             relay_bind_host=env.get("EVA_BIND_HOST") or "127.0.0.1",
             relay_port=port,
             relay_public_url=("https://" + domain) if domain else public,
+            relay_origins=tuple(v.strip() for v in env.get("EVA_RELAY_ORIGINS", "").split(",") if v.strip()),
             relay_cert=env.get("EVA_CERT", ""),
             relay_key=env.get("EVA_KEY", ""),
             relay_trusted_proxy_ips=tuple(ip.strip() for ip in env.get("EVA_TRUSTED_PROXY_IPS", "").split(",") if ip.strip()),

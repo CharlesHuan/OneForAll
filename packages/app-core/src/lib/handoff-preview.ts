@@ -1,3 +1,15 @@
+import type { WorkspaceGitStatusResult } from '@dsh-remote/protocol'
+
+type GitCheckpoint = Pick<WorkspaceGitStatusResult, 'isGitRepo' | 'branch' | 'headShortSha' | 'totalFiles' | 'truncated'>
+
+/** An absent or partial status cannot establish a clean working tree. */
+export function handoffGitReview(source?: GitCheckpoint, target?: GitCheckpoint) {
+  if (!source?.isGitRepo || !target?.isGitRepo || !source.headShortSha || !target.headShortSha) return 'unknown'
+  if (source.headShortSha !== target.headShortSha || source.branch !== target.branch) return 'mismatch'
+  if (source.totalFiles || target.totalFiles) return 'dirty'
+  return source.truncated || target.truncated ? 'unknown' : 'clean'
+}
+
 export const HANDOFF_COMMENT_PREFIX = '<!-- dsh-handoff:v1 '
 export const HANDOFF_MARKER_PREFIX = '<!-- dsh-handoff:'
 

@@ -4,6 +4,7 @@ import { isSubagentSession } from './session-kind'
 import { isAbsoluteHostPath, normalizeWorkspacePath } from './workspace-key'
 
 export interface HandoffBackendAvailability {
+  harnessWritable?: boolean
   codexAvailable: boolean
   cursorAvailable: boolean
   antigravityAvailable: boolean
@@ -39,7 +40,7 @@ export function normalizeHostPlatform(platform?: string): string | undefined {
 function isBackendAvailable(availability: HandoffBackendAvailability, backend: AgentBackend): boolean {
   switch (backend) {
     case 'harness':
-      return true
+      return availability.harnessWritable !== false
     case 'codex':
       return availability.codexAvailable
     case 'claude':

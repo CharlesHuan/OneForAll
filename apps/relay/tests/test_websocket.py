@@ -22,10 +22,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from relay import __version__
+from relay import __version__, node
 from relay.config import RelayConfig
 from relay.db import Database
-from relay.remote_relay import RemoteRelayServer
+from relay.remote_relay import RemoteRelayServer, relay_origins
+from relay.remote_relay_protocol import ApiError
 from relay.remote_relay_gateway import _TRACE_PER_TYPE_PER_SECOND
 from relay.remote_relay_store import RemoteRelayStore
 
@@ -345,6 +346,49 @@ class TestRelayWebSockets(unittest.TestCase):
                 self.assertEqual(conn.getresponse().status, status)
             finally:
                 conn.close()
+
+    def test_standalone_public_and_private_aliases(self):
+        self.start(relay_public_url="https://relay.example.org",
+                   relay_origins=("http://10.8.0.1:8080", "http://100.64.0.10:8081"))
+        for origin in self.server.snapshot()["private_urls"]:
+            ws = self.socket(headers={"Host": origin.split("//")[1], "Origin": origin})
+            ws.hello(self.client, self.token)
+            self.ping(ws)
+            ws.write(8, struct.pack("!H", 1000))
+            self.expect_close(ws, 1000)
+        with self.assertRaisesRegex(AssertionError, "HTTP 403"):
+            self.socket(headers={"Host": "10.8.0.1:8080", "Origin": "https://relay.example.org"})
+        for origin in ("http://relay.example.org", "http://203.0.113.1:8080", "https://invalid.example/a"):
+            with self.assertRaises(ValueError):
+                relay_origins(replace(self.config, relay_origins=(origin,)), 8080)
+
+    def test_manager_revocation_disconnects_active_host_and_preserves_phone(self):
+        self.store.set_account("owner", secrets.token_urlsafe(18))
+        code = node.create_pair_code(self.store)
+        with patch("relay.node.time.time", return_value=time.time() + 601), self.assertRaises(ApiError):
+            node.pair(self.store, {"code": code})
+        binding = node.pair(self.store, {"code": node.create_pair_code(self.store)})
+        auth = "Bearer " + binding["management_token"]
+        permit = {"allowed_device_ids": ["a", "b"], "request_device_id": "a"}
+        old = node.sync(self.store, auth, permit)
+        grant = node.sync(self.store, auth, permit)
+        with self.assertRaises(ApiError):
+            self.store.register_with_code(old["register_code"], self.host, require_node=True)
+        self.host_token = self.store.register_with_code(grant["register_code"], self.host,
+                                                        require_node=True)["accessToken"]
+        self.token = self.store.register(self.client)["accessToken"]
+        pending = node.sync(self.store, auth, {**permit, "request_device_id": "b"})
+        self.start()
+        self.pair()
+        self.request()
+        self.accept()
+        self.on_loop(lambda: node.sync(self.store, auth, {"allowed_device_ids": [], "request_device_id": ""}))
+        self.expect_close(self.h, 4001, "AUTH_INVALID")
+        self.assertEqual(self.server.snapshot()["online_hosts"], 0)
+        self.assertEqual(self.server.snapshot()["online_clients"], 1)
+        self.assertEqual(self.server.snapshot()["active_tunnels"], 0)
+        with self.assertRaises(ApiError):
+            self.store.register_with_code(pending["register_code"], self.device("host"), require_node=True)
 
     def test_rfc6455_masking_fragmentation_ping_and_size(self):
         self.start()

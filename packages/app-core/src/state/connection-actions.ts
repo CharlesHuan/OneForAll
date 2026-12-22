@@ -5,8 +5,8 @@ import { automaticPreferredTransports, initialProbeTransports } from '../lib/net
 import { invalidateCatalogMetadata, registerAcpBackendId } from '../lib/session-backend'
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings as zhCN } from '../locales/i18n'
-import { connectionLog } from '../services/connection-log'
-import { backupRouteFor, connectionPaths, realmUrl, serverRouteFor, type RoutePath } from '../services/server-route'
+import { connectionFailure, connectionLog } from '../services/connection-log'
+import { backupRouteFor, connectionPaths, orderedPaths, realmUrl, serverRouteFor, type RoutePath } from '../services/server-route'
 import { hasWorkspaceUpload } from '../services/workspace-upload-activity'
 import { authenticateBackup, findBackupHost, matchesPinnedHost } from '../services/backup-session'
 import { serverSession } from '../services/server-session'
@@ -35,7 +35,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
   let nextProbeAt = 0
   let primaryProbe: Promise<void> | undefined
   return {
-    async connectDevice(device) {
+    async connectDevice(device, options = {}) {
       const { config, identity } = get()
       if (config === undefined || identity === undefined) return false
       const route = serverRouteFor(config.baseUrl)
@@ -79,6 +79,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         selectedDevice: device,
         connection: { phase: 'connecting', stats: { mode: 'Disconnected', connected: false } },
         connectionStage: 'authenticating',
+        routeAttempts: [],
         remoteRoute: undefined, activeRouteUrl: undefined,
         connectionProbeOrder: [],
         connectionNetworkDetails: undefined,
@@ -124,7 +125,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           const { credentials } = backup ?? await sameServer()
           const lane: NonNullable<AppState['remoteRoute']> = backup ? 'backup' : transportGateway === config.baseUrl ? 'primary' : 'lan'
           connectionLog('connect', { phase: 'starting', lane })
-          const direct = path.direct && (get().relayOnlyUntil ?? 0) <= Date.now()
+          const direct = !options.forceRelay && path.direct && (get().relayOnlyUntil ?? 0) <= Date.now()
           const preferredTransports = direct ? automaticPreferredTransports('unknown') : ['relay'] as const
           ensureCurrent()
           set({ connectionStage: 'transport', connectionProbeOrder: initialProbeTransports(preferredTransports) })
@@ -223,6 +224,19 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         const paths = route
           ? await connectionPaths(route, enrolled(get()))
           : [{ url: config.baseUrl, realm: 'main', anchor: true, direct: false, overlay: false }]
+        if (generation !== runtime.connectionGeneration) return false
+        // Only reorder candidates which passed the existing registration and routing checks.
+        const configured = route ? orderedPaths(route.settings) : paths
+        const preferred = paths.findIndex(p => p.url === options.preferredUrl)
+        if (preferred > 0) paths.unshift(...paths.splice(preferred, 1))
+        type Attempt = NonNullable<AppState['routeAttempts']>[number]
+        const record = (url: string, started: number, reason?: Attempt['reason']) => {
+          const number = configured.findIndex(p => p.url === url) + 1
+          const stage = reason ? get().connectionStage ?? 'transport' : 'ready'
+          const duration = Math.max(0, Date.now() - started)
+          connectionLog('connect', { attempt: number, stage, phase: reason ? 'failed' : 'ready', reason, durationMs: duration })
+          set(state => ({ routeAttempts: [...(state.routeAttempts ?? []), { number, stage, duration, reason }] }))
+        }
         let connected: Awaited<ReturnType<typeof attach>> | undefined
         let primaryFailure: unknown
         const revoked = new Set<string>()
@@ -231,17 +245,22 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           const secondary = path.realm !== 'main'
           const server = secondary && route ? realmUrl(route.settings, path.realm) : config.baseUrl
           if (revoked.has(server)) continue
+          const started = Date.now()
+          set({ connectionStage: 'authenticating' })
           try {
             const backup = secondary ? await findBackupHost(config, identity, device, server) : undefined
             if (generation !== runtime.connectionGeneration) return false
             if (secondary && (!backup || backup.api.baseUrl !== server)) {
+              record(path.url, started, 'unverified')
               backupRouteFor(server)?.invalidate(path.url)
               continue
             }
             connected = await attach(path, backup)
+            record(path.url, started)
             break
           } catch (error) {
             if (generation !== runtime.connectionGeneration) return false
+            record(path.url, started, connectionFailure(error))
             if (!secondary) primaryFailure = error
             if (isSessionAuthError(error)) {
               if (!secondary) throw error
@@ -254,13 +273,12 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             }
             await runtime.connection.close({ preserveRecovery: recovering })
             if (generation !== runtime.connectionGeneration) return false
-            set({ connectionStage: 'authenticating' })
           }
         }
         if (!connected) throw primaryFailure ?? new RemoteApiError('CONNECTION_FAILED', 'Remote unavailable.', undefined, true)
         const { hostDescriptor, connectionNetworkDetails, connectedStats, lane, transportGateway } = connected
         if (generation !== runtime.connectionGeneration) return false
-        nextProbeAt = Date.now() + PREFERRED_RETRY_DELAY_MS
+        nextProbeAt = options.preferredUrl === transportGateway ? Infinity : Date.now() + PREFERRED_RETRY_DELAY_MS
         runtime.webRtcFallbackStreak = 0
         set({
           hostDescriptor,
@@ -327,7 +345,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             ...(errorCode !== undefined ? { errorCode } : {}),
             ...(retryable !== undefined ? { retryable } : {}),
           },
-          connectionStage: undefined,
+          connectionStage: get().routeAttempts?.at(-1)?.stage ?? get().connectionStage,
           remoteRoute: undefined, activeRouteUrl: undefined,
           hostWorkspaceGit: false,
           codexAvailable: false,
@@ -387,6 +405,10 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
 
     reconnect(options = {}) {
       if (runtime.reconnectFlight !== undefined) return runtime.reconnectFlight
+      if (options.preferredUrl && (hasWorkspaceUpload() || get().busyAction || get().selectedSession?.running ||
+          !get().routes.autoSwitch || !orderedPaths(get().routes).some(p => p.url === options.preferredUrl))) {
+        return Promise.resolve(false)
+      }
       const device = get().selectedDevice
       const phase = get().connection.phase
       if (device === undefined || phase === 'connecting' || phase === 'reconnecting') return Promise.resolve(false)
@@ -561,6 +583,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       set({
         connection: disconnected,
         connectionStage: undefined,
+        routeAttempts: [],
         remoteRoute: undefined, activeRouteUrl: undefined,
         connectionProbeOrder: [],
         connectionNetworkDetails: undefined,

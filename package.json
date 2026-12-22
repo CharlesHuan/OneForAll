@@ -1,7 +1,7 @@
 {
   "name": "oneforall",
   "private": true,
-  "version": "0.6.9-clean.7",
+  "version": "0.6.9-clean.8",
   "packageManager": "pnpm@9.15.4",
   "pnpm": {
     "overrides": {

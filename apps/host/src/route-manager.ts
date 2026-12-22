@@ -26,7 +26,7 @@ const ca = z.string().max(65536).refine(value => {
 
 const route = z.object({
   id, name: z.string().trim().min(1).refine(value => [...value].length <= 96 && !value.includes('\0')),
-  realm_id: id, kind: z.enum(kinds), endpoint,
+  realm_id: id, identity_realm: id.optional(), kind: z.enum(kinds), endpoint,
   priority: z.number().int().min(0).max(10000), force_relay: z.boolean().default(true),
   ca_pem: ca.default(''), enabled: z.boolean().default(true), allow_http: z.boolean().default(false),
 }).strict().refine(r => {
@@ -51,13 +51,34 @@ export type RemoteConfig = z.infer<typeof schema>
 // Include every destination allowed to receive the same bearer credential.
 // Reordering or renaming a route does not change its trust boundary.
 export function routeBinding(routes: Route[]) {
-  const targets = routes.map(r => JSON.stringify([r.realm_id, r.endpoint, (r.ca_pem ?? '').replace(/\s/g, '')]))
+  // Preserve existing bindings for ordinary realms. A managed node's registration
+  // is also scoped to its identity owner, independent of display order.
+  const targets = routes.map(r => JSON.stringify([r.realm_id, r.endpoint, (r.ca_pem ?? '').replace(/\s/g, ''),
+    ...(r.identity_realm ? [r.identity_realm] : [])]))
   return createHash('sha256').update(JSON.stringify([...new Set(targets)].sort())).digest('hex')
+}
+
+function validIdentityLinks(routes: Route[]) {
+  const owners = new Map<string, string | undefined>()
+  for (const r of routes) {
+    if (owners.has(r.realm_id) && owners.get(r.realm_id) !== r.identity_realm) return false
+    owners.set(r.realm_id, r.identity_realm)
+  }
+  for (const r of routes) {
+    const owner = r.identity_realm
+    if (!owner) continue
+    // No implicit parent, transitive links, or aliases that mix credentials.
+    if (!owners.has(owner) || owners.get(owner) !== undefined ||
+        r.enabled && !routes.some(other => other.realm_id === owner && other.enabled) ||
+        routes.some(other => other.realm_id !== r.realm_id && other.endpoint === r.endpoint)) return false
+  }
+  return true
 }
 
 export function parseConfig(input: unknown): RemoteConfig {
   const parsed = schema.safeParse(input)
   if (!parsed.success || new Set(parsed.data.routes.map(r => r.id)).size !== parsed.data.routes.length ||
+      !validIdentityLinks(parsed.data.routes) ||
       new Set(parsed.data.provisions.map(p => p.id)).size !== parsed.data.provisions.length ||
       new Set(parsed.data.provisions.map(p => p.realm_id)).size !== parsed.data.provisions.length) {
     // Do not forward parser diagnostics: they may include a registration code.
@@ -119,7 +140,7 @@ class Candidate {
 
   canKeep(next: Route) {
     const r = this.route
-    return r.id === next.id && r.endpoint === next.endpoint &&
+    return r.id === next.id && r.endpoint === next.endpoint && r.identity_realm === next.identity_realm &&
       r.ca_pem === next.ca_pem && r.force_relay === next.force_relay
   }
 

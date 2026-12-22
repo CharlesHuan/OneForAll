@@ -24,7 +24,7 @@ find_python() {
 if ! find_python; then
     # Environment checks and maintenance commands must never install packages.
     for arg in "$@"; do
-        case "$arg" in --dry*|--help|-h|status|upgrade|enable-updater|disable-updater) fail '需要 Python 3.10 或更高版本，本次未安装软件。' ;; esac
+        case "$arg" in --dry*|--help|-h|status|upgrade|pair|enable-updater|disable-updater) fail '需要 Python 3.10 或更高版本，本次未安装软件。' ;; esac
     done
     [[ -t 0 ]] && command -v apt-get >/dev/null || fail '请先安装 Python 3.10 或更高版本。'
     read -r -p '缺少 Python 3.10+。允许从现有 APT 软件源安装 python3 吗？ [y/N] ' reply

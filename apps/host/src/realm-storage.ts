@@ -1,27 +1,66 @@
 import { createHash } from 'node:crypto'
-import { unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readdir, unlink } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { assertPhysicalPath } from './host-policy.js'
 import { IdentityStore, IdentityInvalidError } from './identity-store.js'
+import { writePrivateFile } from './private-file.js'
 import { readPrivateJson, ServerCredentialStore } from './server-credentials.js'
 import { routeBinding, type Route } from './route-manager.js'
 
-// Each relay has its own identity, credentials and pinned peers. Never scan
-// other applications or reuse an identity from a different relay.
-export async function resolveRealmStorage(home: string, routes: Route[], name = 'EVA Remote', reauthorize = false) {
-  const key = createHash('sha256').update(routes[0].realm_id).digest('hex')
-  const realm = join(home, 'realms', key)
-  const identities = new IdentityStore({ directory: realm })
+export class NodeGrantPending extends Error {}
+
+function realmPath(home: string, id: string) {
+  return join(home, 'realms', createHash('sha256').update(id).digest('hex'))
+}
+
+// A paired node may use the primary's in-memory identity and existing pins.
+// Its own directory only holds a public reference and node-specific credentials.
+async function bindNode(realm: string, owner: IdentityStore, grant: boolean) {
+  const path = join(realm, 'paired-identity.json')
+  const { deviceId, publicKey } = owner.current()
+  const reference = createHash('sha256').update(JSON.stringify([
+    basename(realm), basename(owner.directory), deviceId, publicKey,
+  ])).digest('hex')
+  await mkdir(realm, { recursive: true, mode: 0o700 })
+  await assertPhysicalPath(realm, true)
+  const files = await readdir(realm)
+  if (files.length === 0) {
+    if (!grant) throw new NodeGrantPending('Waiting for the paired node grant')
+    await writePrivateFile(path, JSON.stringify(reference) + '\n', undefined, true)
+  } else {
+    if (files.some(file => ['device.key', 'device.json', 'trusted-peers.json', 'eva-pins', 'pending-pairing.json'].includes(file)) ||
+        await readPrivateJson(path) !== reference) {
+      throw new IdentityInvalidError('Node identity conflicts with an existing realm')
+    }
+    await assertPhysicalPath(path, false)
+  }
+}
+
+export async function resolveRealmStorage(home: string, routes: Route[], name = 'EVA Remote', reauthorize = false,
+  owner?: IdentityStore) {
+  const { realm_id: id, identity_realm: source } = routes[0]
+  const realm = realmPath(home, id)
+  if (routes.some(r => r.realm_id !== id || r.identity_realm !== source) ||
+      (source ? source === id || owner?.directory !== realmPath(home, source) : !!owner)) {
+    throw new IdentityInvalidError('Invalid node identity owner')
+  }
+  if (owner) await bindNode(realm, owner, reauthorize)
+  else if (await readPrivateJson(join(realm, 'paired-identity.json')) !== undefined) {
+    throw new IdentityInvalidError('A paired node cannot become an independent realm')
+  }
+  const identities = owner ?? new IdentityStore({ directory: realm })
   const binding = routeBinding(routes)
   const marker = join(realm, 'pending-pairing.json')
   const pending = await readPrivateJson(marker)
-  const current = await identities.loadOrCreate(name, pending === undefined)
+  const current = owner ? owner.current() : await identities.loadOrCreate(name, pending === undefined)
   if (pending !== undefined && (!pending || typeof pending !== 'object' ||
     !('binding' in pending) || pending.binding !== binding ||
     !('deviceId' in pending) || pending.deviceId !== current.deviceId)) {
     throw new IdentityInvalidError('Imported pairing belongs to a different relay or device')
   }
   // Older standalone credentials only identified a single system-trusted URL.
-  const store = new ServerCredentialStore(realm, binding, pending === undefined && routes.length === 1 && !routes[0].ca_pem)
+  const legacy = !owner && pending === undefined && routes.length === 1 && !routes[0].ca_pem
+  const store = new ServerCredentialStore(realm, binding, legacy, identities.directory)
   // Changing priorities must not invalidate a registration. Only accept its
   // original origin if still explicitly configured for this realm.
   let credentialUrl: string | undefined

@@ -4,6 +4,7 @@ import type { AppState, StoreAccess } from '../src/state/store-state'
 import type { HistoryEntry, RemoteSession } from '../src/types'
 import { backendGroups, browseStatus } from '../src/lib/backend-groups'
 import { strings as zhCN } from '../src/locales/i18n'
+import { friendlyError } from '../src/lib/errors'
 import { foldHistory } from '../src/state/event-reducer'
 
 const { client, proxy } = vi.hoisted(() => ({
@@ -244,10 +245,52 @@ describe('Codex permission inheritance', () => {
     }})), prepareScenario)
   })
 
+  it('refuses full access without the authenticated Host policy, including on old Hosts', async () => {
+    await openWithCachedPermission('workspace-write')
+    client.request.mockClear()
+    expect(await state.selectPermission('danger-full-access')).toBe(false)
+    expect(state.error).toBe(zhCN.errors.hostFullAccessDenied)
+    runtime.connection.capabilities = () => ['ofa.codex.steer.v1', 'ofa.acp.auto-approve.v1']
+    expect(await state.selectPermission('danger-full-access')).toBe(false)
+    expect(state.error).toBe(zhCN.errors.hostFullAccessDenied)
+    expect(client.request).not.toHaveBeenCalled()
+  })
+
+  it('recognizes only policy rejections from legacy and current Hosts', async () => {
+    const old = Object.assign(new Error('This Host requires workspace-write with interactive approval.'), {code: 'INVALID_MESSAGE'})
+    const current = Object.assign(new Error('denied'), {code: 'PERMISSION_DENIED', details: {reason: 'host-policy'}})
+    expect(friendlyError(Object.assign(new Error('malformed'), {code: 'INVALID_MESSAGE'}))).toBe(zhCN.errors.INVALID_MESSAGE)
+    expect(friendlyError(Object.assign(new Error('unrelated'), {code: 'PERMISSION_DENIED'}))).not.toBe(zhCN.errors.hostFullAccessDenied)
+    await openWithCachedPermission('workspace-write')
+    runtime.connection.capabilities = () => ['ofa.codex.full-access.v1']
+    client.request.mockClear()
+    for (const error of [old, current]) {
+      client.request.mockRejectedValueOnce(error)
+      expect(await state.selectPermission('danger-full-access')).toBe(false)
+      expect(state.error).toBe(zhCN.errors.hostFullAccessDenied)
+      expect(state.permissionSelecting).toBe(false)
+      expect(state.selectedSession?.projections?.values?.permissions).toMatchObject({currentValue: 'workspace-write'})
+    }
+    expect(client.request).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not claim full access if Codex returned no policy or a different policy', async () => {
+    await openWithCachedPermission('workspace-write')
+    runtime.connection.capabilities = () => ['ofa.codex.full-access.v1']
+    for (const value of [{}, policy('workspace-write')]) {
+      client.request.mockResolvedValueOnce({thread: thread('a'), ...value})
+      expect(await state.selectPermission('danger-full-access')).toBe(false)
+      expect(state.error).toBe(zhCN.errors.permissionNotConfirmed)
+      expect(state.selectedSession?.projections?.values?.permissions).toMatchObject({currentValue: 'workspace-write'})
+      expect(saveCodexPermissionPreset).not.toHaveBeenCalledWith('host', 'a', 'danger-full-access')
+    }
+  })
+
   it('applies an explicit phone selection and inherits it on the following send', async () => {
     await runScenarios(['workspace-write', 'danger-full-access'].map(selected => ({name: selected, run: async () => {
       let effective = selected === 'workspace-write' ? 'danger-full-access' : 'workspace-write'
       await openWithCachedPermission(effective)
+      runtime.connection.capabilities = () => ['ofa.codex.full-access.v1']
       client.request.mockImplementation(async (method, args) => {
         if (args.permissionPreset !== undefined) effective = args.permissionPreset
         if (method === 'thread/resume') return {thread: thread('a'), ...policy(effective)}

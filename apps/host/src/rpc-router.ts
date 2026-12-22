@@ -1,4 +1,5 @@
 import type { ActivityTracker } from './activity-tracker.js'
+import type { PeerPromptReceipts } from './prompt-receipts.js'
 import type { LanUploadHost } from './lan-upload.js'
 import { TRANSPORT_UPGRADE_CAPABILITY, type TransportUpgradeHost } from './transport-upgrade.js'
 import {
@@ -39,6 +40,7 @@ const wireRequestSchema = z.object({ method: z.string().min(1), params: z.unknow
 const emptyParamsSchema = z.object({}).strict()
 const historyConfigureSchema = z.object({ compact: z.boolean() }).strict()
 const apiMethods = new Set([
+  'ofa.prompt.status',
   ...attentionRpcMethods,
   ...WORKSPACE_GIT_METHODS,
   'harness.transport.describe',
@@ -115,6 +117,7 @@ export class RpcRouter {
     private readonly workspaceGit?: WorkspaceGitHost,
     private readonly attention?: AttentionPeerRoute,
     private readonly activity?: ActivityTracker,
+    private readonly receipts?: PeerPromptReceipts,
   ) {}
 
   transferActivity() {
@@ -208,6 +211,9 @@ export class RpcRouter {
 
   private async invoke(method: string, params: unknown): Promise<unknown> {
     switch (method) {
+      case 'ofa.prompt.status':
+        if (!this.receipts) throw new RpcError('METHOD_NOT_FOUND', 'Prompt status is unavailable.')
+        return this.receipts.status(params)
       case 'harness.transport.describe': {
         const { sameLinkIpv6Pair } = z.object({ sameLinkIpv6Pair: sameLinkIpv6PairSchema.optional() }).strict().parse(params)
         const hostCapabilities = (await this.capabilities()).filter(capability => capability !== BINARY_UPLOAD_CAPABILITY && capability !== LAN_UPLOAD_CAPABILITY)

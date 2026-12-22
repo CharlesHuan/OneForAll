@@ -147,6 +147,7 @@ export class HostServerConnection {
     private readonly hostCapabilities: () => readonly string[] = () => [],
     private readonly harnessVersion?: string,
     private readonly onOnline?: () => void,
+    private readonly requirePinnedPeer = false,
   ) {}
 
   start(): void {
@@ -753,6 +754,12 @@ export class HostServerConnection {
       return
     }
     const existing = await this.identities.lookupPeer(descriptor.deviceId)
+    // A secondary relay cannot establish new trust in the primary realm.
+    if (!existing && this.requirePinnedPeer) {
+      this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+      this.logger.stage('connect.rejected', this.identity.deviceId, 'PIN_REQUIRED')
+      return
+    }
     if (existing && (existing.publicKey !== descriptor.identityKey || existing.membershipId !== descriptor.membershipId)) {
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
       this.logger.stage('connect.rejected', this.identity.deviceId, 'PIN_MISMATCH')

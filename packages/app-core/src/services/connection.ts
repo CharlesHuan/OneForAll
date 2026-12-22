@@ -101,6 +101,7 @@ export class AndroidRemoteConnection {
   private codexAvailable = false
   private codexServiceTierSupported = false
   private codexWriterStatusSupported = false
+  private hostCapabilities: readonly string[] = []
   private sessionTools?: HarnessSessionTools
   private closeMux?: (notifyRemote?: boolean) => Promise<void>
   private unsubscribeClose?: () => void
@@ -375,6 +376,7 @@ export class AndroidRemoteConnection {
   }
 
   private applyBackendFeatures(core: RemoteClientCore, features: RemoteHostFeatures): void {
+    this.hostCapabilities = features.capabilities
     this.sessionEventsSupported = features.sessionEvents
     this.workspaceGitSupported = features.capabilities.includes(WORKSPACE_GIT_CAPABILITY)
     this.pluginRouteSupported = features.pluginRoute
@@ -506,6 +508,7 @@ export class AndroidRemoteConnection {
 
   supportsCodexServiceTier(): boolean { return this.core !== undefined && this.codexServiceTierSupported }
   supportsCodexWriterStatus(): boolean { return this.core !== undefined && this.codexWriterStatusSupported }
+  capabilities(): readonly string[] { return this.core ? this.hostCapabilities : [] }
 
   requireSessionTools(sessionId?: string): SessionTools {
     for (const backend of this.acpBackends) {
@@ -689,6 +692,7 @@ export class AndroidRemoteConnection {
     this.core = undefined
     this.sameLinkIpv6Endpoints = []
     this.sameLinkIpv6PairProbe = false
+    this.hostCapabilities = []
     this.lanWeb = false
     this.lanWebIpv6 = false
     this.dshWeb = false

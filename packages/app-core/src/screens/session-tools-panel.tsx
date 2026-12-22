@@ -28,7 +28,7 @@ export function SessionToolsPanel({
   showTabs?: boolean
   changesSupported?: boolean
   onClose: () => void
-  onQuoteToComposer?: (reference: string) => void
+  onQuoteToComposer?: (reference: string, review?: boolean) => void
 }) {
   const { colors } = useTheme()
   const [activeMode, setActiveMode] = useState<SessionToolsMode>(mode)

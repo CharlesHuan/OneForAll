@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, writeFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, it, vi } from 'vitest'
 import { generateKeyPair, identityFingerprint } from '../packages/crypto/dist/index.js'
 import { RemoteServerApi } from '../packages/app-core/src/services/api'
@@ -32,7 +34,7 @@ it.skipIf(!process.env.EVA_E2E_PORT)('connects the Android client to the standal
   const wrongPeer = await devices.deviceFor(identity.deviceId).then(() => 200, e => e.status)
   expect(wrongPeer).toBe(403)
   const hosts = await devices.listDevices()
-  expect(hosts.map(h => [h.deviceId, h.name, h.online])).toEqual([[hostId, 'Test-PC', true]])
+  expect(hosts.map(h => [h.deviceId, h.name, h.online])).toEqual([[hostId, process.env.EVA_E2E_NAME || 'Test-PC', true]])
   const peer = await devices.deviceFor(hostId)
   expect(peer.deviceId).toBe(hostId)
   expect(peer.role).toBe('host')
@@ -58,4 +60,26 @@ it.skipIf(!process.env.EVA_E2E_PORT)('connects the Android client to the standal
     await connection.close()
   }
   expect(await connection.checkHealth()).toBe(false)
+  const edge = process.env.EVA_E2E_NODE
+  if (edge) {
+    const secondary = new RemoteServerApi(edge, undefined, fetch)
+    const session = await secondary.loginAccount(account, process.env.EVA_E2E_NODE_PASSWORD!)
+    const mobile = await secondary.registerDevice(identity, session.token)
+    const backup = new RemoteServerApi(edge, mobile.accessToken, fetch)
+    const descriptor = await backup.deviceFor(hostId)
+    expect(descriptor.identityKey === host.identityKey && descriptor.deviceId === hostId).toBe(true)
+    const flag = process.env.EVA_E2E_SIGNAL!
+    writeFileSync(flag, 'ready')
+    for (let i = 0; i < 100 && !existsSync(flag + '.offline'); ++i) await sleep(100)
+    expect(existsSync(flag + '.offline')).toBe(true)
+    const next = new AndroidRemoteConnection()
+    try {
+      await next.connect(edge, identity, host, mobile.accessToken, () => {}, { forceRelay: true })
+      expect(await next.checkHealth()).toBe(true)
+      const description = await next.rpc<{ capabilities: string[] }>('harness.transport.describe', {})
+      expect(description.capabilities).toContain('workspace.upload.v1')
+    } finally {
+      await next.close()
+    }
+  }
 }, 45_000)

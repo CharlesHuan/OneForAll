@@ -110,6 +110,7 @@ class RemoteRelayStore:
     def __init__(self, db: Database) -> None:
         self.db = db
         self.on_invalidate: Callable[[str], None] = lambda device_id: None
+        self.on_host_revoke: Callable[[], None] = lambda: None
 
     def get_account(self, conn: sqlite3.Connection | None = None) -> str:
         with nullcontext(conn) if conn is not None else self.db.connect() as db:
@@ -127,7 +128,18 @@ class RemoteRelayStore:
             return row[0] if row else ""
 
     @staticmethod
+    def clear_node_binding(db: sqlite3.Connection) -> None:
+        """Offline unpair and account rotations invalidate all managed host authorizations."""
+        db.execute("DELETE FROM relay_settings WHERE key IN ('node_pair_hash','node_pair_until','node_manager_hash')")
+        db.execute("DELETE FROM relay_register_codes WHERE consumed_at_ms=0")
+        db.execute("""DELETE FROM relay_tokens WHERE device_id IN
+                      (SELECT device_id FROM relay_devices WHERE role='host' AND hub_device_id<>'')""")
+        db.execute("UPDATE relay_devices SET revoked=2 WHERE role='host' AND hub_device_id<>'' AND revoked=0")
+
+    @staticmethod
     def _save_account(db: sqlite3.Connection, account: str, salt: str, verifier: str) -> None:
+        if db.execute("SELECT 1 FROM relay_settings WHERE key IN ('node_manager_hash','node_pair_hash')").fetchone():
+            RemoteRelayStore.clear_node_binding(db)
         # Pending built-in provisions belong to the previous account, even
         # when a legacy snapshot is imported before the first registration.
         db.execute("DELETE FROM relay_tokens")
@@ -228,6 +240,8 @@ class RemoteRelayStore:
                  source_token: str | None = None) -> dict:
         validate_descriptor(descriptor)
         with self.db.transaction() as db:
+            if descriptor["role"] == "host" and self.is_managed_node(db):
+                raise ApiError("MEMBERSHIP_REQUIRED", 403)
             source = self._authorize_write(db, account_revision, source_token)
             if source and (source["deviceId"] == descriptor["deviceId"] or source["role"] == descriptor["role"]):
                 raise ApiError("INVALID_MESSAGE", 409)
@@ -325,10 +339,12 @@ class RemoteRelayStore:
             source = self._authorize_write(db, account_revision, source_token)
             if source and source["deviceId"] != device_id:
                 raise ApiError("MEMBERSHIP_REQUIRED", 403)
-            self._get(db, device_id)
+            host = self._get(db, device_id)["descriptor"]["role"] == "host"
             db.execute("UPDATE relay_devices SET revoked=1 WHERE device_id=?", (device_id,))
             db.execute("DELETE FROM relay_tokens WHERE device_id=?", (device_id,))
         self.on_invalidate(device_id)
+        if host:
+            self.on_host_revoke()
 
     def rename(self, device_id: str, name: str, *, account_revision: str | None = None,
                source_token: str | None = None) -> None:
@@ -364,18 +380,29 @@ class RemoteRelayStore:
                           VALUES (?,?,?,?)""", (sha256_hex(code), ident, hub_device_id, expires))
         return {"id": ident, "code": code, "expires_at": expires // 1000}
 
-    def register_with_code(self, code: str, descriptor: dict) -> dict:
+    @staticmethod
+    def is_managed_node(db: sqlite3.Connection) -> bool:
+        return db.execute("SELECT 1 FROM relay_settings WHERE key='node_manager_hash'").fetchone() is not None
+
+    def register_with_code(self, code: str, descriptor: dict, *, require_node: bool = False) -> dict:
         if validate_descriptor(descriptor)["role"] != "host":
             raise ApiError("INVALID_MESSAGE")
         if not isinstance(code, str) or not code.strip():
             raise ApiError("AUTH_INVALID", 401)
         code_hash = sha256_hex(code.strip().upper())
         with self.db.transaction() as db:
+            if require_node and not self.is_managed_node(db):
+                raise ApiError("METHOD_NOT_FOUND", 404)
             row = db.execute("""SELECT hub_device_id FROM relay_register_codes
                                 WHERE code_hash=? AND consumed_at_ms=0 AND expires_ms>?""",
                              (code_hash, _now_ms())).fetchone()
-            if not row:
+            if not row or (require_node and not row["hub_device_id"]):
                 raise ApiError("AUTH_INVALID", 401)
+            if require_node and db.execute(
+                """SELECT 1 FROM relay_devices WHERE hub_device_id=? AND role='host'
+                   AND revoked=0 AND device_id<>?""", (row["hub_device_id"], descriptor["deviceId"]),
+            ).fetchone():
+                raise ApiError("PEER_IDENTITY_MISMATCH", 409)
             pair = self._register(db, descriptor, row["hub_device_id"])
             db.execute("""UPDATE relay_register_codes SET consumed_at_ms=?,consumed_by_device_id=?
                           WHERE code_hash=?""", (_now_ms(), descriptor["deviceId"], code_hash))

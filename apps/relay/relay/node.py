@@ -1,0 +1,109 @@
+"""One-time pairing and scoped Host grants for a standalone relay."""
+from __future__ import annotations
+
+import hmac
+import re
+import secrets
+import sqlite3
+import time
+import uuid
+
+from .crypto import sha256_hex
+from .remote_relay_store import ApiError, RemoteRelayStore, valid_account_name
+
+PAIR_SECONDS = 600
+_SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
+_HUB_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def _pairable(db: sqlite3.Connection) -> bool:
+    # Never silently replace a manager or take over an existing unmanaged Host.
+    return not RemoteRelayStore.is_managed_node(db) and not db.execute(
+        "SELECT 1 FROM relay_devices WHERE role='host' AND revoked=0 LIMIT 1"
+    ).fetchone()
+
+
+def create_pair_code(store: RemoteRelayStore) -> str:
+    """Called only by the local CLI. A newly requested code replaces any previous code."""
+    with store.db.transaction() as db:
+        if not store.get_account(db):
+            raise ValueError("Run init before pairing.")
+        if not _pairable(db):
+            raise ValueError("Already paired or active standalone hosts exist. Unpair or revoke them first.")
+        code = secrets.token_urlsafe(32)
+        db.executemany("INSERT OR REPLACE INTO relay_settings(key,value) VALUES(?,?)", (
+            ("node_pair_hash", sha256_hex(code)), ("node_pair_until", str(int(time.time()) + PAIR_SECONDS)),
+        ))
+    return code
+
+
+def pair(store: RemoteRelayStore, body: dict) -> dict:
+    if (body.keys() not in ({"code"}, {"code", "account"}) or not isinstance(body["code"], str)
+            or ("account" in body and not valid_account_name(body["account"]))):
+        raise ApiError("INVALID_MESSAGE")
+    with store.db.transaction() as db:
+        # Consume under the same write lock that establishes the binding.
+        data = dict(db.execute("SELECT key,value FROM relay_settings WHERE key IN "
+                               "('node_id','node_pair_hash','node_pair_until','account')"))
+        if (not _SECRET.fullmatch(body["code"])
+                or not hmac.compare_digest(sha256_hex(body["code"]), data.get("node_pair_hash", ""))
+                or int(data.get("node_pair_until", "0")) <= time.time() or not _pairable(db)):
+            raise ApiError("AUTH_INVALID", 401)
+        if "account" in body and body["account"] != data["account"]:
+            raise ApiError("ACCOUNT_MISMATCH", 409)
+        token = secrets.token_urlsafe(32)
+        node_id = data.get("node_id") or str(uuid.uuid4())
+        db.execute("DELETE FROM relay_settings WHERE key IN ('node_pair_hash','node_pair_until')")
+        db.execute("DELETE FROM relay_register_codes WHERE consumed_at_ms=0")
+        db.executemany("INSERT OR REPLACE INTO relay_settings(key,value) VALUES(?,?)", (
+            ("node_id", node_id), ("node_manager_hash", sha256_hex(token)),
+        ))
+    return {"node_id": node_id, "management_token": token, "account": data["account"]}
+
+
+def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
+    """Apply the Hub's complete Host allowlist, optionally granting one Host enrollment."""
+    if not auth.startswith("Bearer ") or not _SECRET.fullmatch(auth[7:]):
+        raise ApiError("AUTH_REQUIRED", 401)
+    allowed = body.get("allowed_device_ids")
+    request = body.get("request_device_id")
+    force = body.get("force", False)
+    if (body.keys() - {"allowed_device_ids", "request_device_id", "force"}
+            or not isinstance(allowed, list) or len(allowed) > 256
+            or any(not isinstance(v, str) or not _HUB_ID.fullmatch(v) for v in allowed)
+            or len(set(allowed)) != len(allowed) or not isinstance(request, str)
+            or (request and request not in allowed) or type(force) is not bool):
+        raise ApiError("INVALID_MESSAGE")
+    disconnected = []
+    with store.db.transaction() as db:
+        settings = dict(db.execute("SELECT key,value FROM relay_settings WHERE key IN ('node_id','node_manager_hash')"))
+        if not hmac.compare_digest(sha256_hex(auth[7:]), settings.get("node_manager_hash", "")):
+            raise ApiError("AUTH_INVALID", 401)
+        # Include undelivered codes in the reconciliation, even if the Host
+        # has never reached the relay. A revoked grant cannot be redeemed later.
+        linked = db.execute("""SELECT hub_device_id,device_id FROM relay_devices
+                               WHERE role='host' AND hub_device_id<>'' AND revoked=0
+                               UNION ALL SELECT hub_device_id,'' FROM relay_register_codes
+                               WHERE consumed_at_ms=0""").fetchall()
+        registered_ids = set()
+        for hub_id, device_id in linked:
+            if hub_id in allowed:
+                # Only real, active hosts have a device_id in this transaction.
+                # A pending registration code is not evidence of enrollment.
+                if device_id:
+                    registered_ids.add(hub_id)
+                continue
+            if device_id:
+                disconnected.extend(store.suspend_hub_hosts(db, hub_id, device_id))
+            else:
+                db.execute("DELETE FROM relay_register_codes WHERE hub_device_id=? AND consumed_at_ms=0", (hub_id,))
+        registered = request in registered_ids
+        grant = {}
+        if request and (force or not registered):
+            db.execute("DELETE FROM relay_register_codes WHERE hub_device_id=? AND consumed_at_ms=0", (request,))
+            grant = store.issue_register_code(request, conn=db)
+    for device_id in disconnected:
+        store.on_invalidate(device_id)
+    return {"node_id": settings["node_id"], "register_code": grant.get("code", ""),
+            "expires_at": grant.get("expires_at", 0), "registered": registered,
+            "registered_device_ids": sorted(registered_ids)}

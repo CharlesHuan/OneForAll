@@ -1101,6 +1101,23 @@ const deviceVersionSchema = boundedUtf8Schema(1, MAX_DEVICE_VERSION_LENGTH)
 const authTokenSchema = boundedUtf8Schema(16, MAX_AUTH_TOKEN_LENGTH)
 const expiresAtSchema = z.number().int().positive().safe()
 
+// A bootstrap link carries only an address suggestion or an expiring Host
+// identity hint. Login grants, trust anchors and policy overrides are never valid.
+const pairingAddress = { v: z.literal('1'), server: z.string().min(1).max(1500) }
+export const mobilePairLinkSchema = z.union([
+  z.strictObject(pairingAddress),
+  z.strictObject({
+    ...pairingAddress,
+    host: deviceIdSchema,
+    key: identityKeySchema,
+    until: z.string().regex(/^[1-9]\d{0,15}$/).transform(Number).pipe(expiresAtSchema),
+    paths: z.string().min(1).max(1500).optional(),
+  }),
+])
+export const mobilePairPathsSchema = z.array(z.tuple([
+  z.int().nonnegative(), z.enum(['lan', 'zerotier', 'public', 'relay']), z.string().min(1).max(1500),
+])).min(1).max(16)
+
 export const hostDeviceDescriptorSchema: z.ZodType<HostDeviceDescriptor> = z.object({
   deviceId: deviceIdSchema,
   name: deviceNameSchema,

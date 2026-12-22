@@ -1,3 +1,4 @@
+import { reviewFileMatcher } from './review-paths'
 import { processDetail } from '../screens/chat-process'
 import { hasVisibleMessageText } from '../state/event-reducer'
 import type { AgentBackend, ChatItem, ToolActivity } from '../types'
@@ -202,16 +203,40 @@ function extractToolEditedPaths(tool: ToolActivity): string[] {
 }
 
 /** Collect deduplicated workspace file paths modified by non-failed tools, capped at 40. */
-export function extractHandoffEditedFiles(items: ChatItem[]): string[] {
+export function extractHandoffEditedFiles(items: ChatItem[], limit = MAX_EDITED_FILES): string[] {
   const seen = new Set<string>()
   for (const item of items) {
     if (item.kind !== 'tool') continue
     for (const path of extractToolEditedPaths(item)) {
       seen.add(path)
-      if (seen.size >= MAX_EDITED_FILES) return [...seen]
+      if (seen.size >= limit) return [...seen]
     }
   }
   return [...seen]
+}
+
+/** This is file attribution over the loaded history, never a hunk-level claim. */
+export function reviewEvidence(items: ChatItem[], latest: boolean, cwd?: string) {
+  let start = 0
+  if (latest) {
+    for (let i = items.length - 1; i >= 0; --i) {
+      const message = items[i]
+      if (message?.kind === 'message' && message.role === 'user' && !message.sendState) {
+        start = i
+        break
+      }
+    }
+  }
+  const relevant = items.slice(start)
+  const matches = reviewFileMatcher(extractHandoffEditedFiles(relevant, 4096), cwd)
+  let passed = 0
+  let failed = 0
+  for (const item of relevant) {
+    if (item.kind !== 'tool' || item.state === 'running' || item.testExitCode === undefined) continue
+    if (item.testExitCode === 0 && item.state === 'finished') passed++
+    else failed++
+  }
+  return { matches, passed, failed }
 }
 
 /** Validate and normalize an untrusted HandoffMeta object; returns undefined if invalid. */

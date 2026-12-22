@@ -1,4 +1,5 @@
 import { strings } from '../locales/i18n'
+import { restorePending, type PendingPrompt } from '../lib/pending-prompts'
 import { create } from 'zustand'
 const filesystem = () => import('expo-file-system/legacy')
 import { encryptFrame, decryptFrame, fromBase64Url, toBase64Url } from '@dsh-remote/crypto'
@@ -12,6 +13,7 @@ export { isDeletedAcpWorkspace }
 
 export type ReadingPosition = { key?: string; offset: number; atBottom: boolean }
 export type BrowseEntry = {
+  pending?: PendingPrompt[]
   draft?: string; images?: PromptImage[]; quotes?: string[]; handoff?: PendingHandoffDraft
   position?: ReadingPosition; starred?: boolean
   seenAt?: number; visitedAt?: number; session?: RemoteSession
@@ -32,6 +34,7 @@ type Snapshot = {
   hostModes: Record<string, 'agent' | 'bot'>
   handoffOrigins: Record<string, Record<string, SessionHandoffOrigin>>
   resume: boolean; notifications: boolean; autoConnectHost: boolean
+  mutedProjects?: string[]
   last?: { scope: string; deviceId: string; sessionId: string }
 }
 type Memory = Snapshot & { ready: boolean; error?: string }
@@ -413,6 +416,7 @@ function savedEntry(value: BrowseEntry): BrowseEntry {
   const quotes = sanitizeDraftQuotes(value.quotes)
   const handoff = sanitizePendingHandoff(value.handoff)
   return { draft: value.draft, position: value.position, starred: value.starred,
+    ...(value.pending?.length ? { pending: restorePending(value.pending) } : {}),
     seenAt: value.seenAt, visitedAt: value.visitedAt,
     session: value.session === undefined ? undefined : safeSession(value.session),
     groupRounds: sanitizeGroupRounds(value.groupRounds),
@@ -435,22 +439,29 @@ function snapshot(): Snapshot {
     resume: state.resume,
     notifications: state.notifications,
     autoConnectHost: state.autoConnectHost,
+    mutedProjects: state.mutedProjects,
     last: state.last,
   }
 }
-export function flushBrowseMemory(): Promise<void> {
+export function flushBrowseMemory(requireSaved = false): Promise<void> {
   if (timer !== undefined) {clearTimeout(timer); timer = undefined}
-  if (!useBrowseMemory.getState().ready || key === undefined) return writes
+  if (!useBrowseMemory.getState().ready || key === undefined) {
+    return requireSaved ? Promise.reject(new Error('Encrypted storage is unavailable')) : writes
+  }
   const data = snapshot(), captured = epoch, secret = key
-  writes = writes.catch(() => undefined).then(async () => {
-    if (captured !== epoch) return
+  const save = writes.catch(() => undefined).then(async () => {
+    if (captured !== epoch) {
+      if (requireSaved) throw new Error('Storage generation changed')
+      return
+    }
     const encoded = new TextEncoder().encode(JSON.stringify(data))
     const encrypted = JSON.stringify(encryptFrame(secret, encoded, aad))
     const FileSystem = await filesystem()
     await FileSystem.writeAsStringAsync(`${file(FileSystem)}.tmp`, encrypted)
     await FileSystem.moveAsync({from: `${file(FileSystem)}.tmp`, to: file(FileSystem)})
-  }).catch(() => {useBrowseMemory.setState({error: strings.comfort.cacheSaveFailed})})
-  return writes
+  })
+  writes = save.catch(() => {useBrowseMemory.setState({error: strings.comfort.cacheSaveFailed})})
+  return requireSaved ? save : writes
 }
 function schedule() {
   if (timer !== undefined) clearTimeout(timer)
@@ -491,6 +502,8 @@ export async function hydrateBrowseMemory(): Promise<void> {
         last: !EVA_CLIENT_FEATURES.dsBot && data.last !== undefined && data.hostModes?.[data.last.scope] === 'bot'
           ? undefined : data.last,
         autoConnectHost: typeof data.autoConnectHost === 'boolean' ? data.autoConnectHost : true,
+        mutedProjects: Array.isArray(data.mutedProjects)
+          ? data.mutedProjects.filter((v: unknown) => typeof v === 'string' && v.length <= 4096).slice(-256) : [],
         entries: limitedEntries,
         catalogs,
         deletedWorkspaces,
@@ -631,7 +644,7 @@ export function saveSessionMessagesSnapshot(scope: string, id: string, messages:
 export function getCachedSessionMessages(scope: string, id: string): ChatItem[] | undefined {
   return useBrowseMemory.getState().entries[browseKey(scope, id)]?.messages
 }
-export function browsePreference(patch: Partial<Pick<Snapshot, 'resume' | 'autoConnectHost' | 'notifications' | 'last'>>): void {
+export function browsePreference(patch: Partial<Pick<Snapshot, 'resume' | 'autoConnectHost' | 'notifications' | 'last' | 'mutedProjects'>>): void {
   useBrowseMemory.setState(patch); schedule()
 }
 export async function clearBrowseMemory(): Promise<void> {

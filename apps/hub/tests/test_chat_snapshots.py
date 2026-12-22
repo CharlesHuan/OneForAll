@@ -94,7 +94,7 @@ class SnapshotTests(unittest.TestCase):
         def race():
             with connect() as conn:
                 def publish_before_reading_rows(sql):
-                    if "SELECT c.* FROM chats c" in sql and not published:
+                    if sql.startswith("SELECT c.*") and not published:
                         published.append(self.send(batch(start, new))["complete"])
                 conn.set_trace_callback(publish_before_reading_rows)
                 yield conn

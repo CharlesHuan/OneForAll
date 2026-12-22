@@ -9,6 +9,7 @@ import { loadWorkspacePreview } from '../services/workspace-file-preview'
 import type { ChatImage, RemoteSession } from '../types'
 import { create } from 'zustand'
 import { getActiveLanguage } from '../locales/i18n'
+import { promptFeatures } from '../lib/prompt-features'
 import { DEFAULT_CHAT_APPEARANCE } from '../ui/theme'
 import { DEFAULT_EVA_THEME } from '../ui/eva-theme'
 import { createAccountActions } from './account-actions'
@@ -39,6 +40,7 @@ export const supportsCodexServiceTier = () => runtime.connection.supportsCodexSe
 export const readCodexRateLimits = async (signal: AbortSignal) => loadCodexRateLimits(runtime.connection.requireCodex(), signal)
 export const readAntigravityUsage = async (signal: AbortSignal, force = false) => loadAntigravityUsage(runtime.connection.requireAntigravity(), signal, force)
 export const supportsCodexWriterStatus = () => runtime.connection.supportsCodexWriterStatus?.() === true
+export const hostPromptFeatures = (backend?: string) => promptFeatures(runtime.connection, backend)
 export const readCodexWriterStatus = async (threadId: string, signal: AbortSignal) => loadCodexWriterStatus(
   runtime.connection.requireCodex(), threadId, signal, supportsCodexWriterStatus(),
 )

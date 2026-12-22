@@ -170,6 +170,14 @@
         </div>
         <p id="relay-empty" class="empty-box" hidden>暂无已注册的中继设备。</p>
       </section>
+      <section class="card" id="node-panel">
+        <div class="section-head">
+          <h2>轻量中继节点</h2>
+          <button id="node-add" type="button">配对节点</button>
+        </div>
+        <p class="sub">为已授权电脑增加独立连接入口。需要远控引擎 2.0.13 或更高版本。请先用手机连接一次主中继并确认电脑身份，再在「服务器与线路」中单独登录节点。</p>
+        <div id="node-list"></div>
+      </section>
       <section class="card">
         <div class="section-head">
           <h2>连接线路</h2>
@@ -214,6 +222,10 @@
               <circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.2 4.2" stroke-linecap="round"/>
             </svg>
             <input id="chat-q" type="search" placeholder="搜索文件夹、标题、摘要或对话正文…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="codex-subfilters">
+            <select id="chat-project-id" aria-label="跨设备项目"><option value="">全部项目</option></select>
+            <button id="btn-link-project" type="button" class="sm" disabled>关联项目</button>
           </div>
           <div class="codex-subfilters">
             <select id="chat-source" aria-label="筛选 Agent">
@@ -279,6 +291,7 @@
             </div>
             <div id="reader-summary-pane" class="stage-pane"></div>
             <div id="reader-full-pane" class="stage-pane" hidden>
+              <button id="reader-from-start" type="button" class="sm" hidden>从头阅读</button>
               <div id="reader-messages" class="stage-col"></div>
               <div id="reader-msg-more" class="center-actions" hidden>
                 <button id="btn-load-more-msgs" type="button">加载更多消息</button>
@@ -297,6 +310,7 @@
           <p class="sub">仅 AES-256-GCM 加密存储于 服务端数据目录 · 客户端不保存离线密码库 · 授权设备按条实时读取并全程审计。</p>
         </div>
         <div class="btn-group">
+          <button id="btn-vault-verify" type="button">校验恢复的密文</button>
           <button id="btn-vault-import" type="button">导入旧目录 JSON</button>
           <button id="btn-vault-new" type="button" class="primary">+ 新建凭据</button>
         </div>
@@ -310,6 +324,7 @@
         <select id="vault-policy">
           <option value="">全部策略</option>
           <option value="device_read">授权设备可直读</option>
+          <option value="scoped">按项目临时授权</option>
           <option value="proxy_only">仅管理员可解密</option>
           <option value="catalog_only">仅历史目录</option>
         </select>
@@ -497,7 +512,7 @@
       <div class="guide-body">
         <div id="android-addresses" class="guide-values" aria-live="polite"></div>
         <ol>
-          <li>安装 APK。打开「服务器与线路」，将中继地址填入「Remote 主地址」。首次接入先留空其他线路，点「测试连接」，成功后「保存」。</li>
+          <li>安装 APK。首次使用可在另一台设备的后台打开「远程管理」，找到电脑并点「手机扫码连接」，核对每组线路。也可在手机「服务器与线路」手动填入主中继地址，测试连接后保存。</li>
           <li>使用 Linux 安装向导设置的手机账号登录。只有缺失或需要更改时才去后台「远程管理 → 设置手机登录账号」。管理口令和电脑接入凭据不能用于手机登录。</li>
           <li>选择在线电脑和 Agent。首次连接时，对照电脑「手机远控」核对主机身份指纹。进入「工作区」，只对可信项目按需授权。</li>
         </ol>
@@ -648,6 +663,35 @@
   </form>
 </dialog>
 
+<dialog id="dlg-mobile-pair" class="modal sm" aria-labelledby="mobile-pair-title">
+  <h2 id="mobile-pair-title">手机扫码连接电脑</h2>
+  <label class="field"><span>手机能访问的主中继地址</span><select id="pair-origin"></select></label>
+  <label><input type="checkbox" id="pair-routes" checked> 首次配置时带入已授权的多线路和优先级</label>
+  <img id="pair-image" alt="电脑配对二维码" hidden>
+  <p class="err-msg" role="alert" id="pair-error"></p>
+  <p class="sub">请用系统相机扫码，打开 OneForAll 后核对地址和电脑指纹。二维码包含线路信息和电脑公开身份，5 分钟有效。已有手机配置不会被覆盖，独立节点需另行登录。</p>
+  <div class="modal-actions"><button type="button" id="pair-refresh">换一个码</button><button type="button" id="pair-close">关闭</button></div>
+</dialog>
+<dialog id="dlg-node" class="modal" aria-labelledby="node-title">
+  <form id="node-form" autocomplete="off">
+    <h2 id="node-title">配对轻量中继</h2>
+    <p class="sub">在另一台服务器上运行 <code>bash scripts/install.sh node</code>，使用相同的远控账号名和独立密码。需要新配对码时运行 <code>bash scripts/install.sh pair</code>。</p>
+    <label class="field"><span>节点名称</span><input id="node-name" maxlength="96" required placeholder="如 办公室"></label>
+    <label class="field"><span>Hub 和电脑都能访问的中继地址</span><input id="node-endpoint" type="url" required maxlength="2048" placeholder="https://relay.example.org" spellcheck="false"></label>
+    <label class="field"><span>一次性配对码</span><input id="node-code" type="password" autocomplete="off" required maxlength="128"></label>
+    <label class="field"><span>优先级（数字小的优先）</span><input id="node-priority" type="number" min="0" max="10000" required value="20"></label>
+    <details><summary>自定义证书或加密专网</summary>
+      <label class="field"><span>CA 公开证书（PEM，选填）</span><textarea id="node-ca" rows="3" maxlength="65536" spellcheck="false"></textarea></label>
+      <label class="inline-check"><input id="node-http" type="checkbox"> 允许私网 IP 使用 HTTP。仅限隔离测试或加密隧道，普通局域网请用 HTTPS。</label>
+    </details>
+    <p class="sub">配对成功后自动创建第一条线路。节点暂时离线时，权限撤销需等它恢复连接并完成同步。</p>
+    <p class="err-msg" id="node-error" role="alert"></p>
+    <div class="modal-actions">
+      <button type="button" id="node-cancel">取消</button>
+      <button class="primary" type="submit" id="node-save">配对并添加线路</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="dlg-route" class="modal" aria-labelledby="route-title">
   <form id="route-form" autocomplete="off">
     <h2 id="route-title">新增线路</h2>
@@ -717,11 +761,14 @@
       <label class="field"><span>跨设备访问策略</span>
         <select id="vf-policy">
           <option value="device_read">授权设备可直读（按条从服务器实时读+审计）</option>
+          <option value="scoped">按项目临时授权（默认不可见）</option>
           <option value="proxy_only">仅管理员可解密（禁止设备直读）</option>
           <option value="catalog_only">仅历史目录（禁止读取）</option>
         </select>
       </label>
     </div>
+    <p class="sub" id="vf-scoped-help" hidden>填项目名和小写 HTTPS 地址，可带端口，不含路径。保存后在详情中按设备授权。查询 GitHub Actions 时，项目填 owner/repo，目标填 https://api.github.com:443，在 API Token 栏填写仅有该仓库 Actions 读取权限的令牌。</p>
+    <label class="field" id="vf-confirm-policy" hidden><span>取消按需授权将改变设备可见范围，请再次输入管理员口令</span><input id="vf-passcode" type="password" autocomplete="off"></label>
     <label class="field"><span>中文俗称 / 检索别名（逗号分隔）</span><input id="vf-aliases" placeholder="如：项目服务, 订阅访问码"></label>
     <div class="form-grid">
       <label class="field"><span>验证状态</span>
@@ -747,6 +794,26 @@
       <button type="button" id="vf-cancel">取消</button>
       <button type="submit" class="primary">加密保存到服务器</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-vault-grant" class="modal">
+  <form id="vg-form">
+    <h2 id="vg-title">按项目临时授权</h2>
+    <p id="vg-summary" class="sub"></p>
+    <div id="vg-options">
+      <label class="field"><span>设备</span><select id="vg-device"></select></label>
+      <label class="field"><span>允许的操作</span><select id="vg-permission">
+        <option value="query">查看名称、项目和目标</option>
+        <option value="use">由 Hub 查询 GitHub Actions 最新状态</option>
+        <option value="read">一次性读取该条目的全部明文</option>
+      </select></label>
+      <label class="field"><span>有效期（分钟）</span><input id="vg-minutes" type="number" min="1" max="60" value="10"></label>
+      <p id="vg-hint" class="sub"></p>
+    </div>
+    <label class="field"><span>再次输入管理员口令</span><input id="vg-passcode" type="password" required autocomplete="off"></label>
+    <p id="vg-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions"><button type="button" id="vg-cancel">取消</button><button type="submit" class="primary" id="vg-submit">确认授权</button></div>
   </form>
 </dialog>
 
@@ -803,6 +870,24 @@
     <div class="modal-actions">
       <button type="button" id="handoff-cancel">取消</button>
       <button type="submit" id="handoff-copy" class="primary">复制接手指令</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-link-project" class="modal sm" aria-labelledby="project-link-title">
+  <form id="project-link-form" autocomplete="off">
+    <h2 id="project-link-title">关联跨设备项目</h2>
+    <p class="sub" id="project-link-scope"></p>
+    <label class="field">
+      <span>项目 ID</span>
+      <input id="project-id" type="text" list="project-id-list" maxlength="128" placeholder="例如 ofa-client">
+      <datalist id="project-id-list"></datalist>
+    </label>
+    <p class="sub">同一项目在不同电脑上的分组可以不同，请填写相同 ID。使用英文字母、数字或短横线。保存后可在左侧跨设备筛选。</p>
+    <p class="sub">改绑或留空解除关联会清除此分组上报的 Git 状态快照，不影响原对话或电脑文件。</p>
+    <div class="modal-actions">
+      <button type="button" id="project-link-cancel">取消</button>
+      <button type="submit" class="primary">保存关联</button>
     </div>
   </form>
 </dialog>

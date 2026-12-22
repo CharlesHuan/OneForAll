@@ -55,7 +55,7 @@ The installer picks up the [GitHub release feed](https://github.com/CharlesHuan/
 3. **Connect your PC.** Run `EVA-Hub-Connect.exe`, enter the Hub host, verify its fingerprint and choose an agent. Approve the device in the console and grant read and write access to shared chats.
 4. **Verify your first archive.** In **Local chats → Upload**, pick a conversation you recognize and upload the full text. Search for a phrase in **Shared chats** on the web and check the last message against the original.
 
-[Deployment guide](docs/DEPLOY.md#linux-setup) · [Multiple addresses and ZeroTier](docs/DEPLOY.md#multi-ip) · [Relay-only setup](docs/DEPLOY.md#standalone) · Detailed guides are in Chinese.
+[Deployment guide](docs/DEPLOY.md#linux-setup) · [Multiple addresses and ZeroTier](docs/DEPLOY.md#multi-ip) · [Pair a relay with an existing Hub](docs/DEPLOY.md#paired-node) · [Relay-only setup](docs/DEPLOY.md#standalone) · Detailed guides are in Chinese.
 
 ## See it in action
 
@@ -145,5 +145,7 @@ python -B scripts/verify.py
 The first run installs locked dependencies and rebuilds the Host dependency directory. With dependencies in place, add `--skip-install --offline`. When [reporting an issue](https://github.com/CharlesHuan/OneForAll/issues), include the platform, version, steps to reproduce and screenshots with sensitive information removed.
 
 ## License and acknowledgments
+
+Mobile line reviews and inbox logic use [DSH Remote](https://github.com/liguobao/ds-harness-remote/tree/6824dfd150424836baed18084ff431b996478987/packages/app-core). Matching session edits to Git paths adapts [Happier’s repository reconciliation](https://github.com/happier-dev/happier/blob/aff2074abfd0087ed3a3da953ccee0d265a194fc/packages/protocol/src/sessionChanges/reconcileWithScmSnapshot.ts) under its [MIT license](licenses/Happier.txt).
 
 OneForAll retains the [MIT license](LICENSE) from [DSH Remote](https://github.com/liguobao/ds-harness-remote), the [Host attribution](apps/host/LICENSE-remote), and the DS-Bot [license](packages/app-core/src/vendor/ds-bot/LICENSE) and [notice](packages/app-core/src/vendor/ds-bot/NOTICE). Third-party components have their own terms. See the [ZeroTier plugin notes](apps/android/plugins/eva-zerotier/README.md) and [third-party licenses](licenses/).

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { RouteManager, parseConfig, readConfig } from '../src/route-manager.ts'
+import { RouteManager, parseConfig, readConfig, routeBinding } from '../src/route-manager.ts'
 
 function route(id, kind, priority = 10, realm_id = 'alpha') {
   return {
@@ -19,6 +19,19 @@ const wan = route('public', 'public', 1)
 const relay = route('relay', 'relay', 0)
 const other = route('elsewhere', 'lan', 1, 'beta')
 const config = (routes, provisions = []) => ({ remote_enabled: true, selection: 'auto', routes, provisions })
+
+test('only a direct, consistent link to an enabled primary may identify a paired relay', () => {
+  const node = { ...other, identity_realm: lan.realm_id }
+  const nodeAlias = { ...route('node-alias', 'public', 10, 'beta'), identity_realm: lan.realm_id }
+  assert.equal(parseConfig(config([node, nodeAlias, lan])).routes[0].identity_realm, lan.realm_id)
+  assert.notEqual(routeBinding([node]), routeBinding([other]))
+  const third = { ...route('third', 'public', 10, 'gamma'), identity_realm: node.realm_id }
+  for (const invalid of [
+    [node], [node, { ...lan, enabled: false }], [node, { ...lan, identity_realm: node.realm_id }],
+    [node, third, lan], [node, { ...nodeAlias, identity_realm: undefined }, lan],
+    [lan, { ...node, identity_realm: node.realm_id }], [lan, { ...node, endpoint: lan.endpoint }],
+  ]) assert.throws(() => parseConfig(config(invalid)), /Invalid EVA Remote configuration/)
+})
 
 async function setup(t, overrides = {}) {
   const folder = await mkdtemp(fileURLToPath(new URL('./.tmp-routes-', import.meta.url)))

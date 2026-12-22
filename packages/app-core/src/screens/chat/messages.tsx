@@ -21,7 +21,7 @@ import { triggerLightHaptic } from '../../ui/haptics'
 import { parseHandoffMessage, type ParsedHandoffMessage } from '../../lib/handoff-context'
 import { strings as zhCN } from '../../locales/i18n'
 import { foldHistory, hasVisibleMessageText } from '../../state/event-reducer'
-import { readToolHistoryDetail, useAppStore } from '../../state/store'
+import { hostPromptFeatures, readToolHistoryDetail, useAppStore } from '../../state/store'
 import { formatQuoteDraftSnippet } from '../../ui/quote-helpers'
 import { IconChecklistOutline, IconCheckOutline, IconCopyOutline, IconDatabaseOutline } from '../../ui/dsh-icons'
 import type { UiArtifact } from '../../state/ui-artifacts'
@@ -664,12 +664,21 @@ function UserRowResend({ item, status }: { item: ChatMessage; status: string }) 
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const hasBusyAction = useAppStore(state => state.busyAction !== undefined)
-  const missingImages = (item.images?.length ?? 0) > 0 && (item.promptImages?.length ?? 0) === 0
+  const selected = useAppStore(state => state.selectedSession)
+  const queryOnly = item.sendState === 'unconfirmed' && selected?.sessionId === item.sessionId && hostPromptFeatures(selected?.backend).receipts
+  const label = queryOnly ? zhCN.common.refresh : zhCN.chat.resend
+  const missingImages = !queryOnly && (item.images?.length ?? 0) > 0 && (item.promptImages?.length ?? 0) === 0
   const disabled = hasBusyAction || missingImages
   const retry = () => {
     const state = useAppStore.getState()
     const backend = state.sessions.find(row => row.sessionId === item.sessionId)?.backend ?? state.selectedSession?.backend
     const resend = () => { void state.retrySendMessage(item.id) }
+    if (queryOnly) {
+      if (item.requestRpcId) void state.checkPromptReceipt(item.requestRpcId).then(ok => {
+        if (!ok) Alert.alert(zhCN.chat.sendUnconfirmed)
+      })
+      return
+    }
     // Harness dedupes by request rpcId (official hasPromptRequest), so only
     // the carriers without request ids need the double-execution warning.
     if (item.sendState === 'unconfirmed' && backend !== undefined && backend !== 'harness') {
@@ -682,7 +691,7 @@ function UserRowResend({ item, status }: { item: ChatMessage; status: string }) 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${status} · ${zhCN.chat.resend}`}
+      accessibilityLabel={`${status} · ${label}`}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={retry}
@@ -690,7 +699,7 @@ function UserRowResend({ item, status }: { item: ChatMessage; status: string }) 
     >
       <RefreshCw size={13} color={disabled ? colors.muted : colors.danger} />
       <Text style={[styles.resendText, disabled && styles.resendTextMuted, !disabled && styles.resendTextFailed]}>
-        {missingImages ? zhCN.chat.resendImageMissing : `${status} · ${zhCN.chat.resend}`}
+        {missingImages ? zhCN.chat.resendImageMissing : `${status} · ${label}`}
       </Text>
     </Pressable>
   )

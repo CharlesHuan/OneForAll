@@ -132,7 +132,7 @@ export function parseCodexCall(method: string, params: unknown, allowFullAccess 
   const parsed = schema.safeParse(params)
   if (!parsed.success) throw new RpcError('INVALID_MESSAGE', 'The CodeX call parameters are invalid.')
   if (!allowFullAccess && (parsed.data as Record<string, unknown>).permissionPreset === 'danger-full-access') {
-    throw new RpcError('INVALID_MESSAGE', 'This Host requires workspace-write with interactive approval.')
+    throw new RpcError('PERMISSION_DENIED', 'This Host requires workspace-write with interactive approval.', { reason: 'host-policy' })
   }
   return { method: method as AllowedCodexAppMethod, params: parsed.data }
 }

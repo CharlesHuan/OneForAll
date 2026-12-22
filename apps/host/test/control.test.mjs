@@ -11,6 +11,7 @@ import { NoiseIkSession, createNoisePrologue, generateKeyPair, toBase64Url, from
 import { WebSocketServer } from 'ws'
 import { enrollHost } from '../src/setup.ts'
 import { SafeLogger } from '../src/logging.ts'
+import { CodexPeerBridge } from '../src/codex/peer-bridge.ts'
 import {
   createRpcRequest, encodeMessage, decodeMessage, createControlFrame, decodeControlFrame, encodeControlFrame, MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES, PROTOCOL_VERSION,
@@ -332,17 +333,56 @@ test('independent control realms use separate Host identities and credentials', 
   }
 })
 
-test('Noise IK relayed mobile RPC survives a host restart and rejects a changed phone key', { timeout: 20000 }, async t => {
+test('a pending node grant never blocks the primary or reuses its authorization', { timeout: 30000 }, async t => {
+  const { listen, engine, configure, until } = await fixture(t)
+  const primary = realm('hub')
+  const node = realm('node')
+  const secondary = await listen(node, 'lan')
+  secondary.route.identity_realm = primary.id
+  await listen(primary, 'public')
+  await configure([primary])
+  await until(() => engine.status().routes.some(r => r.realm_id === primary.id && r.online))
+  assert.equal(node.registered.length, 0)
+  assert.equal(node.accepted.length, 0)
+  await configure([], true, [{ id: randomUUID(), register_code: node.code, realm_id: node.id,
+    expires_at: Math.floor(Date.now() / 1000) + 600 }])
+  await until(() => engine.status().routes.filter(r => r.online).length === 2)
+  assert.equal(node.registered[0].deviceId, primary.registered[0].deviceId)
+  assert.equal(primary.accepted.length, 1)
+  assert.deepEqual(node.failures, [])
+  secondary.route.enabled = false
+  await configure([])
+  await until(() => secondary.clients.size === 0)
+  assert.equal(primary.accepted.length, 1)
+})
+
+test('Noise IK relayed mobile RPC survives restart, independent node failover and forged peers', { timeout: 30000 }, async t => {
   const { listen, engine, configure, until } = await fixture(t)
   const group = realm('wire')
+  const node = realm('secondary')
+  const secondary = await listen(node, 'lan')
+  secondary.route.identity_realm = group.id
   const listener = await listen(group, 'relay')
   const keys = generateKeyPair()
   const clientDeviceId = randomUUID()
   group.peer = { role: 'client', deviceId: clientDeviceId, identityKey: keys.publicKey,
     name: 'Synthetic mobile', platform: 'android', membershipId: randomUUID() }
-  async function round(reject = false) {
-    await until(() => engine.status().routes.some(r => r.online))
-    const [socket] = listener.clients
+  node.peer = { ...group.peer }
+  const requestId = randomUUID()
+  let dispatches = 0
+  async function round(reject = false, target = listener, server = group) {
+    await until(() => engine.status().routes.some(r => r.id === target.route.id && r.online))
+    // Exercise the real secure channel, router, bridge and receipt journal.
+    // Only the final Codex process is replaced with a deterministic responder.
+    engine.backends.codex.createPeer = (peer, publish) => new CodexPeerBridge({
+      call: async (_, input) => {
+        dispatches++
+        assert.equal(input.params.clientPromptId, undefined)
+        return { turn: { id: 'test-turn' } }
+      },
+      detachPeer: async () => {},
+    }, peer, publish)
+    const [socket] = target.clients
     const connectionId = randomUUID()
     const { deviceId, identityKey } = group.registered[0]
     const send = async (type, payload) => {
@@ -350,7 +390,7 @@ test('Noise IK relayed mobile RPC survives a host restart and rejects a changed 
       socket.send(encodeControlFrame(createControlFrame(type, { connectionId, ...payload })))
       return decodeControlFrame((await next)[0].toString())
     }
-    const response = await send('connect.incoming', { clientDeviceId, clientIdentityKey: group.peer.identityKey,
+    const response = await send('connect.incoming', { clientDeviceId, clientIdentityKey: server.peer.identityKey,
       authorization: 'account', preferredTransports: ['relay'] })
     if (reject) {
       assert.equal(response.type, 'connect.rejected')
@@ -372,11 +412,51 @@ test('Noise IK relayed mobile RPC survives a host restart and rejects a changed 
     assert.equal(reply.payload.requestId, request.id)
     assert.ok(reply.payload.result.capabilities.includes('workspace.upload.v1'))
     assert.ok(!reply.payload.result.capabilities.includes('harness.terminal.v1'))
+    assert.ok(reply.payload.result.capabilities.includes('ofa.harness.read-only.v1'))
+    assert.ok(reply.payload.result.capabilities.includes('ofa.prompt.receipts.v1'))
+    const status = createRpcRequest('ofa.prompt.status', { requestId })
+    const checked = await send('relay', { targetDeviceId: deviceId, counter: 1,
+      ciphertext: toBase64Url(noise.encrypt(encodeMessage(status))) })
+    const result = decodeMessage(noise.decrypt(fromBase64Url(checked.payload.ciphertext)))
+    assert.equal(result.payload.requestId, status.id)
+    const replay = dispatches > 0
+    assert.deepEqual(result.payload.result, { state: replay ? 'accepted' : 'unknown' })
+    const prompt = createRpcRequest('codex.app.call', { method: 'turn/start', params: {
+      clientPromptId: requestId, threadId: 'test-thread', input: [{ type: 'text', text: 'queue test' }],
+    } })
+    const delivery = await send('relay', { targetDeviceId: deviceId, counter: 2,
+      ciphertext: toBase64Url(noise.encrypt(encodeMessage(prompt))) })
+    const responseFrame = decodeMessage(noise.decrypt(fromBase64Url(delivery.payload.ciphertext)))
+    assert.equal(responseFrame.payload.requestId, prompt.id)
+    assert.deepEqual(responseFrame.payload.result, replay ? { accepted: true, duplicate: true } : { turn: { id: 'test-turn' } })
+    assert.equal(dispatches, 1)
+    const differentKey = JSON.stringify([clientDeviceId, generateKeyPair().publicKey])
+    assert.deepEqual(await engine.backends.receipts.forPeer(differentKey).status({ requestId }), { state: 'unknown' })
     assert.equal(engine.status().connected_clients, 1)
     noise.destroy()
   }
-  await configure([group])
+  await configure([], true, [group, node].map(({ id, code }) => ({ id: randomUUID(), realm_id: id,
+    register_code: code, expires_at: Math.floor(Date.now() / 1000) + 600 })))
+  await until(() => engine.status().routes.filter(r => r.online).length === 2)
+  assert.equal(node.registered[0].deviceId, group.registered[0].deviceId)
+  assert.ok(node.registered[0].identityKey === group.registered[0].identityKey)
+  const primary = engine.realms.get(group.id).storage
+  const paired = engine.realms.get(node.id).storage
+  assert.ok(primary.identities === paired.identities && primary.store !== paired.store)
+  await round(true, secondary, node)
+  assert.ok(!await primary.identities.lookupPeer(clientDeviceId))
   await round()
+  listener.healthy = false
+  await configure([], false)
+  await until(() => listener.clients.size === 0 && secondary.clients.size === 0)
+  await configure([])
+  node.peer.membershipId = randomUUID()
+  await round(true, secondary, node)
+  node.peer = { ...group.peer, identityKey: generateKeyPair().publicKey }
+  await round(true, secondary, node)
+  node.peer = { ...group.peer }
+  await round(false, secondary, node)
+  listener.healthy = true
   for (const changed of [false, true]) {
     await configure([], false)
     await until(() => listener.clients.size === 0)
@@ -385,4 +465,7 @@ test('Noise IK relayed mobile RPC survives a host restart and rejects a changed 
     await round(changed)
   }
   assert.equal(group.registered.length, 1)
+  assert.equal(node.registered.length, 1)
+  assert.deepEqual(node.failures, [])
+  assert.deepEqual(group.failures, [])
 })
