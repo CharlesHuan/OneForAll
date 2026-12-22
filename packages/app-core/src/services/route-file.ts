@@ -1,0 +1,117 @@
+import { EMPTY_ROUTES, normalizeRoutes, withPaths, type RouteSettings } from './server-route'
+import { normalizeServerUrl } from '../lib/server-url'
+
+const MAX_BYTES = 256 * 1024
+// The old optional update URL is accepted on import only. normalizeRoutes drops it.
+const mobileFields = new Set(['schemaVersion', 'paths', 'otaUrl', ...Object.keys(EMPTY_ROUTES)])
+const hubFields = new Set([
+  'id', 'name', 'realm_id', 'kind', 'endpoint', 'priority', 'force_relay', 'enabled', 'allow_http', 'ca_pem', 'notes',
+])
+
+function invalid(): never {
+  throw new Error('INVALID_ROUTE_FILE')
+}
+
+function fields(value: unknown, allowed: Set<string>): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !allowed.has(key))) invalid()
+  return value as Record<string, unknown>
+}
+
+function identifier(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value)) invalid()
+  return value
+}
+
+function hubRow(value: unknown) {
+  const row = fields(value, hubFields)
+  const { kind = 'lan', priority = 10, realm_id = 'remote', enabled = true, force_relay = true,
+    allow_http = false, ca_pem = '', notes = '' } = row
+  if (typeof row.name !== 'string' || !row.name.trim() || typeof notes !== 'string'
+    || typeof kind !== 'string' || !['public', 'relay', 'lan', 'zerotier'].includes(kind)
+    || typeof row.endpoint !== 'string' || !/^https?:\/\//i.test(row.endpoint)
+    || typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 10000
+    || typeof enabled !== 'boolean' || typeof force_relay !== 'boolean' || typeof allow_http !== 'boolean'
+    || typeof ca_pem !== 'string' || ca_pem.length > 65536
+    || ca_pem.replace(/-----BEGIN CERTIFICATE-----[a-zA-Z0-9+/=\s]+-----END CERTIFICATE-----/g, '').trim()) invalid()
+  // normalizeServerUrl always rejects public HTTP. Other than loopback, a
+  // private HTTP route also needs the explicit opt-in used by the Hub and Host.
+  const url = normalizeServerUrl(row.endpoint)
+  const { protocol, hostname } = new URL(url)
+  const loopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)
+  if (protocol === 'http:' && (ca_pem.trim() || (!loopback && !allow_http))) invalid()
+  // A file can suggest an address, never a trust anchor or a transport policy.
+  return { id: identifier(row.id), realm: identifier(realm_id), kind, priority, enabled, url }
+}
+
+function hubRoutes(values: unknown[], current: RouteSettings): RouteSettings {
+  const rows = values.map(hubRow)
+  if (new Set(rows.map(row => row.id)).size !== rows.length) invalid()
+  const enabled = rows.filter(row => row.enabled).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
+  const first = enabled[0]
+  if (!first || new Set(enabled.map(row => new URL(row.url).origin)).size !== enabled.length) invalid()
+  // Keep an already selected registration even if a different realm's LAN
+  // endpoint has higher connection priority than the usual sign-in URL.
+  const primary = enabled.find(row => row.url === current.baseUrl) ?? first
+  const realms = [...new Set(enabled.map(row => row.realm))]
+  const anchors = new Map(realms.map(realm => {
+    const group = enabled.filter(row => row.realm === realm)
+    const anchor = group.find(row => row.url === current.baseUrl) ?? group.find(row => row.kind !== 'lan') ?? group[0]!
+    return [realm, anchor]
+  }))
+  return normalizeRoutes(withPaths(current, enabled.map(row => ({
+    url: row.url, realm: row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
+    anchor: anchors.get(row.realm) === row, overlay: row.kind === 'zerotier', direct: false,
+  }))))
+}
+
+export function parseRouteFile(text: string, current: RouteSettings) {
+  try {
+    if (text.length > MAX_BYTES) invalid()
+    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
+    if (Array.isArray(value)) return { routes: hubRoutes(value, current), hub: true }
+    const data = fields(value, mobileFields)
+    if (data.schemaVersion !== (data.paths === undefined ? 1 : 2)
+      || typeof data.baseUrl !== 'string' || !data.baseUrl.trim()) invalid()
+    const routes = normalizeRoutes({ ...EMPTY_ROUTES, ...data })
+    return { routes, hub: false }
+  } catch {
+    // Avoid reflecting invalid JSON, paths or addresses in a dialog or a log.
+    invalid()
+  }
+}
+
+export function encodeRouteFile(settings: RouteSettings): string {
+  // Old profiles keep their original portable format. No credentials or trust anchors.
+  const routes = normalizeRoutes(settings)
+  if (!routes.baseUrl) invalid()
+  return JSON.stringify({ schemaVersion: routes.paths ? 2 : 1, ...routes }, null, 2) + '\n'
+}
+
+export async function pickRouteFile(current: RouteSettings) {
+  const [picker, fs] = await Promise.all([import('expo-document-picker'), import('expo-file-system/legacy')])
+  const result = await picker.getDocumentAsync({
+    type: ['application/json', 'text/plain'], multiple: false, copyToCacheDirectory: true,
+  })
+  if (result.canceled) return undefined
+  const uri = result.assets[0]?.uri
+  // Only read and remove the private temporary copy made by DocumentPicker.
+  if (!uri || !fs.cacheDirectory || !uri.startsWith(fs.cacheDirectory + 'DocumentPicker/')) invalid()
+  try {
+    const info = await fs.getInfoAsync(uri)
+    if (!info.exists || info.isDirectory || info.size < 1 || info.size > MAX_BYTES) invalid()
+    return parseRouteFile(await fs.readAsStringAsync(uri), current)
+  } finally {
+    await fs.deleteAsync(uri, { idempotent: true })
+  }
+}
+
+export async function exportRouteFile(saved: RouteSettings): Promise<boolean> {
+  const text = encodeRouteFile(saved)
+  const { StorageAccessFramework: saf, writeAsStringAsync } = await import('expo-file-system/legacy')
+  const target = await saf.requestDirectoryPermissionsAsync()
+  if (!target.granted) return false
+  const uri = await saf.createFileAsync(target.directoryUri, 'eva-routes-' + Date.now(), 'application/json')
+  await writeAsStringAsync(uri, text)
+  return true
+}

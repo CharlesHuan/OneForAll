@@ -1,0 +1,12 @@
+{
+  "platforms": [
+    "android"
+  ],
+  "android": {
+    "modules": [
+      "app.eva.remote.clean.transport.RemoteChaChaPolyModule",
+      "app.eva.remote.clean.transport.RemoteWebRtcBinaryModule",
+      "app.eva.remote.clean.transport.RemoteWebSocketBinaryModule"
+    ]
+  }
+}

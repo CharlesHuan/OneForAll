@@ -1,0 +1,24 @@
+node_modules/
+.build/
+apps/android/android/
+.expo/
+dist/
+packages/app-core/src/generated/
+*.keystore
+*.jks
+*.p12
+*.apk
+*.idsig
+*.log
+output/
+**/build/
+**/.gradle/
+**/.cxx/
+*.jar
+__pycache__/
+# Per-install configuration and operator data
+/config/
+deploy/.env
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

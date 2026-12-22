@@ -1,0 +1,158 @@
+"""Cold-start and recovery checks using only the public commands and HTTP API."""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+from contextlib import closing
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FreshInstall(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.directory / "data with spaces"
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("EVA_", "PYTHONPATH"))}
+        self.env.update(EVA_PORT=str(self.port), EVA_DATA_DIR=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        self.command = [sys.executable, "-B", "-m", "relay"]
+        self.account = "remote-test"
+        self.password = secrets.token_urlsafe(28)
+        self.proc = None
+        self.addCleanup(self.stop)
+
+    def run_cli(self, *args, text=None, ok=True):
+        proc = subprocess.run(self.command + list(args), env=self.env, cwd=ROOT,
+                              input=text, capture_output=True, text=True, timeout=12)
+        self.assertEqual(proc.returncode == 0, ok, f"Unexpected exit status for {args[0]}")
+        self.assertFalse(text and text.strip() and text.strip() in proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def init(self):
+        self.run_cli("init", "--account", self.account, "--password-stdin", text=self.password)
+
+    def start(self):
+        self.proc = subprocess.Popen(self.command + ["serve"], env=self.env, cwd=ROOT,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 8
+        while self.proc.poll() is None and time.monotonic() < end:
+            try:
+                self.assertEqual(self.request("GET", "/health"), {"status": "ok"})
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.fail("Relay did not become healthy")
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait(timeout=10)
+            self.proc = None
+
+    def request(self, method, path, body=None, auth="", expected=200):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = "Bearer " + auth
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
+        try:
+            conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, expected, path)
+            return json.loads(response.read())
+        finally:
+            conn.close()
+
+    def login(self, password, expected=200):
+        result = self.request("POST", "/api/v1/auth/login", {"email": self.account, "password": password},
+                              expected=expected)
+        return result.get("token")
+
+    def enroll(self, session, status=200):
+        self.client_id = str(uuid.uuid4())
+        device = dict(deviceId=self.client_id, name="Demo phone", platform="android", role="client",
+                      identityKey=secrets.token_urlsafe(32), clientVersion="1.0")
+        return self.request("POST", "/api/v1/devices/register", {"v": 1, "device": device},
+                            session, expected=status)
+
+    def test_no_defaults_no_implicit_reset_no_concurrent_writer(self):
+        self.run_cli("serve", ok=False)
+        self.run_cli("init", "--account", self.account, "--password-stdin", text=" ", ok=False)
+        self.init()
+        self.run_cli("init", "--account", "other", "--password-stdin", text=self.password, ok=False)
+        self.start()
+        self.run_cli("passwd", "--password-stdin", text=secrets.token_urlsafe(), ok=False)
+        self.run_cli("serve", ok=False)
+        self.assertEqual(self.request("GET", "/api/v1/auth/oauth/providers"), {"items": []})
+        self.enroll("", 401)
+        account = self.login(self.password)
+        self.request("POST", "/api/v1/auth/logout", auth=account)
+        self.enroll(account, 401)
+        self.login(secrets.token_urlsafe(), 401)
+
+    def test_durable_registration_rotation_and_revocation(self):
+        self.init()
+        self.start()
+        account = self.login(self.password)
+        creds = self.enroll(account)
+        device_id = self.client_id
+        self.request("GET", "/api/v1/account/devices", auth=creds["accessToken"], expected=401)
+        self.stop()
+        self.start()
+        self.request("GET", "/api/v1/auth/me", auth=account, expected=401)
+        self.assertEqual(self.request("GET", "/api/v1/me", auth=creds["accessToken"])["deviceId"], device_id)
+        self.assertIn(device_id, self.run_cli("devices"))
+        self.stop()
+        self.run_cli("revoke", device_id)
+        self.start()
+        self.request("GET", "/api/v1/me", auth=creds["accessToken"], expected=401)
+        creds = self.enroll(self.login(self.password))
+        self.stop()
+        replacement = secrets.token_urlsafe(30)
+        self.run_cli("passwd", "--password-stdin", text=replacement)
+        self.start()
+        self.login(self.password, 401)
+        self.assertTrue(self.login(replacement))
+        self.request("GET", "/api/v1/me", auth=creds["accessToken"], expected=401)
+        self.stop()
+        db = self.home / "relay.sqlite3"
+        with closing(sqlite3.connect(db)) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertEqual(tables, {"relay_tokens", "relay_devices", "relay_settings", "relay_register_codes"})
+        raw = db.read_bytes()
+        for sensitive in (self.password, replacement, creds["accessToken"], creds["refreshToken"]):
+            self.assertFalse(sensitive.encode() in raw)
+
+
+    def test_upgrade_keeps_existing_standalone_devices(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        db = self.home / "relay.sqlite3"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("""CREATE TABLE relay_devices (
+                device_id TEXT PRIMARY KEY, descriptor_json TEXT, role TEXT, name TEXT,
+                identity_key TEXT, revoked INTEGER, last_seen_at INTEGER
+            )""")
+            conn.execute("INSERT INTO relay_devices (device_id, role) VALUES ('retained', 'host')")
+            conn.commit()
+        from relay.db import Database
+        Database(self.home).initialize()
+        Database(self.home).initialize()
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT device_id, hub_device_id FROM relay_devices").fetchall(),
+                             [("retained", "")])
+
+
+if __name__ == "__main__":
+    unittest.main()

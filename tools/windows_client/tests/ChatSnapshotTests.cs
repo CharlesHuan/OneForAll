@@ -1,0 +1,452 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using EvaHubConnect;
+
+// Exercises the real client protocol in memory, without opening a socket or loading a user profile.
+static class ChatSnapshotTests
+{
+    static void Check(bool ok)
+    {
+        if (!ok) throw new Exception("Unexpected snapshot transfer or client state");
+    }
+
+    static ParsedChat Example(int n)
+    {
+        var chat = new ParsedChat { ChatId = "demo", Title = "title", Summary = "summary", Archived = true };
+        for (int i = 1; i <= n; i++)
+        {
+            var message = new Dictionary<string, object> {
+                { "seq", i }, { "role", "assistant" }, { "content", "item:" + i }
+            };
+            if (i == 1)
+            {
+                message["role"] = "user";
+                message["author"] = "张三";
+                message["created_at"] = 1700000000L;
+                message["content"] = "汉字：🌊\nline";
+            }
+            chat.Messages.Add(message);
+        }
+        return chat;
+    }
+
+    static HttpReply Receipt(int next, bool done)
+    {
+        var response = new Dictionary<string, object> {
+            { "ok", true }, { "complete", done }, { "next_seq", next }
+        };
+        if (done) response["stored_messages"] = next - 1;
+        else response["upload_id"] = "pending";
+        return new HttpReply { Ok = true, Status = 200, Body = JsonUtil.NewSerializer().Serialize(response) };
+    }
+
+    static void Reject<T>(Action operation, string hint = "") where T : Exception
+    {
+        try { operation(); }
+        catch (T ex)
+        {
+            Check(ex.Message.Contains(hint) && !ex.Message.Contains("unsafe-response-data"));
+            return;
+        }
+        throw new Exception("Client accepted unsafe input or an invalid receipt");
+    }
+
+    static void InterruptedUpload()
+    {
+        var chat = Example(161);
+        int next = 1, begins = 0, batches = 0;
+        bool cancel = false;
+        Func<string, string, HttpReply> transport = (path, body) => {
+            Check(path == "/api/chats/snapshot");
+            var d = JsonUtil.NewSerializer().Deserialize<Dictionary<string, object>>(body);
+            Check((string)d["chat_id"] == "demo" && (string)d["source"] == "codex" && !d.ContainsKey("replace"));
+            if ((string)d["action"] == "begin")
+            {
+                begins++;
+                Check((string)d["project"] == "new" && (bool)d["archived"] && (int)d["total_messages"] == 161);
+                Check((string)d["sha256"] == "d624bb45a4c9ab47a0a062ca95bee7e7c061f907f6d2732828a617fe638e4823");
+                return Receipt(next, next == 162);
+            }
+            Check((string)d["action"] == "batch" && (string)d["upload_id"] == "pending");
+            var list = (ArrayList)d["messages"];
+            Check(list.Count == Math.Min(80, 162 - next));
+            foreach (Dictionary<string, object> m in list) Check((int)m["seq"] == next++);
+            if (++batches == 1) cancel = true;
+            if (next == 162) throw new IOException("Lost the last reply");
+            return Receipt(next, false);
+        };
+        Func<int> send = () => ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "new", () => cancel, transport);
+        Reject<OperationCanceledException>(() => send());
+        Check(next == 81 && batches == 1);
+        cancel = false;
+        Reject<IOException>(() => send(), "Lost the last reply");
+        Check(next == 162 && batches == 3);
+        Check(send() == 161 && begins == 3 && batches == 3);
+    }
+
+    static void InvalidReceipts()
+    {
+        var chat = Example(161);
+        foreach (var invalid in new[] {
+            Receipt(0, false), Receipt(162, false), Receipt(81, true), Receipt(163, true),
+            new HttpReply { Ok = true, Status = 200, Body = "unsafe-response-data" },
+            new HttpReply { Ok = true, Status = 200, Body = "{\"ok\":true,\"complete\":false,\"next_seq\":1}" },
+            new HttpReply { Ok = true, Status = 200, Body = "{\"ok\":true,\"complete\":true,\"next_seq\":162,\"stored_messages\":159}" },
+            new HttpReply { Status = 409, Body = "unsafe-response-data" }
+        }) Reject<IOException>(() => ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "", null, (p, b) => invalid));
+        int calls = 0;
+        Reject<IOException>(() => ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "", null, (p, b) => {
+            Check(++calls == 1 && p == "/api/chats/snapshot");
+            return new HttpReply { Status = 404, Body = "unsafe-response-data" };
+        }), "升级服务端");
+        foreach (var invalid in new[] {
+            Receipt(1, false), Receipt(82, false), Receipt(162, true),
+            new HttpReply { Ok = true, Status = 200, Body = "{\"ok\":true,\"complete\":false,\"next_seq\":81,\"upload_id\":\"changed\"}" }
+        })
+        {
+            calls = 0;
+            Reject<IOException>(() => ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "", null,
+                (p, b) => ++calls == 1 ? Receipt(1, false) : invalid));
+            Check(calls == 2);
+        }
+    }
+
+    static void Limits()
+    {
+        var chat = Example(4);
+        foreach (var m in chat.Messages) m["content"] = new string('"', 512 * 1024);
+        int next = 1;
+        int sent = ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "", null, (p, b) => {
+            Check(Encoding.UTF8.GetByteCount(b) <= 4 * 1024 * 1024);
+            var d = JsonUtil.NewSerializer().Deserialize<Dictionary<string, object>>(b);
+            if (d.ContainsKey("messages"))
+            {
+                foreach (Dictionary<string, object> m in (ArrayList)d["messages"])
+                {
+                    Check((int)m["seq"] == next++ && ((string)m["content"]).Length == 512 * 1024);
+                }
+            }
+            return Receipt(next, next == 5);
+        });
+        Check(next == 5 && sent == 4);
+        Func<string, string, HttpReply> noRequest = (p, b) => { throw new Exception("Should not send a request"); };
+        chat.Messages[0]["content"] = new string('汉', 175000);
+        Reject<InvalidDataException>(() => ChatSyncEngine.UploadParsedChat(chat, "codex", "full", "", null, noRequest));
+        Reject<InvalidDataException>(() => ChatSyncEngine.UploadParsedChat(Example(0), "codex", "full", "", null, noRequest));
+        var gap = Example(2);
+        gap.Messages[1]["seq"] = 3;
+        Reject<InvalidDataException>(() => ChatSyncEngine.UploadParsedChat(gap, "codex", "full", "", null, noRequest));
+        Check(ChatSyncEngine.UploadParsedChat(chat, "codex", "summary", "", null, (p, b) => {
+            Check(p == "/api/chats/push" && !b.Contains("\"messages\""));
+            return new HttpReply { Ok = true, Status = 200, Body = "{\"ok\":true}" };
+        }) == 4);
+    }
+
+    static void ParseErrors()
+    {
+        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString("N") + ".jsonl");
+        var item = new LocalChatItem { Source = "codex", ChatId = "checked", FilePath = path, UpdatedAt = 1700000000L };
+        var line = JsonUtil.NewSerializer().Serialize(new {
+            type = "response_item", timestamp = "2024-01-01T00:00:00Z",
+            payload = new { type = "message", role = "assistant", content = new string('z', 512 * 1024) }
+        });
+        using (File.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
+        try
+        {
+            File.WriteAllText(path, line + "\n");
+            var parsed = ChatSyncEngine.ParseForSync(item, true);
+            Check(parsed.Messages.Count == 1 && parsed.UpdatedAt == 1704067200L);
+            Check(((string)parsed.Messages[0]["content"]).Length == 512 * 1024);
+            File.AppendAllText(path, "{\"type\":");
+            Reject<InvalidDataException>(() => ChatSyncEngine.ParseForSync(item, true));
+            Check(ChatSyncEngine.ParseForSync(item).Messages.Count == 1);
+            File.WriteAllBytes(path, new byte[] { 0xc3, 0x28 });
+            Reject<DecoderFallbackException>(() => ChatSyncEngine.ParseForSync(item, true));
+        }
+        finally { File.Delete(path); }
+    }
+
+    static void Handoff()
+    {
+        var first = new CloudChatItem { ChatKey = "device:codex:one", SavedPath = "private-path", Title = "untrusted-title" };
+        var second = new CloudChatItem { ChatKey = "device:claude:two", Summary = "do-not-include" };
+        string one = ChatSyncEngine.BuildHandoffPrompt(new[] { first });
+        string many = ChatSyncEngine.BuildHandoffPrompt(new[] { first, second, first });
+        foreach (var prompt in new[] { one, many })
+        {
+            Check(prompt.IndexOf("context_get(chat_key=\"device:codex:one\")", StringComparison.Ordinal) > 0);
+            Check(prompt.IndexOf("context_get", StringComparison.Ordinal) < prompt.IndexOf("chat_get", StringComparison.Ordinal));
+            Check(prompt.Contains("mode=\"summary\"") && prompt.Contains("pagination.next_seq"));
+            Check(prompt.Contains("禁止自动执行") && prompt.Contains("确认保存记忆") &&
+                prompt.Contains("bm_read") && prompt.Contains("bm_edit") && prompt.Contains("bm_write"));
+            Check(!prompt.Contains(first.SavedPath) && !prompt.Contains(first.Title) && !prompt.Contains(second.Summary));
+        }
+        Check(!one.Contains(second.ChatKey) && many.Contains("context_get(chat_key=\"device:claude:two\")"));
+        Check(many.Split(new[] { "context_get(" }, StringSplitOptions.None).Length == 3);
+        Reject<InvalidDataException>(() => ChatSyncEngine.BuildHandoffPrompt(new CloudChatItem[0]));
+        Reject<InvalidDataException>(() => ChatSyncEngine.BuildHandoffPrompt(new[] { new CloudChatItem { ChatKey = "bad\nkey" } }));
+
+        var chat = Example(3);
+        chat.Messages[0]["content"] = "初始要求";
+        chat.Messages[1]["content"] = "上次结果";
+        chat.Messages[2]["role"] = "user";
+        chat.Messages[2]["content"] = "# Files mentioned by the user:\nprivate-path\n## My request:\n最新要求";
+        string summary = ChatSyncEngine.BuildAutoSummary(chat.Messages);
+        Check(summary.Contains("初始要求") && summary.Contains("最新要求") && summary.Contains("上次结果"));
+        Check(summary.Contains("早于最近要求") && !summary.Contains("private-path"));
+        chat.Messages[2]["content"] = "初始要求";
+        Check(!ChatSyncEngine.BuildAutoSummary(chat.Messages).Contains("最近用户要求"));
+        chat.Messages[2]["content"] = "api_key=" + Guid.NewGuid().ToString();
+        Check(ChatSyncEngine.BuildAutoSummary(chat.Messages).Contains("已省略"));
+        chat.Messages[2]["content"] = new string('字', 479) + "🌊" + new string('字', 4096);
+        chat.Summary = ChatSyncEngine.BuildAutoSummary(chat.Messages);
+        Check(chat.Summary.Length < 1700);
+        new UTF8Encoding(false, true).GetBytes(chat.Summary);
+        int posts = 0;
+        ChatSyncEngine.UploadParsedChat(chat, "codex", "summary", "P", null, (path, body) => {
+            posts++;
+            Check(path == "/api/chats/push" && !body.Contains("\"messages\"") && !body.Contains("private-path"));
+            return new HttpReply { Ok = true, Status = 200, Body = "{\"ok\":true}" };
+        });
+        Check(posts == 1);
+    }
+
+    static void SkipRules()
+    {
+        var local = new LocalChatItem { Source = "codex", Project = "P", UpdatedAt = 123 };
+        var cloud = new CloudChatItem { Project = "P", UpdatedAt = 123, Completeness = "full", MessageCount = 80 };
+        Check(!cloud.IsCurrentFor(local, "full", ""));
+        Check(cloud.IsCurrentFor(local, "summary", ""));
+        cloud.SnapshotVerified = true;
+        Check(!cloud.IsCurrentFor(local, "full", "")); // Same second and title still require a digest check.
+        Check(!cloud.IsCurrentFor(local, "summary", "Other"));
+        local.Title = "changed";
+        Check(!cloud.IsCurrentFor(local, "summary", ""));
+        local.Title = "";
+        local.Archived = true;
+        Check(!cloud.IsCurrentFor(local, "summary", ""));
+        local.Archived = false;
+        local.UpdatedAt++;
+        Check(!cloud.IsCurrentFor(local, "summary", ""));
+    }
+
+    public static void Run()
+    {
+        string directory = AppDomain.CurrentDomain.BaseDirectory;
+        var web = "https://hub.example.invalid:19096";
+        var mcp = "https://hub.example.invalid:19095/mcp";
+        var settings = new DeviceConfig { web = web, endpoints = new List<string> { mcp } };
+        File.WriteAllText(Path.Combine(directory, "endpoints.json"), JsonUtil.NewSerializer().Serialize(settings));
+        var startup = HubCore.InitialEndpoints(directory);
+        Check(HubCore.ConfiguredOrigin("hub.example.invalid", startup, true) == web);
+        Check(HubCore.ConfiguredOrigin("hub.example.invalid", startup, false) + "/mcp" == mcp);
+        string path = Path.Combine(directory, "device.json");
+        HubCore.SaveDeviceConfig(path, startup);
+        HubCore.SaveDeviceConfig(path, HubCore.LoadDeviceConfig(path));
+        var saved = HubCore.LoadDeviceConfig(path);
+        Check(saved.endpoints.Count == 1 && saved.endpoints[0] == mcp && saved.web == web);
+        var old = new Dictionary<string, object> {
+            { "manual_update", true }, { "client_version", "2.5.6" }, { "installed", true },
+            { "remote_version", "2.0.12" }, { "remote_enabled", true }, { "desired_state", "running" },
+            { "state", "online" }, { "worker_pid", 1 }, { "can_update", true }, { "active_tasks", 0 }
+        };
+        var available = new OtaInfo { Checked = true, EngineVersion = "2.0.12" };
+        Check(OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
+        Check(!RemoteStatus.Parse(old).HasEngineUpdate("2.0.11"));
+        old["git_updates"] = true;
+        old["client_version"] = HubCore.ClientVersion;
+        Check(!OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
+        Check(RemoteStatus.Parse(old).HasEngineUpdate("2.0.13"));
+        ChatPagesTests.Run();
+        InterruptedUpload();
+        InvalidReceipts();
+        Limits();
+        ParseErrors();
+        SkipRules();
+        Handoff();
+        Console.WriteLine("PASS Windows snapshots: digest, cancellation, resume, lost ACK, invalid receipts, byte limits, skip rules");
+    }
+
+    public static void Main() { Run(); }
+}
+
+// Independently compiled entry point. Only the Python test's isolated, pinned loopback Hub
+// is allowed. Its short-lived device configuration never goes in a process argument.
+static class WindowsReleaseHttps
+{
+    public static int Main(string[] args)
+    {
+        int stage = 1;
+        try
+        {
+            var cfg = JsonUtil.NewSerializer().Deserialize<DeviceConfig>(Console.In.ReadToEnd());
+            var uri = new Uri(cfg.web);
+            if (uri.Scheme != "https" || uri.Host != "127.0.0.1" || cfg.cert_sha256.Length != 64) return stage;
+            HubCore.InitTls();
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            string path = Path.Combine(root, "test-device.json");
+            HubCore.SaveDeviceConfig(path, cfg);
+            if (args[0] == "prime")
+            {
+                EvaHub.Remote.GitRelease.Prime(path, cfg.web, cfg.cert_sha256);
+                EvaHub.Remote.GitRelease.Prime(path, cfg.web, cfg.cert_sha256);
+                return 0;
+            }
+            if (args[0] == "service-no-hub" || args[0] == "install-no-hub")
+            {
+                string value;
+                try
+                {
+                    if (args[0] == "service-no-hub") new EvaHub.Remote.HubSyncClient(path).Manifest(out value);
+                    else HubCore.DownloadRemoteBundle(path, out value);
+                }
+                catch (IOException) { return 0; }
+                return 10;
+            }
+            if (args[0] == "reject")
+            {
+                var rejected = HubCore.CheckForUpdate(null, path, "");
+                return !rejected.Checked && !rejected.HasUpdate && rejected.EngineVersion == "" ? 0 : 2;
+            }
+            if (args[0] == "fallback" || args[0] == "direct" || args[0] == "service")
+            {
+                if (args[0] == "service")
+                {
+                    var hub = new EvaHub.Remote.HubSyncClient(path);
+                    string origin;
+                    var item = hub.Manifest(out origin);
+                    return Encoding.UTF8.GetString(hub.Download(origin, item)) == "host" ? 0 : 7;
+                }
+                var info = HubCore.CheckForUpdate(null, path, "");
+                if (!info.Checked || info.EngineVersion != "2.0.1" || info.RemoteVersion != "1.2.3" ||
+                    info.HasUpdate || (info.Release == null) != (args[0] == "fallback")) return 8;
+                if (info.Release != null &&
+                    Encoding.UTF8.GetString(info.Release.Download(info.DownloadPath, info.RemoteSize)) != "tray") return 9;
+                return 0;
+            }
+            if (args[0] == "disabled")
+            {
+                var disabled = HubCore.CheckForUpdate(null, path, "");
+                return (!disabled.Checked && !disabled.HasUpdate && disabled.Error.Contains("未启用更新")) ? 0 : 2;
+            }
+            if (args[0] == "missing-manifest")
+            {
+                var missing = HubCore.CheckForUpdate(null, path, "");
+                return (!missing.Checked && !missing.HasUpdate && missing.Error.Contains("统一版本清单")) ? 0 : 2;
+            }
+            if (args[0] == "not-ready")
+            {
+                string unavailable;
+                try { HubCore.DownloadRemoteBundle(path, out unavailable); }
+                catch (InvalidDataException ex) { return ex.Message.Contains("暂无可用") ? 0 : 2; }
+                return 2;
+            }
+            stage = 3;
+            string version, sha;
+            byte[] bundle = HubCore.DownloadRemoteBundle(path, out version);
+            if (Encoding.UTF8.GetString(bundle) != "host" || version != "2.0.1") return stage;
+            stage = 4;
+            var check = HubCore.CheckForUpdate(null, path, "");
+            if (!check.Checked || check.EngineVersion != version || check.RemoteVersion != "1.2.3") return stage;
+            stage = 5;
+            string node = Path.Combine(root, "test-node.zip");
+            HubCore.DownloadNodeRuntimeToFile(path, node, out version, out sha);
+            return File.ReadAllText(node) == "node" && version == "24.1.0" ? 0 : stage;
+        }
+        catch (Exception) { return stage; }
+    }
+}
+
+static class WindowsSnapshotHttps
+{
+    public static int Main()
+    {
+        int stage = 1;
+        try
+        {
+            var json = JsonUtil.NewSerializer();
+            var cfg = json.Deserialize<DeviceConfig>(Console.In.ReadToEnd());
+            var uri = new Uri(cfg.web);
+            if (uri.Scheme != "https" || uri.Host != "127.0.0.1" ||
+                cfg.endpoints.Count != 0 || cfg.cert_sha256.Length != 64) return stage;
+            HubCore.InitTls();
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            var item = new LocalChatItem {
+                Source = "codex", ChatId = "demo", Title = "同步测试", Project = "样本", Archived = true,
+                FilePath = Path.Combine(root, "demo.jsonl"), UpdatedAt = 1700000000L
+            };
+            Func<int> upload = () => ChatSyncEngine.SyncChatToHub(cfg, cfg.web, item, "full", "", null, null);
+            stage = 2;
+            try { upload(); return stage; } // Server rejects the second batch exactly once.
+            catch (IOException) { }
+            stage = 3;
+            if (upload() != 241 || upload() != 241) return stage;
+            stage = 4;
+            var cloud = ChatSyncEngine.FetchCloudChats(cfg, cfg.web, 10).Items;
+            if (cloud.Count != 1 || !cloud[0].SnapshotVerified || cloud[0].SnapshotRevision.Length != 64 ||
+                cloud[0].MessageCount != 241 || cloud[0].Project != item.Project || !cloud[0].Archived) return stage;
+            stage = 5;
+            foreach (string format in new[] { "json", "md" })
+            {
+                string path = ChatSyncEngine.DownloadCloudChat(cfg, cfg.web, cloud[0], root, format, null);
+                string existing;
+                if (!ChatSyncEngine.IsLocalDownloadUpToDate(cloud[0], root, format, out existing) ||
+                    existing != path || !File.ReadAllText(path).Contains("item:241")) return stage;
+                stage++;
+            }
+            return 0;
+        }
+        catch (Exception) { return stage; } // No HTTP bodies or device data in diagnostics.
+    }
+}
+
+static class ChatPagesTests
+{
+    static Dictionary<string, object> Page(int start, int count)
+    {
+        int stop = Math.Min(start + 200, count + 1);
+        var rows = new ArrayList();
+        for (int i = start; i < stop; i++)
+            rows.Add(new Dictionary<string, object> { { "seq", i }, { "content", "item" } });
+        return new Dictionary<string, object> {
+            { "chat_key", "demo" }, { "snapshot_verified", true }, { "snapshot_revision", new string('a', 64) },
+            { "updated_at", 1700000000 }, { "completeness", "full" }, { "message_count", count },
+            { "messages", rows }, { "pagination", new Dictionary<string, object> {
+                { "start_seq", start }, { "returned", rows.Count }, { "next_seq", stop },
+                { "has_more", stop <= count }, { "total_stored", count }
+            }}
+        };
+    }
+
+    static void Reject(Action<Dictionary<string, object>> change)
+    {
+        try
+        {
+            ChatSyncEngine.ReadCloudPages("demo", new List<Dictionary<string, object>>(), start => {
+                var data = Page(start, 202);
+                if (start == 201) change(data);
+                return data;
+            });
+        }
+        catch (IOException) { return; }
+        throw new Exception("Invalid cloud page accepted");
+    }
+
+    public static void Run()
+    {
+        var output = new List<Dictionary<string, object>>();
+        ChatSyncEngine.ReadCloudPages("demo", output, start => Page(start, 10001));
+        if (output.Count != 10001) throw new Exception("Export truncated at page 50");
+        Reject(data => data["snapshot_revision"] = new string('b', 64));
+        Reject(data => data["updated_at"] = 1700000001);
+        Reject(data => data["snapshot_verified"] = false);
+        Reject(data => ((Dictionary<string, object>)((ArrayList)data["messages"])[1])["seq"] = 203);
+        Reject(data => {
+            ((ArrayList)data["messages"]).RemoveAt(1);
+            ((Dictionary<string, object>)data["pagination"])["returned"] = 1;
+        });
+    }
+}

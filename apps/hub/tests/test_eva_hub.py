@@ -1,0 +1,844 @@
+"""Comprehensive security, functional, and end-to-end tests for EVA Hub."""
+from __future__ import annotations
+
+import json
+import socket
+import ssl
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from cryptography.exceptions import InvalidTag
+
+from eva_hub.chats import ChatStore
+from eva_hub.config import HubConfig
+from eva_hub.crypto import VaultCipher, hash_admin_code, sha256_hex, verify_admin_code
+from eva_hub.db import Database
+from eva_hub.devices import DeviceManager, list_audit
+from eva_hub.server import EvaHubServer
+from eva_hub.vault import VaultManager
+
+
+def _http_call(
+    url: str,
+    *,
+    method: str = "POST",
+    body: dict | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict, dict[str, str]]:
+    hdrs = dict(headers or {})
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+    try:
+        with opener.open(req, timeout=10) as resp:
+            raw_bytes = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "json" in ctype and raw_bytes:
+                parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            else:
+                parsed = {"size": len(raw_bytes)}
+            return resp.status, parsed, dict(resp.headers.items())
+    except urllib.error.HTTPError as exc:
+        with exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except Exception:
+            parsed = {"raw": raw}
+        return exc.code, parsed, dict(exc.headers.items())
+
+
+class TestCryptoAndStorage(unittest.TestCase):
+    def test_aes_gcm_roundtrip_and_tamper_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            key_file = Path(td) / "master.key"
+            c1 = VaultCipher.load_or_create(key_file)
+            c2 = VaultCipher.load_or_create(key_file)
+            ct, nonce = c1.encrypt_secret("v_001", 1, {"password": "S3cr3t!Password", "token": "tok_xyz"})
+            self.assertNotIn(b"S3cr3t!Password", ct)
+            self.assertEqual(c2.decrypt_secret("v_001", 1, ct, nonce)["password"], "S3cr3t!Password")
+            # Wrong AAD (entry_id or version) must fail authentication.
+            with self.assertRaises(InvalidTag):
+                c2.decrypt_secret("v_002", 1, ct, nonce)
+            with self.assertRaises(InvalidTag):
+                c2.decrypt_secret("v_001", 2, ct, nonce)
+            # Tampered ciphertext must fail authentication.
+            tampered = bytes([ct[0] ^ 0xFF]) + ct[1:]
+            with self.assertRaises(InvalidTag):
+                c2.decrypt_secret("v_001", 1, tampered, nonce)
+
+    def test_scrypt_admin_verifier(self) -> None:
+        rec = hash_admin_code("MyStrongPass123!")
+        self.assertTrue(verify_admin_code("MyStrongPass123!", rec))
+        self.assertFalse(verify_admin_code("wrong-pass", rec))
+
+
+class TestVaultAndChatsCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        root = Path(self._td.name)
+        self.db = Database(root / "hub.db")
+        self.db.init()
+        self.cipher = VaultCipher.load_or_create(root / "master.key")
+        self.devices = DeviceManager(self.db)
+        self.chats = ChatStore(self.db)
+        self.vault = VaultManager(self.db, self.cipher, read_limit_per_min=3)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_vault_encryption_policies_ratelimit_and_rollback(self) -> None:
+        # 1. Create device_read, proxy_only, and catalog_only entries
+        e_read = self.vault.upsert_entry(
+            {
+                "name": "测试服务 API 密钥",
+                "category": "API 密钥",
+                "project": "EVA",
+                "aliases": ["测试API", "开发密钥"],
+                "username": "dev-bot",
+                "access_policy": "device_read",
+                "secret": {"password": "init-password-v1", "token": "sk-test-v1"},
+                "reason": "initial",
+            },
+            actor_type="admin_web",
+            actor_id="admin",
+            actor_name="管理员",
+            is_admin=True,
+        )
+        e_proxy = self.vault.upsert_entry(
+            {
+                "name": "测试中转订阅访问码",
+                "category": "订阅与代理",
+                "aliases": ["测试中转", "Hub中转"],
+                "access_policy": "proxy_only",
+                "secret": {"password": "never-expose-me"},
+            },
+            actor_type="admin_web",
+            actor_id="admin",
+            actor_name="管理员",
+            is_admin=True,
+        )
+
+        # Plaintext must NOT exist anywhere in raw SQLite DB file
+        raw_db_bytes = self.db.path.read_bytes()
+        self.assertNotIn(b"init-password-v1", raw_db_bytes)
+        self.assertNotIn(b"never-expose-me", raw_db_bytes)
+
+        # Search by Chinese alias works (metadata only)
+        found = self.vault.search_entries(query="测试中转")
+        self.assertEqual(found["total"], 1)
+        self.assertEqual(found["items"][0]["id"], e_proxy["id"])
+        self.assertNotIn("secret", found["items"][0])
+
+        # Device cannot read proxy_only entry
+        with self.assertRaises(PermissionError):
+            self.vault.read_secret(
+                e_proxy["id"],
+                actor_type="device",
+                actor_id="dev1",
+                actor_name="Laptop",
+                reason="try proxy_only",
+            )
+
+        # Device cannot downgrade proxy_only entry
+        with self.assertRaises(PermissionError):
+            self.vault.upsert_entry(
+                {"id": e_proxy["id"], "name": e_proxy["name"], "access_policy": "device_read"},
+                actor_type="device",
+                actor_id="dev1",
+                actor_name="Laptop",
+                is_admin=False,
+            )
+
+        # Device can read device_read entry up to rate limit (3/min)
+        for i in range(3):
+            out = self.vault.read_secret(
+                e_read["id"],
+                actor_type="device",
+                actor_id="dev1",
+                actor_name="Laptop",
+                reason=f"deploy step {i}",
+            )
+            self.assertEqual(out["secret"]["password"], "init-password-v1")
+        with self.assertRaises(OverflowError):
+            self.vault.read_secret(
+                e_read["id"],
+                actor_type="device",
+                actor_id="dev1",
+                actor_name="Laptop",
+                reason="4th call exceeds limit",
+            )
+
+        # Device updates entry -> version 2 -> admin rolls back to v1
+        e_v2 = self.vault.upsert_entry(
+            {
+                "id": e_read["id"],
+                "expected_version": 1,
+                "name": e_read["name"],
+                "access_policy": "device_read",
+                "secret": {"password": "rotated-password-v2"},
+                "reason": "rotate",
+            },
+            actor_type="device",
+            actor_id="dev1",
+            actor_name="Laptop",
+            is_admin=False,
+        )
+        self.assertEqual(e_v2["version"], 2)
+        rb = self.vault.rollback_version(e_read["id"], 1, actor_name="管理员")
+        self.assertEqual(rb["version"], 3)
+        revealed = self.vault.read_secret(e_read["id"], actor_type="admin_web", actor_id="admin", actor_name="管理员")
+        self.assertEqual(revealed["secret"]["password"], "init-password-v1")
+
+        # Audit log recorded denied, ok, rate_limited, rollback
+        audits = list_audit(self.db, category="vault", limit=50)["items"]
+        statuses = {a["status"] for a in audits}
+        self.assertIn("ok", statuses)
+        self.assertIn("denied", statuses)
+        self.assertIn("rate_limited", statuses)
+
+        # Legacy catalog import idempotency
+        rows = [
+            {"name": "测试中转订阅访问码", "category": "订阅与代理", "account": "", "aliases": ["测试中转"], "action": "home_subscription"},
+            {"name": "音频服务", "category": "媒体", "account": "demo-user", "aliases": ["navidrome"], "state": "已验证"},
+        ]
+        r1 = self.vault.import_catalog_rows(rows)
+        r2 = self.vault.import_catalog_rows(rows)
+        self.assertEqual(r1["created"], 1)
+        self.assertEqual(r1["updated"], 1)
+        self.assertEqual(r2["created"], 0)
+        self.assertEqual(r2["updated"], 2)
+
+    def test_dual_mode_chats_and_cjk_fulltext_search(self) -> None:
+        # Mode 1: Summary only
+        c1 = self.chats.push_summary(
+            owner_id="devA",
+            device_label="WORKSTATION",
+            source="codex",
+            chat_id="thread-summary-001",
+            title="架构选型讨论",
+            project="EVA",
+            summary="讨论了 ZeroTier 设备审批与统一 MCP 网关方案。",
+            handoff_notes="下一步开始编码。",
+        )
+        self.assertEqual(c1["completeness"], "summary")
+
+        # Mode 2: Full intact conversation
+        c2 = self.chats.push_messages(
+            owner_id="devB",
+            device_label="WORKSTATION-B",
+            source="antigravity",
+            chat_id="thread-full-002",
+            title="密码库设计完整记录",
+            project="EVA-Hub",
+            messages=[
+                {"seq": 1, "role": "user", "content": "数据库中加密保存共享密码库，按需访问。"},
+                {"seq": 2, "role": "assistant", "content": "采用 AES-256-GCM 逐条加密 + 限流 + 全审计方案。"},
+                {"seq": 3, "role": "user", "content": "顺便加入独一无二关键词：量子香蕉校验码。"},
+            ],
+        )
+        self.assertEqual(c2["chat"]["completeness"], "full")
+        self.assertEqual(c2["stored_messages"], 3)
+
+        # Updating summary on a full chat must preserve completeness='full' and stored messages!
+        c2_upd = self.chats.push_summary(
+            owner_id="devB",
+            device_label="WORKSTATION-B",
+            source="antigravity",
+            chat_id="thread-full-002",
+            title="密码库设计完整记录（已补充摘要）",
+            project="EVA-Hub",
+            summary="共享密码库功能示例。",
+        )
+        self.assertEqual(c2_upd["completeness"], "full")
+        self.assertEqual(c2_upd["message_count"], 3)
+
+        # Full-text search matches CJK text inside message #3!
+        search_hit = self.chats.list_chats(query="量子香蕉校验码")
+        self.assertEqual(search_hit["total"], 1)
+        self.assertEqual(search_hit["items"][0]["chat_id"], "thread-full-002")
+
+        # Pagination in full mode
+        p1 = self.chats.get_chat(c2_upd["chat_key"], mode="full", start_seq=1, limit=2)
+        self.assertEqual(len(p1["messages"]), 2)
+        self.assertTrue(p1["pagination"]["has_more"])
+        self.assertEqual(p1["pagination"]["next_seq"], 3)
+        p2 = self.chats.get_chat(c2_upd["chat_key"], mode="full", start_seq=3, limit=2)
+        self.assertEqual(len(p2["messages"]), 1)
+        self.assertFalse(p2["pagination"]["has_more"])
+
+        # Codex-style folder_tree: top-level devices + project folders + move_folder
+        tree_all = self.chats.folder_tree()
+        self.assertEqual(len(tree_all["devices"]), 2)
+        self.assertEqual(tree_all["total"], 2)
+        tree_laptop = self.chats.folder_tree(device="WORKSTATION-B")
+        self.assertEqual(tree_laptop["total"], 1)
+        self.assertEqual(tree_laptop["folders"][0]["name"], "EVA-Hub")
+        self.assertEqual(tree_laptop["folders"][0]["full_count"], 1)
+
+        # Move conversation into another folder and verify FTS5 + tree reflect it
+        moved = self.chats.move_folder(c1["chat_key"], "核心架构文件夹")
+        self.assertEqual(moved["project"], "核心架构文件夹")
+        tree_search = self.chats.folder_tree(query="核心架构文件夹")
+        self.assertEqual(tree_search["total"], 1)
+        self.assertEqual(tree_search["folders"][0]["name"], "核心架构文件夹")
+
+    def test_delete_chat_folder_and_batch_cleanup(self) -> None:
+        a1 = self.chats.push_messages(
+            owner_id="devA",
+            device_label="PC-A",
+            source="codex",
+            chat_id="f-a1",
+            title="A组对话1",
+            project="tmp",
+            messages=[{"seq": 1, "role": "user", "content": "唯一令牌ALPHA"}],
+        )["chat"]
+        a2 = self.chats.push_messages(
+            owner_id="devA",
+            device_label="PC-A",
+            source="codex",
+            chat_id="f-a2",
+            title="A组对话2",
+            project="tmp",
+            messages=[{"seq": 1, "role": "user", "content": "唯一令牌BETA"}],
+        )["chat"]
+        b1 = self.chats.push_messages(
+            owner_id="devB",
+            device_label="PC-B",
+            source="codex",
+            chat_id="f-b1",
+            title="B组同名文件夹对话",
+            project="tmp",
+            messages=[{"seq": 1, "role": "user", "content": "保留这条"}],
+        )["chat"]
+        u1 = self.chats.push_summary(
+            owner_id="devA",
+            device_label="PC-A",
+            source="antigravity",
+            chat_id="u-1",
+            title="未归类对话",
+            project="",
+            summary="无文件夹",
+        )
+
+        # 1. Single chat delete cleans chats, chat_messages, chats_fts, messages_fts
+        self.assertTrue(self.chats.delete_chat(a1["chat_key"]))
+        self.assertFalse(self.chats.delete_chat(a1["chat_key"]))
+        with self.assertRaises(LookupError):
+            self.chats.get_chat(a1["chat_key"])
+        self.assertEqual(self.chats.folder_tree(query="唯一令牌ALPHA")["total"], 0)
+
+        # 2. Device-scoped folder delete removes PC-A's tmp chats without touching PC-B's tmp!
+        res_del = self.chats.delete_folder(project="tmp", device="PC-A")
+        self.assertEqual(res_del["deleted"], 1)
+        self.assertEqual(res_del["chat_keys"], [a2["chat_key"]])
+        tree_after = self.chats.folder_tree()
+        remaining_keys = {it["chat_key"] for f in tree_after["folders"] for it in f["items"]}
+        self.assertEqual(remaining_keys, {b1["chat_key"], u1["chat_key"]})
+
+        # 3. Unassigned folder ("未归类") delete works cleanly
+        res_un = self.chats.delete_folder(project="未归类", is_unassigned=True)
+        self.assertEqual(res_un["deleted"], 1)
+        self.assertEqual(res_un["project"], "未归类")
+
+        # 4. Batch delete cleans remaining chat and leaves zero orphan FTS/message rows
+        res_batch = self.chats.delete_chats([b1["chat_key"]])
+        self.assertEqual(res_batch["deleted"], 1)
+        self.assertEqual(self.chats.folder_tree()["total"], 0)
+        with self.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chats").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chats_fts").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0], 0)
+
+    def test_codex_project_grouping_rename_and_folder_delete(self) -> None:
+        import sqlite3
+        from tools.eva_sync_chats import CODEX_UNGROUPED, _CodexGroups
+
+        with tempfile.TemporaryDirectory() as td:
+            codex_root = Path(td)
+            gs = sqlite3.connect(codex_root / ".codex-global-state.sqlite")
+            gs.execute("CREATE TABLE settings (scope TEXT, key TEXT, value TEXT)")
+            gs.execute(
+                "INSERT INTO settings VALUES ('global', 'local-projects', ?)",
+                (
+                    json.dumps(
+                        {
+                            "p_test": {"name": "test", "rootPaths": ["C:\\ws\\tmp"]},
+                            "p_watch": {"name": "watch", "rootPaths": ["C:\\ws\\watch", "C:\\ws\\tmp"]},
+                            "p_other": {"name": "Other", "rootPaths": ["C:\\ws\\codex"]},
+                        }
+                    ),
+                ),
+            )
+            gs.execute(
+                "INSERT INTO settings VALUES ('global', 'thread-project-assignments', ?)",
+                (json.dumps({"t_manual": {"projectKind": "local", "projectId": "p_other"}}),),
+            )
+            gs.execute(
+                "INSERT INTO settings VALUES ('global', 'projectless-thread-ids', ?)",
+                (json.dumps(["t_none"]),),
+            )
+            gs.commit()
+            gs.close()
+
+            groups = _CodexGroups(codex_root)
+            self.assertEqual(groups.resolve("t_manual", "C:\\ws\\tmp"), "Other")
+            self.assertEqual(groups.resolve("t_none", "C:\\ws\\codex"), CODEX_UNGROUPED)
+            # Ambiguous root C:\ws\tmp resolves to p_test because it is p_test's primary root.
+            self.assertEqual(groups.resolve("t_primary", "C:\\ws\\tmp"), "test")
+            self.assertEqual(groups.resolve("t_unknown", "C:\\other\\dir"), CODEX_UNGROUPED)
+
+        # Verify pushing a Codex chat moved to 未分组 updates project and can be deleted via delete_folder("未分组").
+        c1 = self.chats.push_summary(
+            owner_id="devA",
+            device_label="WORKSTATION",
+            source="codex",
+            chat_id="codex-move-1",
+            title="分组变更验证",
+            project="旧目录名",
+            summary="初始分组",
+        )
+        self.assertEqual(c1["project"], "旧目录名")
+        c2 = self.chats.push_summary(
+            owner_id="devA",
+            device_label="WORKSTATION",
+            source="codex",
+            chat_id="codex-move-1",
+            title="分组变更验证",
+            project=CODEX_UNGROUPED,
+            summary="初始分组",
+        )
+        self.assertEqual(c2["project"], "未分组")
+        del_res = self.chats.delete_folder(project="未分组", device="WORKSTATION")
+        self.assertEqual(del_res["deleted"], 1)
+        self.assertEqual(self.chats.folder_tree()["total"], 0)
+
+
+class TestEndToEndHTTPSServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.cfg = HubConfig(
+            data_dir=Path(self._td.name),
+            bind_host="127.0.0.1",
+            mcp_port=0,
+            web_port=0,
+            use_tls=True,
+            vault_read_limit_per_min=5,
+        )
+        kit = self.cfg.data_dir / "cache"
+        kit.mkdir()
+        (kit / "EVA-Hub-Connect.exe").write_bytes(b"temporary test executable")
+        (kit / "client_manifest.json").write_text('{"version":"1.0.0"}', encoding="utf-8")
+        self.server = EvaHubServer(self.cfg)
+        self.mcp_port, self.web_port = self.server.start()
+        self.server.runtime.remote.release_feed = SimpleNamespace(current=kit, disabled=False)
+        self.mcp_base = f"https://127.0.0.1:{self.mcp_port}"
+        self.web_base = f"https://127.0.0.1:{self.web_port}"
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self._td.cleanup()
+
+    def _web_headers(self, cookie: str = "") -> dict[str, str]:
+        h = {"Origin": self.web_base, "X-EVA-UI": "1"}
+        if cookie:
+            h["Cookie"] = cookie
+        return h
+
+    def test_legacy_auth_flags_are_inert_and_hidden(self) -> None:
+        runtime = self.server.runtime
+        retired = {"nas_ops": True, "git_ops": True, "ssh_login": True, "git_write": True}
+        with self.assertRaises(ValueError):
+            runtime.devices.provision_device(name="unsupported", scopes=retired)
+        provisioned = runtime.devices.provision_device(name="old-install")
+        device = provisioned["device"]
+        with runtime.db.transaction() as conn:
+            # A new database omits the obsolete columns. Recreate the old
+            # layout to verify that upgrades ignore them without wiping data.
+            fields = {row[1] for row in conn.execute("PRAGMA table_info(devices)")}
+            self.assertTrue(fields.isdisjoint({"ssh_fingerprint", "ssh_public_key", "key_status"}))
+            conn.execute("ALTER TABLE devices ADD COLUMN ssh_fingerprint TEXT")
+            conn.execute("ALTER TABLE devices ADD COLUMN ssh_public_key TEXT")
+            conn.execute("ALTER TABLE devices ADD COLUMN key_status TEXT NOT NULL DEFAULT 'none'")
+            conn.execute("UPDATE devices SET scopes_json=?, key_status='active', ssh_fingerprint='legacy'",
+                         (json.dumps({**retired, "chat_read": True}),))
+        runtime.db.init()
+        scopes = runtime.devices.check_status(device["id"])["scopes"]
+        self.assertTrue(retired.keys().isdisjoint(runtime.overview()["all_scopes"]))
+        self.assertTrue(retired.keys().isdisjoint(scopes))
+        self.assertEqual({k for k in scopes if scopes[k]}, {"chat_read"})
+        public = runtime.devices.list_devices()[0]
+        self.assertEqual(public["scopes"], scopes)
+        self.assertNotIn("key_status", public)
+        self.assertNotIn("ssh_fingerprint", public)
+
+        headers = {"Authorization": "Bearer " + provisioned["token"]}
+        code, listing, _ = _http_call(f"{self.mcp_base}/mcp", headers=headers,
+                                      body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(code, 200)
+        names = {tool["name"] for tool in listing["result"]["tools"]}
+        self.assertIn("chat_get", names)
+        self.assertTrue(names.isdisjoint({"nas_status", "gitea_read", "vault_search"}))
+        code, reply, _ = _http_call(
+            f"{self.mcp_base}/mcp", headers=headers,
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "eva_whoami"}},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(reply["result"]["structuredContent"]["device"]["scopes"], scopes)
+        runtime.devices.decide_device(device_id=device["id"], rev=device["rev"], action="approve",
+                                      scopes={**retired, "vault_read": True})
+        with runtime.db.connect() as conn:
+            row = conn.execute("SELECT scopes_json, ssh_fingerprint FROM devices").fetchone()
+            updated = json.loads(row["scopes_json"])
+            self.assertTrue(updated["vault_catalog"])
+            self.assertTrue(retired.keys().isdisjoint(updated))
+            self.assertEqual(row["ssh_fingerprint"], "legacy")
+
+    def test_full_zerotier_pause_resume_chat_and_vault_flow(self) -> None:
+        # 1. Bootstrap admin passcode via Web Console API
+        code, st, _ = _http_call(f"{self.web_base}/api/bootstrap/state", method="GET")
+        self.assertEqual(code, 200)
+        self.assertFalse(st["initialized"])
+
+        code, res, hdrs = _http_call(
+            f"{self.web_base}/api/bootstrap/setup",
+            body={"code": "AdminPass#2026"},
+            headers=self._web_headers(),
+        )
+        self.assertEqual(code, 200)
+        set_cookie = hdrs.get("Set-Cookie", "")
+        self.assertIn("__Host-evahub=", set_cookie)
+        cookie = set_cookie.split(";", 1)[0]
+
+        # 2. Browser Origin forbidden on MCP port
+        code, _, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            headers={"Origin": self.web_base},
+        )
+        self.assertEqual(code, 403)
+
+        # 3. Provision two devices (Device A: Codex on PC1; Device B: Antigravity on Laptop)
+        code, prov_a, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/provision",
+            body={
+                "name": "WORKSTATION",
+                "alias": "测试机",
+                "scopes": {"chat_read": True, "chat_write": True, "vault_catalog": True, "vault_read": True, "vault_write": True},
+            },
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        tok_a = prov_a["token"]
+
+        code, prov_b, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/provision",
+            body={
+                "name": "WORKSTATION-B",
+                "alias": "移动笔记本",
+                "scopes": {"chat_read": True, "chat_write": True, "vault_catalog": True, "vault_read": True},
+            },
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        dev_b = prov_b["device"]
+        tok_b = prov_b["token"]
+
+        # 4. Device A pushes a full conversation via unified MCP and stores a secret in Hub vault
+        mcp_a = {"Authorization": f"Bearer {tok_a}", "X-EVA-Agent": "codex"}
+        code, r_init, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "codex"}}},
+            headers=mcp_a,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(r_init["result"]["serverInfo"]["name"], "EVA Hub Unified MCP")
+
+        code, r_push, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "chat_push_messages",
+                    "arguments": {
+                        "source": "codex",
+                        "chat_id": "cross-pc-100",
+                        "title": "跨电脑接手验证对话",
+                        "project": "EVA-Hub",
+                        "summary": "PC1 完成了核心模块，交给笔记本继续验收。",
+                        "messages": [
+                            {"seq": 1, "role": "user", "content": "把完整上下文同步给反重力"},
+                            {"seq": 2, "role": "assistant", "content": "已通过统一 EVA MCP 同步完整消息。"},
+                        ],
+                    },
+                },
+            },
+            headers=mcp_a,
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(r_push["result"]["isError"])
+        chat_key = r_push["result"]["structuredContent"]["chat"]["chat_key"]
+
+        code, r_vup, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "vault_upsert",
+                    "arguments": {
+                        "name": "跨端测试密钥",
+                        "category": "API 密钥",
+                        "project": "EVA-Hub",
+                        "aliases": ["测试秘钥"],
+                        "username": "eva-agent",
+                        "access_policy": "device_read",
+                        "reason": "由 PC1 录入供笔记本共享",
+                        "secret": {"token": "eva-shared-secret-999"},
+                    },
+                },
+            },
+            headers=mcp_a,
+        )
+        self.assertEqual(code, 200)
+        entry_id = r_vup["result"]["structuredContent"]["entry"]["id"]
+
+        # 5. Device B (Antigravity on Laptop) reads Device A's full chat AND reads secret live from Hub!
+        mcp_b = {"Authorization": f"Bearer {tok_b}", "X-EVA-Agent": "antigravity"}
+        code, r_tools, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+            headers=mcp_b,
+        )
+        tool_names = {t["name"] for t in r_tools["result"]["tools"]}
+        self.assertIn("chat_get", tool_names)
+        self.assertIn("vault_get", tool_names)
+        self.assertNotIn("vault_upsert", tool_names)  # Device B does not have vault_write
+
+        code, r_chat, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "chat_get", "arguments": {"chat_key": chat_key, "mode": "full"}}},
+            headers=mcp_b,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(r_chat["result"]["structuredContent"]["messages"]), 2)
+
+        code, r_sec, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "vault_get", "arguments": {"id": entry_id, "reason": "笔记本联调测试"}}},
+            headers=mcp_b,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(r_sec["result"]["structuredContent"]["secret"]["token"], "eva-shared-secret-999")
+
+        # 6. ZeroTier Pause -> Device B immediately blocked with 403 -> Resume -> works again!
+        code, dec, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/decide",
+            body={"id": dev_b["id"], "rev": dev_b["rev"], "action": "pause"},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        rev_paused = dec["device"]["rev"]
+
+        code, blocked, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "vault_get", "arguments": {"id": entry_id, "reason": "should fail"}}},
+            headers=mcp_b,
+        )
+        self.assertEqual(code, 403)
+        self.assertIn("paused", blocked["error"])
+
+        code, resumed, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/decide",
+            body={"id": dev_b["id"], "rev": rev_paused, "action": "resume"},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+
+        code, r_ok, _ = _http_call(
+            f"{self.mcp_base}/mcp",
+            body={"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "eva_whoami", "arguments": {}}},
+            headers=mcp_b,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(r_ok["result"]["structuredContent"]["device"]["status"], "approved")
+
+        # 7. Onboarding downloads and live SHA-256 overview metadata
+        code, ov, _ = _http_call(
+            f"{self.web_base}/api/admin/overview",
+            body={},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(ov["onboarding"]["cert_sha256"]), 64)
+        self.assertEqual(len(ov["onboarding"]["join_ps1_sha256"]), 64)
+        self.assertEqual(len(ov["onboarding"]["bridge_ps1_sha256"]), 64)
+        self.assertTrue(ov["onboarding"]["exe_available"])
+        self.assertEqual(len(ov["onboarding"]["exe_sha256"]), 64)
+        for dl in ("/download/EVA-Hub-Connect.exe", "/download/join.ps1", "/download/eva-hub-bridge.ps1", "/download/join.sh", "/download/eva-hub.crt", "/download/eva-hub-antigravity-plugin.zip"):
+            c_dl, _, _ = _http_call(f"{self.web_base}{dl}", method="GET")
+            self.assertEqual(c_dl, 200, f"Download failed for {dl}")
+
+        # 7b. The shared manifest describes the same cached installer.
+        c_ver, manifest, _ = _http_call(f"{self.web_base}/api/releases/manifest", method="GET")
+        self.assertEqual(c_ver, 200)
+        ver_body = manifest["client"]
+        self.assertTrue(ver_body["available"])
+        self.assertEqual(ver_body["sha256"], ov["onboarding"]["exe_sha256"])
+        self.assertEqual(ver_body["size_bytes"], ov["onboarding"]["exe_size"])
+        self.assertEqual(ver_body["download_path"], "/download/EVA-Hub-Connect.exe")
+
+        # 8. Same-machine deduplication: re-enrolling WORKSTATION must replace old WORKSTATION upon approval (never duplicate!)
+        th1 = sha256_hex("eva_re_enroll_workstation_attempt_1_token")
+        th2 = sha256_hex("eva_re_enroll_workstation_attempt_2_token")
+        code, ap1, _ = _http_call(
+            f"{self.mcp_base}/api/device/apply",
+            body={"name": "WORKSTATION", "token_hash": th1, "machine_id": "a" * 64},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(ap1["replaces_id"], prov_a["device"]["id"])
+        # Re-applying while still pending deduplicates pending entry in place
+        code, ap2, _ = _http_call(
+            f"{self.mcp_base}/api/device/apply",
+            body={"name": "WORKSTATION", "token_hash": th2, "machine_id": "a" * 64},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(ap2["replaces_id"], prov_a["device"]["id"])
+        code, dev_list_before, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/list", body={}, headers=self._web_headers(cookie)
+        )
+        pending_workstation = [d for d in dev_list_before["devices"] if d["name"] == "WORKSTATION" and d["status"] == "pending"]
+        self.assertEqual(len(pending_workstation), 1)
+
+        # Approving the re-enrolled WORKSTATION atomically merges alias and removes the old duplicate WORKSTATION!
+        code, merged, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/decide",
+            body={"id": ap2["id"], "rev": pending_workstation[0]["rev"], "action": "approve", "scopes": {"chat_read": True}},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(merged["device"]["alias"], "测试机")  # Inherited from old WORKSTATION!
+        code, dev_list_after, _ = _http_call(
+            f"{self.web_base}/api/admin/devices/list", body={}, headers=self._web_headers(cookie)
+        )
+        all_workstation = [d for d in dev_list_after["devices"] if d["name"] == "WORKSTATION"]
+        self.assertEqual(len(all_workstation), 1)
+        self.assertEqual(all_workstation[0]["id"], ap2["id"])
+
+        # Verify WORKSTATION's existing chat was automatically migrated to the new owner_id with ZERO duplicates!
+        code, chat_after, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/list",
+            body={"q": "跨电脑接手验证对话"},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(chat_after["total"], 1)
+        migrated_chat = chat_after["items"][0]
+        self.assertEqual(migrated_chat["owner_id"], ap2["id"])
+        self.assertEqual(migrated_chat["completeness"], "full")
+        code, full_after, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/get",
+            body={"chat_key": migrated_chat["chat_key"], "mode": "full"},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(full_after["messages"]), 2)
+
+        # 9. Admin Web Console: delete folder & delete single chat endpoints + audit trail
+        self.server.runtime.chats.push_summary(
+            owner_id=dev_b["id"],
+            device_label=f"移动笔记本 · {dev_b['id'][-6:]}",
+            source="antigravity",
+            chat_id="temp-del-1",
+            title="临时测试1",
+            project="待清理分组",
+            summary="会被分组删除",
+        )
+        self.server.runtime.chats.push_summary(
+            owner_id=dev_b["id"],
+            device_label=f"移动笔记本 · {dev_b['id'][-6:]}",
+            source="antigravity",
+            chat_id="temp-del-2",
+            title="临时测试2",
+            project="待清理分组",
+            summary="也会被分组删除",
+        )
+        code, del_f, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/action",
+            body={"action": "delete_folder", "project": "待清理分组"},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(del_f["deleted"], 2)
+
+        code, del_one, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/action",
+            body={"action": "delete", "chat_key": migrated_chat["chat_key"], "title": migrated_chat["title"]},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(del_one["ok"])
+        code, gone, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/get",
+            body={"chat_key": migrated_chat["chat_key"]},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 404)
+        code, tree_final, _ = _http_call(
+            f"{self.web_base}/api/admin/chats/tree",
+            body={},
+            headers=self._web_headers(cookie),
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(tree_final["total"], 0)
+
+    def test_idle_tcp_preconnect_does_not_block_https(self) -> None:
+        """Regression test: idle raw TCP sockets (browser preconnects) must never block TLS accept."""
+        idle_socks: list[socket.socket] = []
+        try:
+            for _ in range(4):
+                idle_socks.append(socket.create_connection(("127.0.0.1", self.web_port), timeout=2))
+            for _ in range(2):
+                idle_socks.append(socket.create_connection(("127.0.0.1", self.mcp_port), timeout=2))
+
+            t0 = time.monotonic()
+            code, st, _ = _http_call(f"{self.web_base}/api/bootstrap/state", method="GET")
+            elapsed = time.monotonic() - t0
+            self.assertEqual(code, 200)
+            self.assertIn("initialized", st)
+            self.assertLess(elapsed, 2.0)
+
+            t1 = time.monotonic()
+            code_m, body_m, _ = _http_call(f"{self.mcp_base}/mcp", method="GET")
+            elapsed_m = time.monotonic() - t1
+            self.assertEqual(code_m, 405)
+            self.assertIn("error", body_m)
+            self.assertLess(elapsed_m, 2.0)
+        finally:
+            for s in idle_socks:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

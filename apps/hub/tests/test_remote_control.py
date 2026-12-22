@@ -1,0 +1,532 @@
+"""Remote enrollment, device isolation and OTA on an isolated loopback hub."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import http.client
+import json
+import secrets
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from eva_hub.config import HubConfig
+from eva_hub.crypto import sha256_hex
+from eva_hub.devices import DeviceManager, HEARTBEAT_TTL_SECONDS, list_audit
+from eva_hub.server import EvaHubServer
+
+
+def _ca_pem() -> str:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Test CA")])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+class TestRemoteControl(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.kit = root / "client_kit"
+        (self.kit / "remote").mkdir(parents=True)
+        server = EvaHubServer(HubConfig(
+            data_dir=root, bind_host="127.0.0.1", mcp_port=0, web_port=0, use_tls=False,
+        ))
+        self.mcp, self.web = server.start()
+        self.addCleanup(server.stop)
+        self.server = server
+        self.hub = server.runtime
+        sid = self.hub.create_session("127.0.0.1")
+        self.ui = {"Origin": f"http://127.0.0.1:{self.web}", "X-EVA-UI": "1"}
+        self.admin = {**self.ui, "Cookie": f"evahub_sid={sid}"}
+        provision = self.hub.devices.provision_device(name="Remote-PC")
+        self.device = provision["device"]
+        self.bearer = {"Authorization": "Bearer " + provision["token"]}
+
+    def request(
+        self, port: int, path: str, body: dict | None = None,
+        headers: dict | None = None, status: int = 200,
+    ) -> dict | bytes:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            if body is None:
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path, json.dumps(body), {
+                    "Content-Type": "application/json", **(headers or {}),
+                })
+            response = conn.getresponse()
+            data = response.read()
+            self.assertEqual(response.status, status, path)
+            return json.loads(data) if "json" in response.getheader("Content-Type", "") else data
+        finally:
+            conn.close()
+
+    def web_post(self, path: str, body: dict | None = None, status: int = 200) -> dict:
+        return self.request(self.web, "/api/admin/remote/" + path, body or {}, self.admin, status)
+
+    def config(self) -> dict:
+        return self.request(self.mcp, "/api/remote/config", {}, self.bearer)
+
+    def toggle(self, enabled: bool) -> None:
+        self.web_post("toggle", {
+            "device_id": self.device["id"], "enabled": enabled, "rev": self.device["rev"],
+        })
+        self.device = self.hub.devices.list_devices()[0]
+
+    def test_guided_private_routes_are_ordered_editable_and_not_restored(self):
+        addresses = ("10.0.0.10", "10.10.0.10")
+        cfg = replace(self.hub.config, private_ips=addresses, lan_host=addresses[0],
+                      zerotier_host=addresses[1], relay_port=18090, relay_realm_id="demo",
+                      relay_public_url=f"http://{addresses[0]}:18090")
+        manager = self.hub.remote
+        manager.seed_guided_routes(cfg)
+        self.toggle(True)
+        routes = self.config()["routes"]
+        self.assertEqual([r["endpoint"] for r in routes], [f"http://{ip}:18090" for ip in addresses])
+        self.assertEqual([r["kind"] for r in routes], ["lan", "zerotier"])
+        self.assertLess(routes[0]["priority"], routes[1]["priority"])
+        self.assertTrue(all(r["allow_http"] and r["force_relay"] and r["realm_id"] == "demo" for r in routes))
+        manager.upsert_route(id="primary", name="Edited")
+        manager.delete_route(routes[1]["id"])
+        manager.seed_guided_routes(cfg)
+        self.assertEqual([r["name"] for r in manager.list_routes()], ["Edited"])
+        manager.delete_route("primary")
+        manager.seed_guided_routes(cfg)
+        self.assertEqual(manager.list_routes(), [])
+
+    def test_guided_https_proxy_keeps_single_route(self):
+        url = "https://relay.example.org"
+        cfg = replace(self.hub.config, private_ips=("10.1.1.2", "10.10.1.2"),
+                      relay_port=18090, relay_public_url=url)
+        self.hub.remote.seed_guided_routes(cfg)
+        route, = self.hub.remote.list_routes()
+        self.assertEqual((route["id"], route["endpoint"], route["allow_http"]), ("primary", url, False))
+
+    def test_default_disabled_and_auth_boundaries(self) -> None:
+        self.assertIs(self.device["scopes"]["remote_control"], False)
+        # Pre-Remote device rows have no remote_control key.
+        old_scopes = self.device["scopes"].copy()
+        legacy = {k: v for k, v in old_scopes.items() if k != "remote_control"}
+        with self.hub.db.transaction() as conn:
+            conn.execute("UPDATE devices SET scopes_json=?", (json.dumps(legacy),))
+        self.assertEqual(self.hub.devices.list_devices()[0]["remote"]["state"], "disabled")
+        self.hub.remote.upsert_route(name="LAN", endpoint="https://lan.example")
+        config = self.config()
+        self.assertTrue(config["ok"])
+        self.assertIs(config["remote_enabled"], False)
+        self.assertFalse(config.get("routes"))
+        self.assertFalse(config.get("provisions"))
+        self.web_post("provision", {
+            "device_id": self.device["id"], "realm_id": "remote", "register_code": secrets.token_urlsafe(24),
+        }, 403)
+        self.request(self.mcp, "/api/remote/heartbeat", {"state": "online"}, self.bearer, 403)
+        for path in ("config", "heartbeat"):
+            self.request(self.mcp, "/api/remote/" + path, {}, status=401)
+            self.request(self.mcp, "/api/remote/" + path, {}, {**self.bearer, **self.ui}, 403)
+        for action in ("overview", "routes/upsert", "routes/delete", "provision", "toggle"):
+            self.request(self.web, "/api/admin/remote/" + action, {}, self.ui, 401)
+
+        self.toggle(True)
+        self.assertEqual(self.device["scopes"], {**old_scopes, "remote_control": True})
+        self.assertEqual(self.device["remote"]["state"], "not_installed")
+        self.web_post("toggle", {"device_id": self.device["id"], "enabled": False, "rev": 1}, 409)
+        self.web_post("toggle", {"device_id": self.device["id"], "enabled": "false"}, 400)
+        self.assertTrue(self.config()["remote_enabled"])
+        self.toggle(False)
+        self.assertEqual(self.device["scopes"], old_scopes)
+        self.assertFalse(self.config()["remote_enabled"])
+        self.hub.devices.decide_device(device_id=self.device["id"], rev=self.device["rev"], action="pause")
+        self.web_post("toggle", {"device_id": self.device["id"], "enabled": True}, 409)
+        self.request(self.mcp, "/api/remote/config", {}, self.bearer, 403)
+
+    def test_http_routes_require_explicit_private_network_opt_in(self) -> None:
+        self.toggle(True)
+        route = {"name": "TCP", "id": "local", "endpoint": "http://localhost"}
+        self.web_post("routes/upsert", route)
+        self.assertFalse(self.config()["routes"][0]["allow_http"])
+        for addr in ("10.0.0.1", "100.64.0.1", "172.16.0.1", "169.254.0.2", "[fc00::1]", "[fe80::1]"):
+            row = {**route, "endpoint": "http://" + addr, "allow_http": False}
+            self.web_post("routes/upsert", row, 400)
+            self.web_post("routes/upsert", {**row, "allow_http": True})
+            self.assertTrue(self.config()["routes"][0]["allow_http"])
+        for addr in ("relay.example", "100.128.0.1", "172.32.0.1", "[2001:db8::1]", "203.0.113.1"):
+            self.web_post("routes/upsert", {**route, "endpoint": "http://" + addr, "allow_http": True}, 400)
+        self.web_post("routes/upsert", {**route, "ca_pem": _ca_pem()}, 400)
+
+    def test_routes_priority_ca_validation_and_revision(self) -> None:
+        self.toggle(True)
+        route = {"name": "LAN", "endpoint": "https://lan.example", "priority": 30}
+        for bad in (
+            {"endpoint": "file:///tmp/x"}, {"endpoint": "https://"}, {"endpoint": "http://host:99999"},
+            {"kind": "unknown"}, {"realm_id": "../"}, {"priority": "high"}, {"priority": -1},
+            {"endpoint": "http://user@lan.example"}, {"endpoint": "https://lan.example/?query"},
+            {"ca_pem": "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----"},
+        ):
+            with self.subTest(bad=bad):
+                self.web_post("routes/upsert", {**route, **bad}, 400)
+        self.assertFalse(self.hub.remote.list_routes())
+        pem = _ca_pem()
+        self.web_post("routes/upsert", {**route, "ca_pem": pem + "-----BEGIN " + "PRIVATE KEY-----"}, 400)
+        route.update(ca_pem=pem)
+        route["id"] = self.web_post("routes/upsert", route)["route"]["id"]
+        self.web_post("routes/upsert", {
+            "name": "ZeroTier", "kind": "zerotier", "endpoint": "https://zt.example", "priority": 10,
+        })
+        before = self.config()
+        self.assertEqual(before["selection"], "auto")
+        self.assertEqual([r["name"] for r in before["routes"]], ["ZeroTier", "LAN"])
+        self.assertEqual(before["routes"][1]["ca_pem"].strip(), pem.strip())
+        self.web_post("routes/upsert", {**route, "enabled": False})
+        after = self.config()
+        self.assertNotEqual(before["revision"], after["revision"])
+        self.assertEqual([r["name"] for r in after["routes"]], ["ZeroTier"])
+        self.assertEqual(len(self.web_post("overview")["routes"]), 2)
+        self.web_post("routes/upsert", {"id": route["id"], "enabled": True})
+        self.assertEqual(self.config()["revision"], before["revision"])
+        self.web_post("routes/delete", {"id": route["id"]})
+        self.assertEqual([r["name"] for r in self.hub.remote.list_routes()], ["ZeroTier"])
+
+    def test_encrypted_device_bound_single_consumer(self) -> None:
+        self.toggle(True)
+        self.hub.remote.upsert_route(name="LAN", endpoint="https://lan.example")
+        code = secrets.token_urlsafe(24)
+        result = self.web_post("provision", {
+            "device_id": self.device["id"], "realm_id": "remote", "register_code": code,
+        })
+        self.assertFalse("register_code" in result["provision"])
+        with self.hub.db.connect() as conn:
+            row = conn.execute("SELECT * FROM remote_provisions").fetchone()
+            self.assertTrue(row["register_code_hash"] == sha256_hex(code))
+            self.assertTrue(row["register_code_ciphertext"])
+            self.assertEqual(len(row["register_code_nonce"]), 12)
+            self.assertIsNone(row["consumed_at"])
+        other = self.hub.devices.provision_device(name="Second-PC", scopes={"remote_control": True})
+        other_config = self.request(
+            self.mcp, "/api/remote/config", {"device_id": self.device["id"]},
+            {"Authorization": "Bearer " + other["token"]},
+        )
+        self.assertFalse(other_config["provisions"])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            replies = [pool.submit(self.config) for _ in range(4)]
+            claims = [item for reply in replies for item in reply.result()["provisions"]]
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0]["realm_id"], "remote")
+        self.assertTrue(claims[0]["register_code"] == code)
+        self.assertFalse(self.config()["provisions"])
+        with self.hub.db.connect() as conn:
+            consumed = conn.execute("SELECT * FROM remote_provisions").fetchone()
+            self.assertIsNotNone(consumed["consumed_at"])
+            self.assertIsNone(consumed["register_code_ciphertext"])
+            self.assertIsNone(consumed["register_code_nonce"])
+        for payload in (result, self.web_post("overview"), list_audit(self.hub.db)):
+            self.assertFalse(code in json.dumps(payload))
+        for file in self.hub.db.path.parent.glob("eva_hub.db*"):
+            self.assertFalse(code.encode() in file.read_bytes())
+
+    def test_expired_or_disabled_provisions_never_reappear(self) -> None:
+        self.toggle(True)
+        self.hub.remote.upsert_route(name="LAN", endpoint="https://lan.example")
+        self.hub.remote.issue_provision(self.device["id"], "remote", secrets.token_urlsafe(24))
+        with self.hub.db.transaction() as conn:
+            conn.execute("UPDATE remote_provisions SET expires_at=0")
+        self.assertFalse(self.config()["provisions"])
+        self.hub.remote.issue_provision(self.device["id"], "remote", secrets.token_urlsafe(24))
+        previous = self.device
+        self.toggle(False)
+        self.assertFalse(self.hub.remote.get_device_remote_config(previous)["remote_enabled"])
+        self.toggle(True)
+        self.assertFalse(self.config()["provisions"])
+
+    def test_provision_tampering_rolls_back_the_whole_delivery(self) -> None:
+        self.toggle(True)
+        for realm in ("first", "second"):
+            self.hub.remote.upsert_route(name=realm, realm_id=realm, endpoint=f"https://{realm}.example")
+            self.hub.remote.issue_provision(self.device["id"], realm, secrets.token_urlsafe(24))
+        with self.hub.db.transaction() as conn:
+            conn.execute("UPDATE remote_provisions SET register_code_ciphertext=randomblob(32) WHERE realm_id='second'")
+        self.request(self.mcp, "/api/remote/config", {}, self.bearer, 500)
+        with self.hub.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(consumed_at) FROM remote_provisions").fetchone()[0], 0)
+        self.hub.remote.issue_provision(self.device["id"], "second", secrets.token_urlsafe(24))
+        self.assertEqual([p["realm_id"] for p in self.config()["provisions"]], ["first", "second"])
+        self.assertFalse(self.config()["provisions"])
+
+    def test_heartbeat_identity_bounds_and_sensitive_diagnostics(self) -> None:
+        self.toggle(True)
+        other = self.hub.devices.provision_device(name="Other-PC", scopes={"remote_control": True})["device"]
+        for invalid in ({"state": "unknown"}, {"service_mode": "invalid"}, {"connected_clients": -1},
+                        {"active_tasks": True}, {"routes": [{"latency_ms": -1}]}):
+            with self.subTest(invalid=invalid):
+                self.request(self.mcp, "/api/remote/heartbeat", invalid, self.bearer, 400)
+        code = secrets.token_urlsafe(24)
+        payload = {
+            "device_id": other["id"], "last_heartbeat": 1, "state": "online", "installed": True,
+            "last_error": "register_code=" + code,
+            "routes": [
+                {"id": "lan", "latency_ms": 10, "register_code": code, "last_error": "Bearer " + code},
+                {"id": "zt", "last_error": "failed --register-code " + code},
+            ],
+        }
+        result = self.request(self.mcp, "/api/remote/heartbeat", payload, self.bearer)
+        self.assertFalse(code in json.dumps(result))
+        self.assertEqual(result["remote"]["device_id"], self.device["id"])
+        self.assertGreater(result["remote"]["last_heartbeat"], 1)
+        self.assertEqual(result["remote"]["routes"][0]["latency_ms"], 10)
+        with self.hub.db.connect() as conn:
+            rows = conn.execute("SELECT device_id, routes_json, last_error FROM remote_devices").fetchall()
+            self.assertEqual([row["device_id"] for row in rows], [self.device["id"]])
+            self.assertFalse(code in rows[0]["routes_json"] or code in rows[0]["last_error"])
+
+    def test_heartbeat_overview_and_device_replacement(self) -> None:
+        self.toggle(True)
+        payload = {
+            "installed": True, "service_mode": "windows_service", "state": "busy",
+            "client_version": "2.5.0", "remote_version": "1.1.0",
+            "active_route_id": "lan", "active_route_label": "LAN",
+            "host_device_id": "host-test", "host_fingerprint": "ab" * 32,
+            "connected_clients": 2, "active_tasks": 1, "can_update": False,
+            "update_state": "waiting", "last_error": "test message",
+        }
+        self.request(self.mcp, "/api/remote/heartbeat", payload, self.bearer)
+        remote = self.web_post("overview")["devices"][0]["remote"]
+        for key, value in payload.items():
+            self.assertEqual(remote[key], value, key)
+        self.assertGreater(remote["last_heartbeat"], 0)
+        overview = self.request(self.web, "/api/admin/overview", {}, self.admin)
+        self.assertEqual(overview["remote"]["enabled"], 1)
+        self.assertEqual(overview["remote"]["online"], 1)
+        with patch("eva_hub.devices.now_ts", return_value=remote["last_heartbeat"] + HEARTBEAT_TTL_SECONDS + 1):
+            stale = self.hub.devices.list_devices()[0]["remote"]
+            self.assertEqual(stale["state"], "offline")
+            self.assertEqual((stale["connected_clients"], stale["active_tasks"]), (0, 0))
+        self.assertEqual(overview["releases"]["schema_version"], 2)
+
+        self.hub.remote.upsert_route(name="LAN", endpoint="https://lan.example")
+        self.hub.remote.issue_provision(self.device["id"], "remote", secrets.token_urlsafe(24))
+        pending = self.hub.devices.apply_device(
+            name=self.device["name"], token_hash=sha256_hex(secrets.token_hex(24)), ip="127.0.0.1",
+        )
+        new = self.hub.devices.decide_device(
+            device_id=pending["id"], rev=1, action="approve", scopes={"remote_control": True},
+        )
+        self.hub.db.init()
+        self.assertFalse(self.hub.remote.get_device_remote_config(new)["provisions"])
+        with self.hub.db.connect() as conn:
+            rows = conn.execute("SELECT device_id, host_fingerprint FROM remote_devices").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(new["id"], payload["host_fingerprint"])])
+        self.request(self.mcp, "/api/remote/config", {}, self.bearer, 401)
+
+    def test_idle_polling_updates_live_status_without_database_writes(self) -> None:
+        self.toggle(True)
+        self.config()
+        path = "/api/remote/heartbeat"
+        payload = {"installed": True, "state": "online", "service_mode": "windows_service",
+                   "host_device_id": "worker", "host_fingerprint": "abc", "remote_version": "2.0.6"}
+        self.request(self.mcp, path, payload, self.bearer)
+        before = self.hub.devices.list_devices()[0]
+        # data_version changes on commits by other connections, even if the final
+        # values are the same. Exercise the HTTP handlers, including authentication.
+        with self.hub.db.connect() as observer:
+            version = observer.execute("PRAGMA data_version").fetchone()[0]
+            for i in range(1, 11):
+                self.config()
+                self.request(self.mcp, path, {
+                    **payload, "state": "busy", "routes": [{"id": "lan", "rtt_ms": i}],
+                    "active_route_id": str(i), "active_tasks": i, "connected_clients": i, "can_update": False,
+                }, self.bearer)
+            current = self.web_post("overview")["devices"][0]
+            self.assertEqual(observer.execute("PRAGMA data_version").fetchone()[0], version)
+            self.assertEqual(current["request_count"], before["request_count"] + 20)
+            self.assertEqual(current["last_tool"], "api:remote/heartbeat")
+            self.assertEqual(current["online_state"], "online")
+            remote = current["remote"]
+            self.assertEqual((remote["state"], remote["routes"][0]["rtt_ms"]), ("busy", 10))
+            self.assertEqual((remote["active_tasks"], remote["connected_clients"]), (10, 10))
+            self.assertFalse(remote["can_update"])
+            self.assertEqual(self.hub.devices.authenticate_bearer(self.bearer["Authorization"])[0]["request_count"],
+                             current["request_count"])
+            self.request(self.mcp, path, {**payload, "remote_version": "2.0.7", "last_error": "retry"}, self.bearer)
+            row = observer.execute("SELECT * FROM remote_devices").fetchone()
+            self.assertEqual((row["remote_version"], row["last_error"]), ("2.0.7", "retry"))
+            self.assertIsNone(row["last_heartbeat"])
+            self.assertEqual((row["routes_json"], row["connected_clients"], row["active_tasks"]), ("[]", 0, 0))
+            self.assertNotEqual(observer.execute("PRAGMA data_version").fetchone()[0], version)
+
+    def test_poll_activity_concurrency_and_checkpoint(self) -> None:
+        self.toggle(True)
+        self.config()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.config(), range(12)))
+        devices = self.hub.devices
+        self.assertEqual(devices.list_devices()[0]["request_count"], 13)
+        devices.record_activity(self.device["id"], "127.0.0.2", "api:remote/config", "new-agent")
+        saved = DeviceManager(self.hub.db).list_devices()[0]
+        self.assertEqual((saved["last_ip"], saved["request_count"]), ("127.0.0.2", 14))
+        self.assertIn("new-agent", saved["agents"])
+        devices.record_activity(self.device["id"], "127.0.0.2", "api:remote/heartbeat")
+        devices.record_activity(self.device["id"], "127.0.0.2", "initialize")
+        self.assertEqual(DeviceManager(self.hub.db).list_devices()[0]["request_count"], 16)
+        devices.record_activity(self.device["id"], "127.0.0.2", "api:remote/config")
+        devices.flush_activity()
+        devices.flush_activity()
+        self.assertEqual(DeviceManager(self.hub.db).list_devices()[0]["request_count"], 17)
+
+    def test_wal_lifetime_and_graceful_shutdown(self) -> None:
+        self.toggle(True)
+        self.config()
+        self.request(self.mcp, "/api/remote/heartbeat", {"installed": True, "state": "online"}, self.bearer)
+        wal = Path(str(self.hub.db.path) + "-wal")
+        initial = wal.stat()
+        self.config()
+        current = wal.stat()
+        self.assertEqual((current.st_ino, current.st_size), (initial.st_ino, initial.st_size))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(self.server.stop).result()
+        self.assertFalse(wal.exists())
+        device = self.hub.devices.list_devices()[0]
+        self.assertEqual(device["remote"]["state"], "offline")
+        self.assertEqual(device["request_count"], 3)
+        self.assertEqual(DeviceManager(self.hub.db).list_devices()[0]["request_count"], 3)
+
+    def test_previous_version_snapshot_is_not_a_live_connection(self) -> None:
+        self.toggle(True)
+        with self.hub.db.transaction() as conn:
+            conn.execute("""INSERT INTO remote_devices
+                            (device_id, installed, state, last_heartbeat, connected_clients, active_tasks, updated_at)
+                            VALUES (?, 1, 'busy', 4102444800, 2, 1, 1)""", (self.device["id"],))
+        old = self.hub.devices.list_devices()[0]["remote"]
+        self.assertEqual((old["state"], old["connected_clients"], old["active_tasks"]), ("offline", 0, 0))
+        self.hub.remote.report_heartbeat(self.device, {"installed": True, "state": "online"})
+        with self.hub.db.connect() as conn:
+            row = conn.execute("SELECT last_heartbeat,connected_clients,active_tasks FROM remote_devices").fetchone()
+            self.assertEqual(tuple(row), (None, 0, 0))
+        self.assertEqual(self.hub.devices.list_devices()[0]["remote"]["state"], "online")
+
+    def test_heartbeat_does_not_outlive_grant_or_process(self) -> None:
+        self.toggle(True)
+        remote = self.hub.remote
+        original = self.device
+        remote.report_heartbeat(original, {"installed": True, "host_device_id": "worker",
+                                           "host_fingerprint": "abc", "state": "busy", "active_tasks": 1})
+        remote.report_heartbeat(original, {"installed": True, "state": "connecting"})
+        restart = DeviceManager(self.hub.db).list_devices()[0]["remote"]
+        self.assertEqual((restart["host_device_id"], restart["host_fingerprint"]), ("worker", "abc"))
+        self.assertEqual(restart["state"], "offline")
+        self.assertIsNone(restart["last_heartbeat"])
+        self.toggle(False)
+        with self.assertRaises(PermissionError):
+            remote.report_heartbeat(original, {"state": "online", "host_device_id": "different"})
+        self.toggle(True)
+        self.assertEqual(self.device["remote"]["state"], "offline")
+        self.assertEqual(self.device["remote"]["host_device_id"], "worker")
+        self.assertIsNone(self.device["remote"]["last_heartbeat"])
+
+    def test_cached_component_downloads(self) -> None:
+        self.hub.remote.release_feed = SimpleNamespace(current=self.kit, disabled=False)
+        self.assertFalse(self.request(self.web, "/api/releases/manifest")["remote"]["available"])
+        kit = self.kit / "remote"
+        (self.kit / "client_manifest.json").write_text('{"version":"2.5.0"}', encoding="utf-8")
+        (self.kit / "EVA-Hub-Connect.exe").write_bytes(b"client fixture")
+        (kit / "remote_manifest.json").write_text(
+            '{"version":"1.2.3","min_client_version":"2.5.0","requires_idle":true}', encoding="utf-8",
+        )
+        (kit / "eva-remote-bundle.zip").write_bytes(b"remote fixture")
+        manifest = self.request(self.web, "/api/releases/manifest")
+        self.assertEqual(manifest["schema_version"], 2)
+        for component, version, data in (("client", "2.5.0", b"client fixture"), ("remote", "1.2.3", b"remote fixture")):
+            release = manifest[component]
+            self.assertTrue(release["available"])
+            self.assertEqual(release["version"], version)
+            self.assertEqual(release["size_bytes"], len(data))
+            self.assertEqual(release["sha256"], hashlib.sha256(data).hexdigest().upper())
+            self.assertEqual(self.request(self.web, release["download_path"]), data)
+        self.assertEqual(manifest["remote"]["min_client_version"], "2.5.0")
+        self.request(self.web, "/api/client/version", status=404)
+        self.toggle(True)
+        self.assertEqual(self.config()["desired_remote_version"], "1.2.3")
+        (kit / "private.key").write_bytes(b"private fixture")
+        (kit / "old.zip").write_bytes(b"old fixture")
+        for filename in ("private.key", "old.zip", "../client_manifest.json", "%2e%2e%2fclient_manifest.json",
+                         "..\\client_manifest.json", "missing.zip"):
+            self.request(self.web, "/download/remote/" + filename, status=404)
+        (kit / "remote_manifest.json").write_text(
+            json.dumps({"version": "1.2.3", "sha256": "0" * 64}), encoding="utf-8",
+        )
+        self.assertFalse(self.config()["desired_remote_version"])
+        self.request(self.web, "/download/remote/eva-remote-bundle.zip", status=404)
+
+    def test_client_release_must_match_cached_manifest(self) -> None:
+        self.hub.remote.release_feed = SimpleNamespace(current=self.kit, disabled=False)
+        self.assertFalse(self.request(self.web, "/api/releases/manifest")["client"]["available"])
+        path = self.kit / "EVA-Hub-Connect.exe"
+        path.write_bytes(b"client fixture")
+        self.request(self.web, "/download/EVA-Hub-Connect.exe", status=404)
+        manifest = {"version": "1.0", "exe_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        (self.kit / "client_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(self.request(self.web, "/download/EVA-Hub-Connect.exe"), path.read_bytes())
+        path.write_bytes(b"unpublished client")
+        self.assertFalse(self.request(self.web, "/api/releases/manifest")["client"]["available"])
+        self.request(self.web, "/download/EVA-Hub-Connect.exe", status=404)
+
+    def test_no_local_or_database_fallback(self) -> None:
+        self.toggle(True)
+        legacy = self.hub.config.data_dir / "client-kit" / "remote"
+        legacy.mkdir(parents=True)
+        (legacy / "eva-remote-bundle.zip").write_bytes(b"ignored")
+        (legacy / "remote_manifest.json").write_text('{"version":"1.1"}')
+        self.assertFalse(self.config()["desired_remote_version"])
+        self.request(self.web, "/download/remote/eva-remote-bundle.zip", status=404)
+        self.assertTrue(self.request(self.web, "/api/releases/manifest")["updates_disabled"])
+        status = self.request(self.web, "/api/admin/releases", {}, self.admin)
+        self.assertEqual(status["state"], "unconfigured")
+        self.assertFalse(status["android"]["available"])
+        self.assertFalse(status["client"]["available"])
+
+    def test_runtime_manifest_download_and_integrity(self) -> None:
+        self.hub.remote.release_feed = SimpleNamespace(current=self.kit, disabled=False)
+        self.assertFalse(self.request(self.web, "/api/releases/manifest")["runtime"]["available"])
+        self.request(self.web, "/download/runtime/node-win-x64.zip", status=404)
+        rt = self.kit / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        payload = b"portable-node-zip-fixture"
+        digest = hashlib.sha256(payload).hexdigest().upper()
+        (rt / "node-win-x64.zip").write_bytes(payload)
+        (rt / "runtime_manifest.json").write_text(json.dumps({
+            "version": "24.18.0", "arch": "x64", "artifact_name": "node-win-x64.zip",
+            "sha256": digest, "size_bytes": len(payload),
+            "download_path": "/download/runtime/node-win-x64.zip",
+        }), encoding="utf-8")
+        manifest = self.request(self.web, "/api/releases/manifest")
+        release = manifest["runtime"]
+        self.assertIs(release["available"], True)
+        self.assertEqual(release["version"], "24.18.0")
+        self.assertEqual(release["arch"], "x64")
+        self.assertEqual(release["sha256"], digest)
+        self.assertEqual(release["size_bytes"], len(payload))
+        self.assertEqual(release["download_path"], "/download/runtime/node-win-x64.zip")
+        self.assertEqual(self.request(self.web, release["download_path"]), payload)
+        self.assertEqual(self.request(self.web, "/download/runtime/runtime_manifest.json")["version"], "24.18.0")
+        for bad in ("../client_manifest.json", "..\\client_manifest.json", "other.zip", "node.exe"):
+            self.request(self.web, "/download/runtime/" + bad, status=404)
+        (rt / "node-win-x64.zip").write_bytes(b"tampered")
+        self.assertFalse(self.request(self.web, "/api/releases/manifest")["runtime"]["available"])
+        self.request(self.web, "/download/runtime/node-win-x64.zip", status=404)
+
+
+if __name__ == "__main__":
+    unittest.main()

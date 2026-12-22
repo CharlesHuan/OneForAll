@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { IdentityStore, IdentityInvalidError } from '../src/identity-store.ts'
+import { acquireInstanceLock } from '../src/instance-lock.ts'
+import { importPairing } from '../src/import-pairing.ts'
+import { resolveRealmStorage } from '../src/realm-storage.ts'
+import { generateKeyPair } from '../src/vendor/crypto/index.ts'
+
+const route = (port, realm_id = 'one') => ({ realm_id, endpoint: 'https://127.0.0.1:' + port })
+const sha256 = input => createHash('sha256').update(input).digest('hex')
+const fingerprint = key => sha256(Buffer.from(key, 'base64url')).slice(0, 12).toUpperCase().match(/.{4}/g).join(' ')
+const scope = (home, r) => join(home, 'realms', sha256(r.realm_id))
+const save = (dir, file, value) => writeFile(join(dir, file), typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 })
+async function temporaryHome(t) {
+  const dir = await mkdtemp(fileURLToPath(new URL('../.tmp-home-', import.meta.url)))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return join(dir, 'profile')
+}
+function peer() {
+  const { publicKey } = generateKeyPair()
+  return { deviceId: randomUUID(), name: 'Mobile', platform: 'android', publicKey, fingerprint: fingerprint(publicKey), trustedAt: Date.now() }
+}
+async function legacy(dir) {
+  await mkdir(dir, { recursive: true })
+  const { privateKey, publicKey } = generateKeyPair()
+  const device = { schemaVersion: 1, deviceId: randomUUID(), name: 'Original name', publicKey }
+  const phone = peer()
+  await save(dir, 'device.json', device)
+  await save(dir, 'device.key', privateKey + '\n')
+  await save(dir, 'trusted-peers.json', { schemaVersion: 1, peers: [phone] })
+  return { device, phone }
+}
+async function credentials(dir, serverUrl, deviceId) {
+  await mkdir(dir, { recursive: true })
+  await save(dir, 'server-credentials.json', {
+    schemaVersion: 1, serverUrl, deviceId, authorizationMethod: 'account',
+    accessToken: randomBytes(32).toString('base64url'), refreshToken: randomBytes(32).toString('base64url'),
+    accessTokenExpiresAt: Date.now() + 120000, refreshTokenExpiresAt: Date.now() + 240000,
+  })
+}
+
+test('only the explicit profile is used, with durable pinning and endpoint-bound credentials', async t => {
+  const home = await temporaryHome(t)
+  const main = route(9201)
+  const alternate = route(9202)
+  const { device } = await legacy(join(home, 'ds-harness-remote'))
+  const storage = await resolveRealmStorage(home, [main])
+  assert.equal(storage.identities.directory, scope(home, main))
+  const host = storage.identities.current()
+  assert.notEqual(host.deviceId, device.deviceId)
+  assert.notEqual(host.publicKey, device.publicKey)
+  const added = peer()
+  await storage.identities.trustPeer(added)
+  await credentials(storage.realm, main.endpoint, host.deviceId)
+  const restart = await resolveRealmStorage(home, [main])
+  assert.equal(restart.identities.current().fingerprint, host.fingerprint)
+  assert.ok(await restart.identities.lookupPeer(added.deviceId))
+  await assert.rejects(restart.identities.trustPeer({ ...peer(), deviceId: added.deviceId }), IdentityInvalidError)
+  await assert.rejects(resolveRealmStorage(home, [alternate]), IdentityInvalidError)
+  await assert.rejects(resolveRealmStorage(home, [main, alternate]), IdentityInvalidError)
+  await assert.rejects(resolveRealmStorage(home, [{ ...main, ca_pem: 'changed' }]), IdentityInvalidError)
+})
+
+test('a partial pair, wrong key, orphan trust list or deleted bound identity fails closed', async t => {
+  const home = await temporaryHome(t)
+  const r = route(9401)
+  const dir = scope(home, r)
+  const { device } = await legacy(dir)
+  await resolveRealmStorage(home, [r])
+  await save(dir, 'device.key', generateKeyPair().privateKey)
+  await assert.rejects(resolveRealmStorage(home, [r]), IdentityInvalidError)
+  await rm(join(dir, 'device.key'))
+  await assert.rejects(resolveRealmStorage(home, [r]), IdentityInvalidError)
+  assert.equal(JSON.parse(await readFile(join(dir, 'device.json'), 'utf8')).deviceId, device.deviceId)
+  await rm(join(dir, 'device.json'))
+  await assert.rejects(resolveRealmStorage(home, [r]), IdentityInvalidError)
+  await assert.rejects(new IdentityStore({directory:dir}).loadOrCreate('new'), IdentityInvalidError)
+  assert.ok(!existsSync(join(dir, 'device.key')))
+  assert.ok(!existsSync(join(dir, 'device.json')))
+})
+
+test('same-origin path realms never borrow another realm authorization or duplicate the private key', async t => {
+  const home = await temporaryHome(t)
+  const one = route(9501, 'path-a')
+  const two = { ...route(9501, 'path-b'), endpoint: one.endpoint + '/other' }
+  const first = await resolveRealmStorage(home, [one])
+  const second = await resolveRealmStorage(home, [two])
+  const host = first.identities.current()
+  assert.notEqual(second.identities.current().deviceId, host.deviceId)
+  await credentials(first.identities.directory, one.endpoint, host.deviceId)
+  assert.ok(await first.store.load(one.endpoint, host.deviceId))
+  assert.ok(!await second.store.load(one.endpoint, host.deviceId))
+  assert.notEqual(second.identities.current().publicKey, host.publicKey)
+  const restart = await resolveRealmStorage(home, [two])
+  assert.ok(!await restart.store.load(one.endpoint, host.deviceId))
+})
+
+async function legacyPairing(t) {
+  const base = await temporaryHome(t)
+  const original = join(base, 'old')
+  const home = join(base, 'remote-host')
+  const config = join(base, 'remote-config.json')
+  const r = { ...route(9323), id: 'local', name: 'Local', kind: 'relay', priority: 1 }
+  const origin = sha256(new URL(r.endpoint).origin).slice(0, 24)
+  const src = join(original, 'ds-harness-remote', 'servers', origin, 'host')
+  const binding = join(original, 'eva-remote-host', sha256(r.realm_id))
+  const { device, phone } = await legacy(src)
+  phone.membershipId = 'account:local'
+  const tablet = { ...peer(), membershipId: phone.membershipId }
+  await save(src, 'trusted-peers.json', { schemaVersion: 1, peers: [phone] })
+  const pins = join(binding, 'eva-pins', device.deviceId)
+  await mkdir(pins, { recursive: true })
+  await save(pins, sha256(tablet.deviceId) + '.json', tablet)
+  await credentials(src, r.endpoint, device.deviceId)
+  const record = { identity: origin, credentials: origin, url: r.endpoint, deviceId: device.deviceId }
+  await save(binding, 'binding.json', record)
+  const configure = routes => save(base, 'remote-config.json', { remote_enabled: true, routes })
+  await configure([r])
+  const migrate = () => importPairing(original, home, r.realm_id, config)
+  return { migrate, configure, r, original, src, home, base, device, phone, tablet, record, pins, binding }
+}
+
+test('explicit migration verifies both pin layouts, preserves the source and never imports authorization', async t => {
+  const { migrate, r, src, home, device, phone, tablet } = await legacyPairing(t)
+  const before = sha256(await readFile(join(src, 'server-credentials.json')))
+  assert.equal(await migrate(), 2)
+  assert.equal(sha256(await readFile(join(src, 'server-credentials.json'))), before)
+  assert.equal(existsSync(join(scope(home, r), 'server-credentials.json')), false)
+  await assert.rejects(migrate())
+  const wrong = { ...r, endpoint: route(9324).endpoint }
+  await assert.rejects(resolveRealmStorage(home, [wrong], undefined, true), IdentityInvalidError)
+  const result = await resolveRealmStorage(home, [r], undefined, true)
+  assert.equal(result.identities.current().deviceId, device.deviceId)
+  assert.ok(result.identities.current().publicKey === device.publicKey)
+  for (const p of [phone, tablet]) {
+    const saved = await result.identities.lookupPeer(p.deviceId)
+    assert.ok(saved.publicKey === p.publicKey && saved.membershipId === p.membershipId)
+  }
+  assert.equal(await result.store.load(r.endpoint, device.deviceId), undefined)
+  // Stand in for a successful fresh enrollment. After that, regular binding
+  // rules apply, including explicit reapproval for a changed endpoint.
+  await result.store.save({ deviceId: device.deviceId, serverUrl: r.endpoint, authorizationMethod: 'account',
+    accessToken: randomBytes(24).toString('base64url'), refreshToken: randomBytes(24).toString('base64url'),
+    accessTokenExpiresAt: Date.now() + 5000, refreshTokenExpiresAt: Date.now() + 10000 })
+  await resolveRealmStorage(home, [r])
+  await assert.rejects(resolveRealmStorage(home, [wrong]), IdentityInvalidError)
+  const next = await resolveRealmStorage(home, [wrong], undefined, true)
+  assert.equal(await next.store.load(wrong.endpoint, device.deviceId), undefined)
+})
+
+test('migration refuses conflicting realms, endpoints, active service, credentials, keys and altered pins', async t => {
+  const { migrate, configure, r, original, src, home, base, device, tablet, record, pins } = await legacyPairing(t)
+  const lock = await acquireInstanceLock(join(base, 'remote-host.lock'))
+  try { await assert.rejects(migrate(), { code: 'ELOCKED' }) } finally { await lock.release() }
+  await configure([{ ...r, realm_id: 'other' }])
+  await assert.rejects(migrate())
+  await configure([{ ...r, endpoint: route(9324).endpoint }])
+  await assert.rejects(migrate())
+  await configure([r, { ...r, id: 'second', endpoint: route(9324).endpoint }])
+  await assert.rejects(migrate())
+  await configure([r])
+  const duplicate = join(original, 'eva-remote-host', sha256('other'))
+  await mkdir(duplicate)
+  await save(duplicate, 'binding.json', record)
+  await assert.rejects(migrate())
+  await rm(duplicate, { recursive: true })
+  await credentials(src, r.endpoint, randomUUID())
+  await assert.rejects(migrate())
+  await credentials(src, r.endpoint, device.deviceId)
+  await save(src, 'device.json', { ...device, publicKey: tablet.publicKey })
+  await assert.rejects(migrate())
+  await save(src, 'device.json', device)
+  await save(pins, sha256(tablet.deviceId) + '.json', { ...tablet, fingerprint: 'wrong' })
+  await assert.rejects(migrate())
+  assert.equal(existsSync(scope(home, r)), false)
+})

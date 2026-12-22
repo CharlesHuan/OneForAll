@@ -1,0 +1,12 @@
+[
+  {
+    "id": "primary",
+    "name": "Remote",
+    "realm_id": "remote",
+    "kind": "public",
+    "endpoint": "https://relay.example.org",
+    "priority": 10,
+    "force_relay": true,
+    "enabled": false
+  }
+]

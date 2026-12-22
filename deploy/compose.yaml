@@ -1,0 +1,168 @@
+name: eva-remote
+
+services:
+  # Full installation. Explicitly select this service to run a single integrated relay.
+  hub:
+    profiles: [full]
+    pull_policy: never
+    image: "${EVA_HUB_IMAGE:-eva-remote-hub-hub:latest}"
+    build:
+      context: ../apps
+      dockerfile: hub/Dockerfile
+      args:
+        EVA_PIP_INDEX_URL: "${EVA_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      EVA_HUB_TLS: "1"
+      EVA_HUB_MCP_PORT: "${EVA_HUB_MCP_PORT:-18095}"
+      EVA_HUB_WEB_PORT: "${EVA_HUB_WEB_PORT:-18096}"
+      EVA_HUB_RELAY_PORT: "${EVA_HUB_RELAY_PORT:-18090}"
+      EVA_HUB_RELAY_TLS: "${EVA_HUB_RELAY_TLS:-0}"
+      EVA_HUB_RELAY_REALM_ID: "${EVA_HUB_RELAY_REALM_ID:-remote}"
+      EVA_HUB_VAULT_RPM: "${EVA_HUB_VAULT_RPM:-10}"
+      EVA_HUB_SESSION_TTL: "${EVA_HUB_SESSION_TTL:-1800}"
+      EVA_HUB_ALLOWED_NETS: "${EVA_HUB_ALLOWED_NETS:-}"
+      EVA_HUB_ALLOWED_HOSTS: "${EVA_HUB_ALLOWED_HOSTS:-}"
+      EVA_HUB_PRIVATE_IPS: "${EVA_HUB_PRIVATE_IPS:-}"
+      EVA_HUB_LAN_HOST: "${EVA_HUB_LAN_HOST:-}"
+      EVA_HUB_ZEROTIER_HOST: "${EVA_HUB_ZEROTIER_HOST:-}"
+      EVA_HUB_TLS_CERT: "${EVA_HUB_TLS_CERT:-}"
+      EVA_HUB_TLS_KEY: "${EVA_HUB_TLS_KEY:-}"
+      EVA_HUB_ROUTES_FILE: "${EVA_HUB_ROUTES_FILE:-}"
+      EVA_HUB_UPDATES_FILE: "${EVA_HUB_UPDATES_FILE:-${EVA_DEFAULT_UPDATES_FILE:-}}"
+      EVA_HUB_ADMIN_CODE_FILE: "${EVA_HUB_ADMIN_CODE_FILE:-}"
+      EVA_HUB_MEMORY_INTERNAL: "${EVA_HUB_MEMORY_INTERNAL:-0}"
+      EVA_HUB_MEMORY_URL: "${EVA_HUB_MEMORY_URL:-}"
+      EVA_HUB_MEMORY_TOKEN_FILE: "${EVA_HUB_MEMORY_TOKEN_FILE:-}"
+      EVA_HUB_MEMORY_PROJECT: "${EVA_HUB_MEMORY_PROJECT:-main}"
+      EVA_HUB_RELAY_PUBLIC_URL: "${EVA_HUB_RELAY_PUBLIC_URL:-}"
+      EVA_HUB_RELAY_CERT: "${EVA_HUB_RELAY_CERT:-}"
+      EVA_HUB_RELAY_KEY: "${EVA_HUB_RELAY_KEY:-}"
+      EVA_HUB_RELAY_ACCOUNT: "${EVA_HUB_RELAY_ACCOUNT:-}"
+      EVA_HUB_RELAY_PASSWORD_FILE: "${EVA_HUB_RELAY_PASSWORD_FILE:-}"
+      EVA_HUB_RELAY_STUN_URLS: "${EVA_HUB_RELAY_STUN_URLS:-}"
+      EVA_HUB_RELAY_TURN_URLS: "${EVA_HUB_RELAY_TURN_URLS:-}"
+      EVA_HUB_RELAY_TURN_USERNAME: "${EVA_HUB_RELAY_TURN_USERNAME:-}"
+      EVA_HUB_RELAY_TURN_PASSWORD_FILE: "${EVA_HUB_RELAY_TURN_PASSWORD_FILE:-}"
+      EVA_HUB_RELAY_TURN_SECRET_FILE: "${EVA_HUB_RELAY_TURN_SECRET_FILE:-}"
+      EVA_HUB_RELAY_TRUSTED_PROXY_IPS: "${EVA_HUB_RELAY_TRUSTED_PROXY_IPS:-}"
+      EVA_HUB_RELAY_IMPORT_STATE: "${EVA_HUB_RELAY_IMPORT_STATE:-}"
+      EVA_HUB_PRIMARY_NAME: "${EVA_HUB_PRIMARY_NAME:-}"
+    ports:
+      - "${EVA_LISTEN_IP:-127.0.0.1}:${EVA_HUB_MCP_PORT:-18095}:${EVA_HUB_MCP_PORT:-18095}"
+      - "${EVA_LISTEN_IP:-127.0.0.1}:${EVA_HUB_WEB_PORT:-18096}:${EVA_HUB_WEB_PORT:-18096}"
+      - "${EVA_RELAY_LISTEN_IP:-127.0.0.1}:${EVA_HUB_RELAY_PORT:-18090}:${EVA_HUB_RELAY_PORT:-18090}"
+    volumes:
+      - "${EVA_STORAGE:-hub_data}:/data"
+      - "${EVA_SETTINGS:-hub_config}:/config:ro"
+    networks: [default, memory_private]
+    healthcheck:
+      test: ["CMD", "python", "-B", "run.py", "health"]
+      interval: 30s
+      timeout: 9s
+      retries: 3
+      start_period: 10s
+
+  # Optional local knowledge base. Only Hub joins this internal network.
+  basic-memory:
+    profiles: [memory]
+    image: ghcr.io/basicmachines-co/basic-memory:1.1.0@sha256:b443bf253ee68208dbd32ad0bff2878dea4827d564010c5cc4dd167a4c98e528
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command: ["basic-memory", "mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000", "--path", "/mcp", "--project", "main"]
+    networks: [memory_private]
+    volumes:
+      - basic_memory_data:/app/data
+    environment:
+      BASIC_MEMORY_CONFIG_DIR: /app/data/.basic-memory
+      BASIC_MEMORY_HOME: /app/data/basic-memory
+      BASIC_MEMORY_PROJECT_ROOT: /app/data
+      BASIC_MEMORY_DEFAULT_PROJECT: main
+      BASIC_MEMORY_MCP_PROJECT: main
+      BASIC_MEMORY_DEFAULT_SEARCH_TYPE: text
+      BASIC_MEMORY_AUTO_UPDATE: "false"
+      FASTMCP_HTTP_ALLOWED_HOSTS: '["basic-memory:8000","127.0.0.1:8000"]'
+      FASTMCP_STATELESS_HTTP: "true"
+      FASTMCP_JSON_RESPONSE: "true"
+      FASTMCP_CHECK_FOR_UPDATES: "off"
+      HF_HUB_OFFLINE: "1"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -B
+        - -c
+        - |
+          import http.client, json
+          c = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)
+          c.request("POST", "/mcp", json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+                    {"Content-Type":"application/json","Accept":"application/json, text/event-stream"})
+          response = c.getresponse()
+          tools = {row["name"] for row in json.load(response)["result"]["tools"]}
+          exit(0 if response.status == 200 and {"bm_search","bm_context"} <= tools else 1)
+      interval: 60s
+      timeout: 8s
+      retries: 3
+      start_period: 45s
+
+  relay:
+    build:
+      context: ../apps/relay
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      EVA_BIND_HOST: 0.0.0.0
+      EVA_DATA_DIR: /data
+      EVA_DOMAIN: ${EVA_DOMAIN:-}
+      EVA_PUBLIC_URL: ${EVA_PUBLIC_URL:-}
+    ports:
+      - "${EVA_PUBLISH_IP:-127.0.0.1}:${EVA_PUBLISH_PORT:-8080}:8080"
+    volumes:
+      - relay_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/health'); exit(0 if c.getresponse().status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      EVA_DOMAIN: ${EVA_DOMAIN:-}
+      EVA_RELAY_TARGET: ${EVA_RELAY_TARGET:-relay}
+      EVA_PROXY_PORT: ${EVA_HUB_RELAY_PORT:-8080}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "${EVA_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro"
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  memory_private:
+    internal: true
+
+volumes:
+  basic_memory_data:
+  hub_data:
+  hub_config:
+  relay_data:
+  caddy_data:
+  caddy_config:

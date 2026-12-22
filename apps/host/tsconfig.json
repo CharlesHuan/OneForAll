@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@dsh-remote/*": [
+        "./src/vendor/*/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

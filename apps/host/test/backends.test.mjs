@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { discoverExecutables } from '../src/acp/executable-discovery.ts'
+import { AcpRemoteGateway, cursorBinaryCandidates } from '../src/acp/gateway.ts'
+import { readAntigravityUsage } from '../src/acp/adapters/antigravity-usage.ts'
+import { readPortableSummaries, selfTestPortableSqlite } from '../src/acp/adapters/antigravity/portable-sqlite.ts'
+import { discoverAntigravitySessions, discoverAntigravityWorkspaces } from '../src/acp/adapters/antigravity/transcript-loader.ts'
+import { parseCodexCall } from '../src/codex/method-policy.ts'
+import { parseAcpCall } from '../src/acp/method-policy.ts'
+import { CodexAppServerClient } from '../src/codex/app-server.ts'
+import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from '../src/codex/desktop-groups.ts'
+import { CodexRemoteDomain, codexBinaryCandidates } from '../src/codex/domain.ts'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const logger = { info() {}, warn() {}, debug() {}, error() {} }
+const context = { connectionId: 'first', peerDeviceId: 'phone' }
+
+test('inline SQLite discovers AGY projects and sessions from a read-only snapshot, including committed WAL pages', async t => {
+  const folder = await mkdtemp(join(root, '.agy-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  await selfTestPortableSqlite()
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(folder, 'main.db'))
+  try {
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, workspace_uris TEXT, step_count INTEGER, last_modified_time TEXT)')
+    const insert = db.prepare('INSERT INTO conversation_summaries VALUES(?,?,?,?,?)')
+    for (const n of [1, 2]) {
+      const path = join(folder, 'project #' + n)
+      await mkdir(path)
+      if (n === 2) db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0')
+      insert.run('session-' + n, 'Session ' + n, JSON.stringify([pathToFileURL(path).href]), n, '2026-01-0' + n + 'T00:00:00Z')
+      await copyFile(join(folder, 'main.db'), join(folder, n === 1 ? 'base.db' : 'live.db'))
+    }
+    await copyFile(join(folder, 'main.db-wal'), join(folder, 'live.db-wal'))
+  } finally { db.close() }
+  const base = join(folder, 'base.db')
+  const live = join(folder, 'live.db')
+  const files = await readdir(folder)
+  const before = await Promise.all([live, live + '-wal'].map(file => readFile(file)))
+  const project = join(folder, 'project #1')
+  const next = join(folder, 'project #2')
+  assert.deepEqual(await discoverAntigravityWorkspaces(base, folder, readPortableSummaries), [project])
+  assert.deepEqual(await discoverAntigravityWorkspaces(live, folder, readPortableSummaries), [next, project])
+  const sessions = await discoverAntigravitySessions(next, 30, folder, live, readPortableSummaries)
+  assert.deepEqual(sessions.map(session => session.title), ['Session 2'])
+  assert.deepEqual(await readdir(folder), files)
+  assert.ok((await readFile(live)).equals(before[0]))
+  assert.ok((await readFile(live + '-wal')).equals(before[1]))
+  // A damaged final frame must never become authority for a new workspace.
+  const corrupted = Buffer.from(before[1])
+  corrupted[corrupted.length - 1] ^= 1
+  const broken = join(folder, 'broken.db')
+  await writeFile(broken, before[0])
+  await writeFile(broken + '-wal', corrupted)
+  assert.deepEqual(await discoverAntigravityWorkspaces(broken, folder, readPortableSummaries), [project])
+})
+
+function fakeBackend(call) {
+  return {
+    async start() { this.ready = true },
+    async close() { this.ready = false },
+    isReady() { return this.ready },
+    onInbound(handler) { this.emit = handler; return () => {} },
+    onUnavailable() { return () => {} },
+    async respond() {},
+    async respondError() {},
+    call,
+  }
+}
+
+test('native CLI discovery covers PATH, local agy and npm nested, hoisted and legacy vendor packages', async t => {
+  const home = await mkdtemp(join(root, '.cli-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const windows = process.platform === 'win32'
+  const ext = windows ? '.exe' : ''
+  const env = { PATH: join(home, 'path with space'), NPM_CONFIG_PREFIX: join(home, 'npm') }
+  const options = { home, env, arch: 'x64', node: join(home, 'bin', 'node' + ext) }
+  const pathCli = join(env.PATH, 'codex' + ext)
+  const agy = join(home, '.local', 'bin', 'agy' + ext)
+  const pathAgy = join(env.PATH, 'agy' + ext)
+  const scope = join(env.NPM_CONFIG_PREFIX, windows ? '' : 'lib', 'node_modules', '@openai')
+  const target = windows ? 'pc-windows-msvc' : process.platform === 'darwin' ? 'apple-darwin' : 'unknown-linux-musl'
+  const alias = 'codex-' + process.platform + '-x64'
+  const vendors = [join(scope, 'codex', 'node_modules', '@openai', alias), join(scope, alias), join(scope, 'codex')]
+    .map(pkg => join(pkg, 'vendor', 'x86_64-' + target, 'codex', 'codex' + ext))
+  const bundled = join(home, 'AppData', 'Local', 'OpenAI', 'Codex', 'bin', 'build-id', 'codex.exe')
+  const codexFiles = [...(windows ? [bundled] : []), pathCli, ...vendors]
+  for (const file of [agy, pathAgy, ...codexFiles]) {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, '', { mode: 0o700 })
+  }
+  assert.deepEqual(discoverExecutables('codex', options), codexFiles)
+  assert.deepEqual(discoverExecutables('agy', options), [agy, pathAgy])
+  assert.deepEqual(cursorBinaryCandidates(pathAgy), [pathAgy])
+  assert.deepEqual(codexBinaryCandidates(pathCli), [pathCli])
+})
+
+test('Codex stdio client initializes a local subprocess, correlates RPCs and awaits shutdown', async t => {
+  let child
+  const client = new CodexAppServerClient('test-codex', logger, () => {
+    child = spawn(process.execPath, ['-e', `
+      const rl = require('node:readline').createInterface({ input: process.stdin })
+      let ready = false
+      rl.on('line', line => {
+        const {id, method} = JSON.parse(line)
+        if (method === 'initialized') ready = true
+        else console.log(JSON.stringify({ id, result: { ready, method } }))
+      })
+    `], { windowsHide: true, cwd: root, env: { NODE_DISABLE_COMPILE_CACHE: '1' } })
+    return child
+  })
+  t.after(() => client.close())
+  await client.start()
+  assert.deepEqual(await client.call('model/list', {}), { ready: true, method: 'model/list' })
+  await client.close()
+  assert.equal(client.isReady(), false)
+  assert.ok(child.exitCode !== null || child.signalCode !== null)
+})
+
+test('Codex catalog matches the shared Windows and Python title, scope, archive and grouping cases', async t => {
+  const home = await mkdtemp(join(root, '.codex-catalog-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const { settings, projects, threads } = JSON.parse(await readFile(join(root, 'test/codex-catalog.json'), 'utf8'))
+  const hostMap = settings['app-server-project-id-by-legacy-project-id-by-host']
+  hostMap['local:' + home] = hostMap['local:HOME']
+  delete hostMap['local:HOME']
+  await writeFile(join(home, '.codex-global-state.json'), JSON.stringify(settings))
+  const nativeNames = new Map(projects.map(p => [p.id, p.name]))
+  const rows = await groupDesktopThreads(threads.filter(isCodexCatalogThread), nativeNames, home)
+  const actual = new Map(rows.map(row => [row.id, {
+    project: row.projectId === '__eva_unassigned__' ? '未分组' : row.desktopProjectName ?? nativeNames.get(row.projectId),
+    title: row.name,
+    archived: row.archived === true,
+  }]))
+  for (const { id, expected } of threads) assert.deepEqual(actual.get(id) ?? null, expected, id)
+  assert.equal(rows.length, threads.filter(row => row.expected !== null).length)
+})
+
+test('Codex catalog applies local renames and safe title fallbacks without granting a project', async t => {
+  const home = await mkdtemp(join(root, '.codex-title-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const live = new Map([['native', 'Old']])
+  const entries = [
+    { id: 'indexed', projectId: 'native', name: '# AGENTS.md instructions', preview: 'wrong' },
+    { id: 'preview', name: '', preview: '🪐'.repeat(101) },
+    { id: 'starter-id', name: '<environment_context>', preview: '<instructions>skip' },
+  ]
+  const file = join(home, '.codex-global-state.json')
+  await writeFile(file, JSON.stringify({
+    'local-projects': { local: { name: 'Renamed', rootPaths: [] } },
+    'app-server-project-id-by-legacy-project-id-by-host': { ['local:' + home]: { local: 'native' } },
+  }))
+  await writeFile(join(home, 'session_index.jsonl'), '{"id":"indexed","thread_name":"old"}\n{"id":"indexed","thread_name":"new"}\n{"id":')
+  const data = await groupDesktopThreads(entries, live, home)
+  assert.deepEqual(data.map(row => row.name), ['new', '🪐'.repeat(100) + '…', 'Codex 对话 · starter-'])
+  assert.equal(data[0].projectId, '__eva_desktop__:local')
+  assert.equal(data[0].desktopProjectName, 'Renamed')
+  assert.equal(live.get('native'), 'Old')
+  await writeFile(file, JSON.stringify({ 'local-projects': {} }))
+  assert.equal((await groupDesktopThreads(entries, live, home))[0].projectId, '__eva_unassigned__')
+  await writeFile(file, '{}')
+  assert.equal((await groupDesktopThreads(entries, live, home))[0].projectId, 'native')
+})
+
+test('Codex desktop assignments override paths without exposing synthetic projects as roots', async t => {
+  const home = await mkdtemp(join(root, '.codex-test-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const settings = {
+    'local-projects': {
+      first: { name: 'First', rootPaths: ['C:\\demo'] },
+      second: { name: 'Second', rootPaths: ['\\\\?\\UNC\\NAS\\Repo'] },
+    },
+    'thread-project-assignments': {
+      pinned: { projectKind: 'local', projectId: 'second' },
+      none: { projectKind: 'local', projectId: 'second' },
+    },
+    'projectless-thread-ids': ['none'],
+    'app-server-project-id-by-legacy-project-id-by-host': { ['local:' + home]: { first: 'live' } },
+  }
+  const legacy = join(home, '.codex-global-state.json')
+  await writeFile(legacy, JSON.stringify(settings))
+  const input = [
+    { id: 'pinned', cwd: 'C:/demo', projectId: 'live' },
+    { id: 'none', cwd: 'C:/demo', projectId: 'live' },
+    { id: 'inferred', cwd: '\\\\?\\C:\\DeMo\\' },
+    { id: 'unc', cwd: '\\\\nas\\repo' },
+    { id: 'sibling', cwd: 'C:/demo-other' },
+  ]
+  const check = async () => {
+    const data = await groupDesktopThreads(input, new Map([['live', 'First']]), home)
+    assert.deepEqual(data.map(row => row.projectId),
+      ['__eva_desktop__:second', '__eva_unassigned__', 'live', '__eva_desktop__:second', '__eva_unassigned__'])
+    assert.equal(data[0].desktopProjectName, 'Second')
+    assert.equal(data[1].desktopProjectName, undefined)
+    assert.equal(input[0].projectId, 'live')
+  }
+  await check()
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, '.codex-global-state.sqlite'))
+  try {
+    db.exec('create table settings(scope text,key text,value text)')
+    const insert = db.prepare("insert into settings values('global',?,?)")
+    for (const [key, value] of Object.entries(JSON.parse(await readFile(legacy, 'utf8')))) {
+      insert.run(key, JSON.stringify(value))
+    }
+  } finally { db.close() }
+  await writeFile(legacy, '{}')
+  await check()
+  assert.equal(normalizeCodexPathForCompare('C:/demo/../Else'), 'c:/else')
+  assert.notEqual(normalizeCodexPathForCompare('/tmp/Case'), normalizeCodexPathForCompare('/tmp/case'))
+})
+
+test('Codex interactive index grants existing threads only, never arbitrary roots, children or stale ids', async t => {
+  const outside = dirname(root.replace(/[\\/]+$/, ''))
+  const demo = { id: 'demo', name: 'Demo', roots: [{ path: root }] }
+  const thread = { id: 'outside', cwd: outside, source: 'vscode', name: 'Indexed' }
+  let present = true
+  let readCwd = outside
+  let projectSupport = true
+  const calls = []
+  const app = fakeBackend(async (method, params) => {
+    calls.push(method)
+    if (method === 'account/read') return { requiresOpenaiAuth: false }
+    if (method === 'project/list') return { data: projectSupport ? [demo] : [] }
+    if (method === 'thread/list') {
+      assert.equal(params.useStateDbOnly, true)
+      if (!params.modelProviders) return { data: [{ id: 'normal', cwd: root, source: 'cli' }] }
+      assert.deepEqual(params.modelProviders, [])
+      if (params.archived) return { data: [
+        { id: 'archived-ok', cwd: root, source: 'cli', title: 'Legacy title\nSecond line' },
+        { id: 'outside-archived', cwd: outside, source: 'vscode' },
+        { id: 'active', cwd: root, source: 'vscode', archived: false },
+      ] }
+      if (!params.cursor) return { data: [
+        { id: 'normal', cwd: root, source: 'cli' },
+        { id: 'bot', cwd: root, source: 'exec' },
+        { id: 'nested', cwd: root, source: 'vscode', parentThreadId: 'normal' },
+        { id: 'sub', projectId: demo.id, source: 'cli', threadSource: 'subagent' },
+        { id: 'archived-inside', cwd: root, source: 'cli', archived: true },
+      ], nextCursor: 'second' }
+      return { data: [
+        ...(present ? [thread] : []),
+        { ...thread, id: 'child', parentThreadId: 'normal' },
+        { ...thread, id: 'review', threadSource: 'guardian_review' },
+        { ...thread, id: 'automation', source: 'exec' },
+        { ...thread, id: 'archived', archived: true },
+        { ...thread, id: 'relative', cwd: '..' },
+      ] }
+    }
+    if (method === 'thread/read') return { thread: { ...thread, id: params.threadId, cwd: readCwd } }
+    throw new Error('Unexpected Codex method ' + method)
+  })
+  const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' }, logger, () => app, [])
+  t.after(() => domain.close())
+  await domain.start()
+  const peer = domain.createPeer(context, async () => {})
+  const call = (method, params) => peer.call({ method, params })
+  const page = await call('thread/list', { archived: false })
+  assert.equal(page.nextCursor, 'second')
+  assert.deepEqual(page.data.map(t => t.id), ['normal'])
+  assert.equal(page.data[0].archived, false)
+  const archived = await call('thread/list', { archived: true })
+  assert.deepEqual(archived.data.map(t => t.id), ['archived-ok'])
+  assert.equal(archived.data[0].archived, true)
+  assert.equal(archived.data[0].name, 'Legacy title')
+  assert.equal(archived.data[0].title, undefined)
+  const second = await call('thread/list', { archived: false, cursor: page.nextCursor })
+  assert.deepEqual(second.data.map(t => t.id), ['outside'])
+  assert.equal(second.data[0].source, undefined)
+  const read = id => call('thread/read', { threadId: id, includeTurns: false })
+  assert.equal((await read(thread.id)).thread.id, thread.id)
+  await assert.rejects(read('unknown'), { code: 'CODEX_THREAD_NOT_ALLOWED' })
+  await assert.rejects(read('child'), { code: 'CODEX_THREAD_NOT_ALLOWED' })
+  await assert.rejects(domain.resolveThreadWorkspace(context.connectionId, thread.id), { code: 'CODEX_THREAD_UNAVAILABLE' })
+  await assert.rejects(call('thread/fork', { threadId: thread.id }), { code: 'CODEX_PATH_NOT_ALLOWED' })
+  await assert.rejects(call('thread/start', { cwd: outside }), { code: 'CODEX_PATH_NOT_ALLOWED' })
+  await assert.rejects(call('dsh/directoryList', { path: outside }), { code: 'CODEX_PATH_NOT_ALLOWED' })
+  assert.equal(calls.includes('thread/fork') || calls.includes('thread/start'), false)
+  readCwd = dirname(outside)
+  await assert.rejects(read(thread.id), { code: 'CODEX_THREAD_NOT_ALLOWED' })
+  readCwd = outside
+  present = false
+  await assert.rejects(read(thread.id), { code: 'CODEX_THREAD_NOT_ALLOWED' })
+  present = true
+  projectSupport = false
+  assert.equal((await call('thread/list', {})).data[0].projectId, undefined)
+  assert.equal((await call('thread/list', { cursor: 'second' })).data[0].projectId, '__eva_unassigned__')
+  assert.equal((await read(thread.id)).thread.id, thread.id)
+  await assert.rejects(call('thread/start', { cwd: outside }), { code: 'CODEX_PATH_NOT_ALLOWED' })
+})
+
+for (const elevated of [false, true]) test('Codex history, permissions and detached approvals, full access ' + elevated, async t => {
+  const threadId = 'test-thread'
+  const project = { id: 'project', name: 'Demo', roots: [{ path: root }] }
+  const thread = { id: threadId, cwd: root, projectId: project.id, status: { type: 'active' } }
+  const quota = { usedPercent: 25, windowDurationMins: 300 }
+  const prompts = []
+  const app = fakeBackend(async (method, params) => {
+    switch (method) {
+      case 'account/read': return { requiresOpenaiAuth: false }
+      case 'account/rateLimits/read': return { rateLimits: { primary: quota } }
+      case 'project/list': return { data: [project] }
+      case 'thread/list': return { data: [thread] }
+      case 'thread/read':
+      case 'thread/resume': return { thread }
+      case 'thread/goal/get': return { goal: null }
+      case 'thread/unsubscribe': return { status: 'notLoaded' }
+      case 'thread/turns/list': return { data: [{
+        id: 'history', status: 'completed', itemsView: 'full',
+        items: [
+          { type: 'userMessage', id: 'user', text: 'hello' },
+          { type: 'subAgentActivity', id: 'task', agentThreadId: 'worker', kind: 'started' },
+          { type: 'subAgentActivity', id: 'result', agentThreadId: 'worker', kind: 'completed' },
+          { type: 'agentMessage', id: 'assistant', text: 'done' },
+        ],
+      }] }
+      case 'turn/start': prompts.push(params); return { turn: { id: 'turn' } }
+      default: throw new Error('Unexpected Codex call ' + method)
+    }
+  })
+  const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' }, logger,
+    () => app, [], 0, 0, 60, undefined, undefined, async () => ({ state: 'not_detected', processes: [] }), elevated)
+  t.after(() => domain.close())
+  await domain.start()
+  const peer = domain.createPeer(context, async () => {})
+  const call = (method, params = {}) => peer.call({ method, params })
+  assert.deepEqual((await call('project/list')).data, [project])
+  assert.equal((await call('thread/list')).data[0].id, threadId)
+  assert.deepEqual((await call('account/rateLimits/read')).windows, [quota])
+  const history = await call('dsh/sessionHistory', { threadId })
+  const events = history.records.map(record => record.event)
+  assert.equal(events.filter(event => event.type === 'tool/call' && event.data.name === 'codex.subagent').length, 1)
+  assert.ok(events.some(event => event.type === 'assistant/message'))
+  await call('thread/resume', { threadId, model: 'test-model' })
+  const turn = { threadId, input: [{ type: 'text', text: 'continue' }], model: 'test-model', serviceTierForTurn: 'priority' }
+  const explicit = { ...turn, permissionPreset: 'danger-full-access' }
+  if (!elevated) await assert.rejects(call('turn/start', explicit), { code: 'INVALID_MESSAGE' })
+  await call('turn/start', elevated ? explicit : turn)
+  assert.equal(prompts[0].model, 'test-model')
+  assert.equal(prompts[0].approvalPolicy, elevated ? 'never' : 'on-request')
+  assert.equal(prompts[0].sandboxPolicy.type, elevated ? 'dangerFullAccess' : 'workspaceWrite')
+  if (!elevated) assert.equal(prompts[0].sandboxPolicy.networkAccess, false)
+  assert.equal('permissionPreset' in prompts[0], false)
+  assert.equal(prompts[0].serviceTierForTurn, 'priority')
+  assert.equal((await call('dsh/threadWriterStatus', { threadId })).remoteOwner, 'this_device')
+  await peer.closeAll()
+  app.emit({ kind: 'request', id: 1, method: 'item/fileChange/requestApproval', params: { threadId } })
+  await setImmediate()
+  assert.deepEqual(domain.activity(), { active_turns: 1, pending_approvals: 1 })
+  domain.createPeer({ ...context, connectionId: 'second' }, async () => {})
+  app.emit({ kind: 'notification', method: 'serverRequest/resolved', params: { threadId, requestId: 1 } })
+  app.emit({ kind: 'notification', method: 'turn/completed', params: { threadId, turn: { id: 'turn' } } })
+  await setImmediate()
+  assert.deepEqual(domain.activity(), { active_turns: 0, pending_approvals: 0 })
+  assert.equal(prompts.length, 1)
+})
+
+for (const enabled of [false, true]) test('Antigravity quota, workspace, detached prompts, auto-approval ' + enabled, async t => {
+  const command = 'test-agy'
+  const backend = 'antigravity'
+  const sessionId = 'test-conversation'
+  const usage = await readAntigravityUsage(command, {
+    force: true,
+    exec: async (file, args) => {
+      assert.equal(file, command)
+      assert.deepEqual(args, ['usage', '--json'])
+      return { stdout: JSON.stringify({ groups: [{ name: 'test', buckets: [{ remaining_fraction: 0.72 }] }] }) }
+    },
+  })
+  assert.equal(usage.groups[0].buckets[0].remainingPercent, 72)
+  let finish
+  let promptCount = 0
+  const acp = fakeBackend(async method => {
+    if (method === 'session/new') return { sessionId }
+    if (method === 'session/prompt') {
+      promptCount++
+      return new Promise(resolve => { finish = resolve })
+    }
+    throw new Error('Unexpected ACP call ' + method)
+  })
+  const gateway = new AcpRemoteGateway({
+    enabled: true, backends: [{ id: backend, enabled: true, command, args: ['acp'] }],
+  }, logger, () => acp, undefined, undefined, undefined, undefined, undefined, undefined, undefined, enabled)
+  t.after(() => gateway.close())
+  await gateway.start()
+  const peer = gateway.createPeer(context, async () => {})
+  assert.deepEqual(await peer.call({ method: 'dsh/usage', params: { backend } }), usage)
+  const workspace = await peer.call({ method: 'dsh/workspaceCreate', params: { backend, path: root, title: 'Test' } })
+  assert.equal(workspace.title, 'Test')
+  assert.equal((await peer.call({ method: 'session/new', params: { backend, cwd: root } })).sessionId, sessionId)
+  const select = preset => peer.call({ method: 'dsh/selectPermission', params: { backend, sessionId, preset } })
+  const replies = []
+  acp.respond = async (...args) => { replies.push(args) }
+  const options = [{ optionId: 'no', kind: 'reject_once' }, { optionId: 'yes', kind: 'allow_once' }]
+  if (enabled) {
+    await select('danger-full-access')
+    acp.emit({ kind: 'request', id: 2, method: 'session/request_permission', params: { sessionId, options } })
+    await setImmediate()
+    assert.deepEqual(replies, [[2, { outcome: { outcome: 'selected', optionId: 'yes' } }]])
+    assert.equal(await gateway.workspaceStore.getSessionPermission(sessionId), undefined)
+    await select('workspace-write')
+    assert.equal(gateway.autoApproveOwners.has(sessionId), false)
+    await select('danger-full-access')
+  } else {
+    await assert.rejects(select('danger-full-access'), { code: 'INVALID_MESSAGE' })
+  }
+  const prompt = { method: 'session/prompt', params: { backend, sessionId, prompt: [{ type: 'text', text: 'hello' }] } }
+  assert.equal((await peer.call(prompt)).accepted, true)
+  await assert.rejects(peer.call(prompt), { code: 'PROMPT_IN_PROGRESS' })
+  await peer.closeAll()
+  assert.equal(gateway.autoApproveOwners.has(sessionId), false)
+  acp.emit({
+    kind: 'request', id: 3, method: 'session/request_permission',
+    params: { sessionId, options },
+  })
+  await setImmediate()
+  assert.deepEqual(gateway.activity(), { active_turns: 1, pending_approvals: 1 })
+  const frames = []
+  const next = gateway.createPeer({ ...context, connectionId: 'next' }, async (_, data) => frames.push(data.frame))
+  await next.openStream({ sessionId, streamId: 'reconnected' })
+  const approval = frames.find(frame => frame.method === 'session/request_permission')
+  assert.ok(approval)
+  await next.respond({ requestHandle: approval.params.requestHandle, decision: 'reject-once' })
+  assert.deepEqual(gateway.activity(), { active_turns: 1, pending_approvals: 0 })
+  finish({ stopReason: 'end_turn' })
+  await setImmediate()
+  assert.equal(gateway.activity().active_turns, 0)
+  assert.equal(promptCount, 1)
+})
+
+test('remote permission changes cannot grant full access or activate automatic approval', () => {
+  const threadId = 'thread'
+  const sessionId = 'session'
+  const preset = 'danger-full-access'
+  assert.throws(() => parseCodexCall('thread/resume', { threadId, permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseCodexCall('turn/start', { threadId, input: [{ type: 'text', text: 'test' }],
+    permissionPreset: preset }), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseAcpCall('dsh/selectPermission', { sessionId, preset }), { code: 'INVALID_MESSAGE' })
+  for (const modeId of ['auto', 'bypassPermissions', 'yolo', 'acceptEdits']) {
+    assert.throws(() => parseAcpCall('session/set_mode', { sessionId, modeId }), { code: 'INVALID_MESSAGE' })
+  }
+  assert.doesNotThrow(() => parseCodexCall('thread/resume', { threadId, permissionPreset: 'workspace-write' }))
+  assert.doesNotThrow(() => parseAcpCall('dsh/selectPermission', { sessionId, preset: 'workspace-write' }))
+  assert.doesNotThrow(() => parseAcpCall('session/set_mode', { sessionId, modeId: 'plan' }))
+  assert.throws(() => parseAcpCall('session/set_mode', { sessionId, modeId: 'auto' }, true), { code: 'INVALID_MESSAGE' })
+  assert.throws(() => parseCodexCall('thread/resume', { threadId, sandbox: preset }, true), { code: 'INVALID_MESSAGE' })
+})

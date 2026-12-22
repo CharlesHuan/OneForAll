@@ -1,0 +1,110 @@
+{
+  "settings": {
+    "local-projects": {
+      "demo": {
+        "name": "主项目",
+        "rootPaths": [
+          "C:\\Demo",
+          "D:\\shared",
+          "C:\\shared2"
+        ]
+      },
+      "lab": {
+        "name": "实验室",
+        "rootPaths": [
+          "D:/Lab",
+          "C:/Demo",
+          "D:/shared"
+        ]
+      },
+      "network": {
+        "name": "NAS",
+        "rootPaths": [
+          "\\\\server\\share\\work"
+        ]
+      },
+      "dup1": {
+        "name": "同名",
+        "rootPaths": [
+          "C:/ambiguous"
+        ]
+      },
+      "dup2": {
+        "name": "同名",
+        "rootPaths": [
+          "C:/ambiguous"
+        ]
+      },
+      "posix": {
+        "name": "Posix",
+        "rootPaths": [
+          "/srv/Repo"
+        ]
+      }
+    },
+    "thread-project-assignments": {
+      "explicit": {
+        "projectKind": "local",
+        "projectId": "lab"
+      },
+      "none": {
+        "projectKind": "local",
+        "projectId": "lab"
+      },
+      "stale": {
+        "projectKind": "local",
+        "projectId": "removed"
+      },
+      "other": {
+        "projectKind": "remote",
+        "projectId": "lab"
+      }
+    },
+    "projectless-thread-ids": [
+      "none"
+    ],
+    "app-server-project-id-by-legacy-project-id-by-host": {
+      "local:HOME": {
+        "demo": "native-demo",
+        "lab": "native-lab",
+        "network": "native-previous"
+      }
+    }
+  },
+  "projects": [
+    {"id":"native-demo","name":"主项目","roots":[{"path":"C:/Demo"}]},
+    {"id":"native-lab","name":"实验室","roots":[{"path":"D:/Lab"}]},
+    {"id":"native-nas","name":"NAS","roots":[{"path":"//server/share/work"}]},
+    {"id":"native-previous","name":"NAS legacy","roots":[{"path":"//server/share/work"}]},
+    {"id":"orphan-id","name":"已移除","roots":[{"path":"C:/old"}]}
+  ],
+  "threads": [
+    {"id":"explicit","source":"vscode","cwd":"C:/Demo","name":"对话explicit","projectId":"native-demo","preview":"正文","expected":{"project":"实验室","title":"对话explicit","archived":false}},
+    {"id":"none","source":"vscode","cwd":"C:/Demo","name":"对话none","projectId":"native-demo","expected":{"project":"未分组","title":"对话none","archived":false}},
+    {"id":"stale","source":"vscode","cwd":"C:/Demo","name":"对话stale","projectId":"native-lab","expected":{"project":"实验室","title":"对话stale","archived":false}},
+    {"id":"other","source":"vscode","cwd":"C:/Demo","name":"对话other","expected":{"project":"主项目","title":"对话other","archived":false}},
+    {"id":"native","source":"vscode","cwd":"C:/Demo","name":"对话native","projectId":"native-nas","expected":{"project":"NAS","title":"对话native","archived":false}},
+    {"id":"renamed","source":"vscode","cwd":"C:/Demo","name":"改名","projectId":"native-previous","expected":{"project":"NAS","title":"改名","archived":false}},
+    {"id":"unicode","source":"vscode","cwd":"C:/Demo","name":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🙂end","expected":{"project":"主项目","title":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🙂…","archived":false}},
+    {"id":"invalid","source":"vscode","cwd":"C:/Demo","name":"对话invalid","projectId":"orphan-id","expected":{"project":"主项目","title":"对话invalid","archived":false}},
+    {"id":"primary","source":"vscode","cwd":"\\\\?\\C:\\Demo\\","name":"对话primary","expected":{"project":"主项目","title":"对话primary","archived":false}},
+    {"id":"unc","source":"vscode","cwd":"\\\\?\\UNC\\Server\\sHaRe\\work\\","name":"对话unc","expected":{"project":"NAS","title":"对话unc","archived":false}},
+    {"id":"case","source":"vscode","cwd":"c:/X/../DEMO/","name":"对话case","expected":{"project":"主项目","title":"对话case","archived":false}},
+    {"id":"secondary","source":"vscode","cwd":"C:/SHARED2","name":"对话secondary","expected":{"project":"主项目","title":"对话secondary","archived":false}},
+    {"id":"ambiguous","source":"vscode","cwd":"d:/shared","name":"对话ambiguous","expected":{"project":"未分组","title":"对话ambiguous","archived":false}},
+    {"id":"sameName","source":"vscode","cwd":"C:/ambiguous","name":"对话sameName","expected":{"project":"未分组","title":"对话sameName","archived":false}},
+    {"id":"nested","source":"vscode","cwd":"C:/Demo/sub","name":"对话nested","expected":{"project":"未分组","title":"对话nested","archived":false}},
+    {"id":"sibling","source":"vscode","cwd":"C:/Demo2","name":"对话sibling","expected":{"project":"未分组","title":"对话sibling","archived":false}},
+    {"id":"posix","source":"vscode","cwd":"/srv/Repo/","name":"对话posix","expected":{"project":"Posix","title":"对话posix","archived":false}},
+    {"id":"linuxCase","source":"vscode","cwd":"/srv/repo","name":"对话linuxCase","expected":{"project":"未分组","title":"对话linuxCase","archived":false}},
+    {"id":"command","source":"cli","cwd":"C:/Demo","name":"","preview":"查看列表\n第二行","expected":{"project":"主项目","title":"查看列表","archived":false}},
+    {"id":"untitled","source":"vscode","cwd":"C:/Demo","name":"","preview":"","expected":{"project":"主项目","title":"Codex 对话 · untitled","archived":false}},
+    {"id":"archived","source":"vscode","cwd":"C:/Demo","name":"对话archived","archived":true,"threadSource":"user","expected":{"project":"主项目","title":"对话archived","archived":true}},
+    {"id":"app","source":"appServer","cwd":"C:/Demo","name":"对话app","threadSource":"agent_created_thread","expected":{"project":"主项目","title":"对话app","archived":false}},
+    {"id":"exec","source":"exec","cwd":"C:/Demo","name":"对话exec","expected":null},
+    {"id":"spawn","source":"vscode","cwd":"C:/Demo","name":"对话spawn","parentThreadId":"explicit","expected":null},
+    {"id":"worker","source":"vscode","cwd":"C:/Demo","name":"对话worker","threadSource":"subagent","expected":null},
+    {"id":"temporary","source":"vscode","cwd":"C:/Demo","name":"临时对话","ephemeral":true,"expected":null},
+    {"id":"guard","source":"vscode","cwd":"C:/Demo","name":"对话guard","threadSource":"guardian_review","expected":null}
+  ]
+}

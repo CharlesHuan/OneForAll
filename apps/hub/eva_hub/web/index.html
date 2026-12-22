@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>EVA Hub · 统一控制中心</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header id="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true">
+        <defs>
+          <linearGradient id="evaGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#3730a3"/>
+            <stop offset="100%" stop-color="#0ea5e9"/>
+          </linearGradient>
+        </defs>
+        <rect fill="url(#evaGrad)" width="40" height="40" rx="11"/>
+        <path fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M20 8 30 12.5v7.2c0 6.5-4.3 10.7-10 12.8-5.7-2.1-10-6.3-10-12.8v-7.2Z M15.5 19.5l3.2 3.2 6.3-6.4"/>
+      </svg>
+      <div>
+        <strong>EVA Hub</strong>
+        <span>设备授权 · 共享对话 · 服务器密码库</span>
+      </div>
+    </div>
+    <nav id="nav" class="tabs" hidden aria-label="主导航">
+      <a href="#devices" id="tab-devices" aria-current="page">设备网络 <span id="badge-pending" class="badge warn" hidden>0</span></a>
+      <a href="#remote" id="tab-remote">远程管理</a>
+      <a href="#chats" id="tab-chats">共享对话 <span id="badge-chats" class="badge">0</span></a>
+      <a href="#vault" id="tab-vault">密码凭据库 <span id="badge-vault" class="badge">0</span></a>
+      <a href="#audit" id="tab-audit">安全审计与接入</a>
+    </nav>
+    <div class="top-actions">
+      <span id="clock-status" class="muted-inline" hidden></span>
+      <button id="btn-hub-update" type="button" hidden>系统更新</button>
+      <button id="btn-logout" type="button" class="ghost" hidden>退出</button>
+    </div>
+  </div>
+</header>
+
+<main id="app-shell">
+  <noscript><div class="card center-box">请启用 JavaScript 后访问 EVA Hub 控制台。</div></noscript>
+
+  <div id="loading-box" class="center-box card">
+    <p id="loading-text">正在连接 EVA Hub…</p>
+    <button id="btn-reconnect" type="button" hidden>重新连接</button>
+  </div>
+
+  <!-- 首次初始化管理口令 -->
+  <section id="setup-view" class="center-box card" hidden>
+    <h1>初始化 EVA Hub</h1>
+    <p class="sub">首次启动，请设置管理员口令（使用 scrypt 在服务器上保存校验值，不会上传或明文存储）。</p>
+    <form id="setup-form">
+      <label class="field">
+        <span>管理员口令（至少 6 位）</span>
+        <input id="setup-code" type="password" required minlength="6" maxlength="256" autocomplete="new-password">
+      </label>
+      <label class="field">
+        <span>确认管理口令</span>
+        <input id="setup-code2" type="password" required minlength="6" maxlength="256" autocomplete="new-password">
+      </label>
+      <p id="setup-error" class="err-msg" role="alert"></p>
+      <button id="btn-setup" type="submit" class="primary full">完成初始化并进入控制台</button>
+    </form>
+  </section>
+
+  <!-- 登录页 -->
+  <section id="login-view" class="center-box card" hidden>
+    <h1>登录 EVA Hub</h1>
+    <p class="sub">统一管理跨电脑设备授权、完整共享对话与服务器加密密码库。</p>
+    <form id="login-form">
+      <label class="field">
+        <span>管理授权码</span>
+        <input id="login-code" type="password" required maxlength="256" autocomplete="current-password">
+      </label>
+      <p id="login-error" class="err-msg" role="alert"></p>
+      <button id="btn-login" type="submit" class="primary full">登录管理台</button>
+    </form>
+  </section>
+
+  <!-- 主工作区 -->
+  <div id="workspace" hidden>
+    <div id="toast" role="status" hidden></div>
+
+    <!-- ==================== TAB 1: 设备网络 ==================== -->
+    <section id="view-devices" class="page-wrap">
+      <div class="page-head">
+        <div>
+          <h1>设备网络（ZeroTier 管理模式）</h1>
+          <p class="sub">所有电脑的 Codex、Claude、Antigravity、DSH 共用单一统一 MCP 入口；可一键暂停/恢复或精细控制每台设备权限。</p>
+        </div>
+        <div class="btn-group">
+          <button id="btn-onboard" type="button" class="primary">客户端下载</button>
+          <button id="btn-provision" type="button">+ 后台直签 Token</button>
+          <button id="btn-refresh-devices" type="button">刷新</button>
+        </div>
+      </div>
+
+      <div id="kpi-row" class="kpi-grid"></div>
+
+      <div class="section-block">
+        <div class="section-head">
+          <h2>待审批申请 <span id="cnt-pending" class="pill warn">0</span></h2>
+        </div>
+        <div id="list-pending" class="device-grid"></div>
+      </div>
+
+      <div class="section-block">
+        <div class="section-head">
+          <h2>已接入设备 <span id="cnt-active" class="pill">0</span></h2>
+          <input id="device-search" type="search" class="search-input" placeholder="搜索设备名、别名、IP、编号或 Agent">
+        </div>
+        <div id="list-active" class="device-grid"></div>
+        <div id="devices-empty" class="empty-box" hidden>没有匹配的已接入设备。点击右上角「+ 新增设备」即可立即生成统一 MCP Token。</div>
+      </div>
+
+      <details id="history-devices-wrap" class="card fold" hidden>
+        <summary>已拒绝 / 已过期 / 已永久撤销 <span id="cnt-history" class="pill muted">0</span></summary>
+        <div id="list-history" class="compact-list"></div>
+      </details>
+    </section>
+
+    <section id="view-remote" class="page-wrap" hidden>
+      <div class="page-head">
+        <div>
+          <h1>EVA Remote 远程管理</h1>
+          <p class="sub" id="remote-summary">正在读取设备和线路状态…</p>
+        </div>
+        <div class="btn-group">
+          <button type="button" id="btn-remote-downloads">客户端下载</button>
+          <button type="button" id="btn-new-route" class="primary">+ 新增线路</button>
+          <button type="button" id="btn-refresh-remote">刷新</button>
+        </div>
+      </div>
+      <section class="card" id="remote-relay" aria-labelledby="relay-title" hidden>
+        <div class="section-head">
+          <div class="dev-title-row">
+            <h2 id="relay-title">内置中继服务（Relay）</h2>
+            <span id="relay-status" class="pill"></span>
+          </div>
+          <div class="btn-group">
+            <button type="button" id="btn-relay-route" hidden>添加内置线路</button>
+            <button type="button" id="btn-relay-account">设置手机登录账号</button>
+          </div>
+        </div>
+        <dl class="dev-facts">
+          <div><dt>设备连接地址</dt><dd id="relay-url" class="mono"></dd></div>
+          <div><dt>监听地址</dt><dd id="relay-bind" class="mono"></dd></div>
+          <div><dt>注册域（Realm ID）</dt><dd id="relay-realm"></dd></div>
+          <div><dt>手机登录账号</dt><dd id="relay-account"></dd></div>
+        </dl>
+        <p id="relay-hint" class="sub"></p>
+        <div class="section-head mt">
+          <h3 id="relay-devices-title">中继设备 <span id="relay-count" class="pill"></span></h3>
+          <div class="relay-counts">
+            <span>在线主机 <strong id="relay-hosts"></strong></span>
+            <span>在线客户端 <strong id="relay-clients"></strong></span>
+            <span>活跃隧道 <strong id="relay-tunnels"></strong></span>
+          </div>
+        </div>
+        <div class="relay-table" id="relay-table" hidden>
+          <table aria-labelledby="relay-devices-title">
+            <thead><tr><th>设备名称 / 编号</th><th>角色 / 平台</th><th>状态</th><th>最近在线</th><th>操作</th></tr></thead>
+            <tbody id="relay-devices"></tbody>
+          </table>
+        </div>
+        <p id="relay-empty" class="empty-box" hidden>暂无已注册的中继设备。</p>
+      </section>
+      <section class="card">
+        <div class="section-head">
+          <h2>连接线路</h2>
+          <span class="muted-inline">设备按优先级从小到大自动选择已启用的线路</span>
+        </div>
+        <div id="remote-routes"></div>
+      </section>
+      <section class="section-block">
+        <div class="section-head">
+          <h2>设备授权与状态</h2>
+          <span class="muted-inline">仅已批准并开启远程控制的设备可以领取注册码</span>
+        </div>
+        <div id="remote-devices" class="device-grid"></div>
+      </section>
+    </section>
+
+    <!-- ==================== TAB 2: 共享对话 2.0 (Codex 风格：顶选设备 + 文件夹树) ==================== -->
+    <section id="view-chats" class="codex-shell" hidden>
+      <!-- 最上方：设备选择栏 -->
+      <div class="codex-device-bar">
+        <div class="codex-device-left">
+          <span class="codex-bar-label">设备</span>
+          <div id="codex-device-tabs" class="device-tabs" role="tablist" aria-label="选择设备"></div>
+        </div>
+        <div class="codex-device-right">
+          <div id="codex-comp-pills" class="comp-pills" aria-label="按完整度筛选">
+            <button type="button" class="comp-pill active" data-comp="">全部 <span id="c-all">0</span></button>
+            <button type="button" class="comp-pill" data-comp="full">有正文 <span id="c-full">0</span></button>
+            <button type="button" class="comp-pill" data-comp="summary">索引+摘要 <span id="c-summary">0</span></button>
+            <button type="button" class="comp-pill" data-comp="index_only">仅索引 <span id="c-index">0</span></button>
+          </div>
+          <button id="btn-sync-drawer" type="button" class="sm">同步状态 <span id="sync-warn-dot" class="warn-dot" hidden></span></button>
+          <button id="btn-refresh-chats" type="button" class="sm">刷新</button>
+        </div>
+      </div>
+
+      <!-- 下方两栏：左侧 Codex 文件夹树 + 右侧宽屏阅读区 -->
+      <div class="codex-body">
+        <aside class="codex-sidebar" aria-label="按文件夹管理对话">
+          <div class="codex-search-wrap">
+            <svg class="search-ico" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.2 4.2" stroke-linecap="round"/>
+            </svg>
+            <input id="chat-q" type="search" placeholder="搜索文件夹、标题、摘要或对话正文…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="codex-subfilters">
+            <select id="chat-source" aria-label="筛选 Agent">
+              <option value="">全部 Agent</option>
+              <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="claude">Claude Code</option>
+              <option value="dsh">DSH</option>
+              <option value="other">其他</option>
+            </select>
+            <select id="chat-archived" aria-label="归档状态">
+              <option value="all">全部状态</option>
+              <option value="active">未归档</option>
+              <option value="archived">已归档</option>
+            </select>
+            <button id="btn-toggle-folders" type="button" class="ghost sm" title="展开或收起全部文件夹">全部展开</button>
+          </div>
+          <div class="codex-tree-meta">
+            <span id="codex-tree-summary">0 个文件夹 · 0 条对话</span>
+            <button id="chat-reset" type="button" class="link-btn" hidden>清除筛选</button>
+          </div>
+          <div id="codex-folder-tree" class="codex-tree"></div>
+        </aside>
+
+        <section class="codex-stage" aria-label="对话详情与完整正文">
+          <div id="chat-reader-empty" class="codex-empty-stage">
+            <div class="codex-empty-card">
+              <div class="codex-empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 7a2 2 0 0 1 2-2h4.6l2 2.4H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>
+                </svg>
+              </div>
+              <h2 id="stage-empty-title">选择一个文件夹下的对话开始阅读</h2>
+              <p id="stage-empty-desc" class="sub">上方可切换不同电脑设备，左侧按项目文件夹收拢该设备的全部会话；支持搜索正文、移动文件夹、查看完整聊天记录与一键跨端接手。</p>
+            </div>
+          </div>
+
+          <div id="chat-reader-body" hidden>
+            <div class="stage-head">
+              <div class="stage-head-inner">
+                <div class="stage-crumb-row">
+                  <div id="reader-crumb" class="stage-crumb"></div>
+                  <div id="reader-badges" class="reader-badges"></div>
+                </div>
+                <h2 id="reader-title"></h2>
+                <div class="stage-toolbar">
+                  <div class="reader-tabs">
+                    <button id="rtab-full" type="button" class="rtab">对话正文 <span id="rtab-msg-cnt"></span></button>
+                    <button id="rtab-summary" type="button" class="rtab active">索引与摘要</button>
+                  </div>
+                  <div class="reader-actions">
+                    <a id="btn-open-codex" class="codex-open-link" hidden>在 Codex 打开 ↗</a>
+                    <button id="btn-copy-handoff" type="button" class="primary sm">复制接手指令</button>
+                    <button id="btn-handoff-options" type="button" class="sm" aria-haspopup="dialog">多条与检索…</button>
+                    <button id="btn-move-folder" type="button" class="sm">归类文件夹</button>
+                    <button id="btn-copy-chatkey" type="button" class="sm">复制 Key</button>
+                    <button id="btn-archive-chat" type="button" class="sm">归档</button>
+                    <button id="btn-delete-chat" type="button" class="danger sm">删除</button>
+                  </div>
+                </div>
+                <div class="reader-meta" id="reader-meta"></div>
+              </div>
+            </div>
+            <div id="reader-summary-pane" class="stage-pane"></div>
+            <div id="reader-full-pane" class="stage-pane" hidden>
+              <div id="reader-messages" class="stage-col"></div>
+              <div id="reader-msg-more" class="center-actions" hidden>
+                <button id="btn-load-more-msgs" type="button">加载更多消息</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 密码凭据库 ==================== -->
+    <section id="view-vault" class="page-wrap" hidden>
+      <div class="page-head">
+        <div>
+          <h1>服务器共享密码凭据库</h1>
+          <p class="sub">仅 AES-256-GCM 加密存储于 服务端数据目录 · 客户端不保存离线密码库 · 授权设备按条实时读取并全程审计。</p>
+        </div>
+        <div class="btn-group">
+          <button id="btn-vault-import" type="button">导入旧目录 JSON</button>
+          <button id="btn-vault-new" type="button" class="primary">+ 新建凭据</button>
+        </div>
+      </div>
+
+      <div id="vault-stats-bar" class="kpi-grid compact"></div>
+
+      <div class="vault-toolbar card">
+        <input id="vault-q" type="search" class="search-input grow" placeholder="按名称、别名、项目、账号或域名搜索…">
+        <select id="vault-cat"><option value="">全部分类</option></select>
+        <select id="vault-policy">
+          <option value="">全部策略</option>
+          <option value="device_read">授权设备可直读</option>
+          <option value="proxy_only">仅管理员可解密</option>
+          <option value="catalog_only">仅历史目录</option>
+        </select>
+        <label class="inline-check"><input id="vault-show-archived" type="checkbox"> 含归档</label>
+        <button id="btn-refresh-vault" type="button">刷新</button>
+      </div>
+
+      <div class="vault-split">
+        <div id="vault-list" class="vault-list"></div>
+        <div id="vault-detail-card" class="card vault-detail">
+          <div id="vault-detail-empty" class="empty-box">选择一条凭据查看元数据、解密密码、历史版本与设备读取审计记录。</div>
+          <div id="vault-detail-body" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: 安全审计与接入 ==================== -->
+    <section id="view-audit" class="page-wrap" hidden>
+      <div class="page-head">
+        <div>
+          <h1>安全审计与统一 MCP 接入</h1>
+          <p class="sub">集中追踪所有密码读取、设备审批、暂停拦截与管理操作；查看统一 MCP 接入地址与配置模板。</p>
+        </div>
+        <button id="btn-refresh-audit" type="button">刷新审计</button>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="section-head">
+            <h2>统一 MCP 接入</h2>
+            <button id="btn-audit-downloads" class="primary" type="button">客户端下载</button>
+          </div>
+          <div id="endpoints-box" class="kv-list"></div>
+          <details class="fold">
+            <summary>备选方式：给客户端粘贴提示词 / PowerShell / macOS 脚本 / 手动配置</summary>
+            <div class="client-tabs mt" id="mcp-client-tabs" role="tablist">
+              <button type="button" class="comp-pill active" data-client="antigravity">Antigravity</button>
+              <button type="button" class="comp-pill" data-client="codex">Codex</button>
+              <button type="button" class="comp-pill" data-client="claude">Claude Code</button>
+              <button type="button" class="comp-pill" data-client="dsh">DSH</button>
+              <button type="button" class="comp-pill" data-client="all">PowerShell 全自动</button>
+            </div>
+            <h3 class="mt">发给对应客户端的一键申请提示词</h3>
+            <pre id="mcp-prompt-box" class="code-box wrap-pre"></pre>
+            <div class="btn-group">
+              <button id="btn-copy-prompt-audit" type="button" class="primary sm">复制接入提示词</button>
+              <button id="btn-copy-ps1-audit" type="button" class="sm">复制 PowerShell 命令</button>
+              <a class="dl-link" href="/download/join.ps1" download>下载 join.ps1</a>
+              <a class="dl-link" href="/download/join.sh" download>下载 join.sh (macOS/Linux)</a>
+              <a class="dl-link" href="/download/eva-hub-antigravity-plugin.zip" download>下载 Antigravity 插件包</a>
+            </div>
+            <h3 class="mt">手动直连配置模板（用于后台直签 Token）</h3>
+            <pre id="mcp-snippet" class="code-box"></pre>
+            <button id="btn-copy-snippet" type="button" class="sm">复制手动直连配置</button>
+          </details>
+        </div>
+
+        <div class="card">
+          <h2>修改管理员口令</h2>
+          <p class="sub">口令使用 scrypt 哈希存储于服务器，不会同步至其他设备。</p>
+          <form id="pw-form" class="stack-form">
+            <label class="field"><span>当前管理口令</span><input id="pw-cur" type="password" required></label>
+            <label class="field"><span>新管理口令（至少 6 位）</span><input id="pw-new" type="password" required minlength="6"></label>
+            <p id="pw-msg" class="err-msg" role="alert"></p>
+            <button type="submit" class="primary">更新管理口令</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card mt">
+        <div class="section-head">
+          <h2>实时安全审计流水</h2>
+          <div class="btn-group">
+            <select id="audit-cat">
+              <option value="">全部事件</option>
+              <option value="vault">密码库访问与变更</option>
+              <option value="device">设备审批/暂停/撤销</option>
+              <option value="remote">EVA Remote 远程管理</option>
+              <option value="release">客户端发布源配置</option>
+              <option value="mcp">MCP 权限拦截</option>
+              <option value="auth">管理台登录</option>
+            </select>
+          </div>
+        </div>
+        <div id="audit-table" class="audit-list"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- 服务器更新与客户端首次下载使用独立的权限和状态。 -->
+<dialog id="dlg-hub-update" class="modal" aria-labelledby="hub-update-title">
+  <div class="section-head">
+    <h2 id="hub-update-title" tabindex="-1" autofocus>EVA Hub 系统更新</h2>
+    <span id="hub-update-badge" class="pill muted">读取中</span>
+  </div>
+  <p class="sub">此处只更新服务器上的 EVA Hub，设备端由你手动更新。</p>
+  <div class="hub-versions">
+    <div>当前版本<strong id="hub-current">—</strong></div>
+    <div>最新正式版<strong id="hub-latest">—</strong></div>
+  </div>
+  <p id="hub-update-notes" hidden></p>
+  <p id="hub-update-state" role="status" aria-live="polite"></p>
+  <div id="hub-update-setup" class="hub-setup-card" hidden>
+    <strong>在 Linux 服务器安装更新器</strong>
+    <p class="sub">在原 Git 源码目录运行以下命令。沿用原安装目录，使用自定义目录时加上原来的 --home 参数。</p>
+    <code>sudo bash scripts/install.sh upgrade</code>
+    <p class="sub">已是新版时也可以只启用更新器。</p>
+    <code>sudo bash scripts/install.sh enable-updater</code>
+    <p class="sub">完成后重新打开此窗口。宿主机上的 Git 需要有读取源码仓库的权限。</p>
+  </div>
+  <div id="hub-trust-panel" class="hub-setup-card" hidden>
+    <strong id="hub-trust-provider">发布仓库</strong>
+    <code id="hub-trust-repo"></code>
+    <strong>验签公钥指纹 · SHA-256</strong>
+    <code id="hub-trust-fingerprint"></code>
+    <p class="sub">请通过独立可信渠道核对仓库和完整指纹。确认后，宿主机会固定此来源。日后更改客户端下载源不会改变系统更新的信任设置。</p>
+  </div>
+  <div class="modal-actions">
+    <button id="hub-update-close" type="button">关闭</button>
+    <button id="hub-update-source" type="button" hidden>配置发布源</button>
+    <button id="hub-update-trust" type="button" class="primary" hidden>确认信任此来源</button>
+    <button id="hub-update-check" type="button" class="primary" disabled>检查更新</button>
+    <button id="hub-update-apply" type="button" class="primary" hidden>立即更新</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-onboard" class="modal wide" aria-labelledby="downloads-title">
+  <div class="section-head">
+    <div>
+      <h2 id="downloads-title" tabindex="-1" autofocus>客户端下载</h2>
+      <p class="sub" id="release-source"></p>
+    </div>
+    <div class="btn-group">
+      <button id="release-configure" type="button" hidden>配置发布源</button>
+      <button id="release-refresh" type="button" disabled>从 Git 刷新</button>
+    </div>
+  </div>
+  <p id="release-status" class="sub" role="status" aria-live="polite">正在读取 Hub 安装包缓存…</p>
+  <p class="sub">这里的安装包供首次安装使用。新版 Windows 和 Android 在设备上点「检查更新」即可，通常无需先刷新这里。</p>
+  <div class="release-grid">
+    <article class="release-package">
+      <div class="section-head">
+        <h3>Windows x64</h3>
+        <span class="pill muted" id="client-state">读取中</span>
+      </div>
+      <p class="sub">电脑端 · MCP 接入、对话同步和远控</p>
+      <strong id="client-version"></strong>
+      <a id="client-download" class="primary-link" href="/download/EVA-Hub-Connect.exe" download hidden>下载 EXE</a>
+      <details hidden>
+        <summary>SHA-256 校验值</summary>
+        <code id="client-digest"></code>
+      </details>
+    </article>
+    <article class="release-package">
+      <div class="section-head">
+        <h3>Android ARM64</h3>
+        <span class="pill muted" id="android-state">读取中</span>
+      </div>
+      <p class="sub">手机端 · 连接电脑，查看工作区和对话</p>
+      <strong id="android-version"></strong>
+      <a id="android-download" class="primary-link" href="/download/eva-remote.apk" download hidden>下载 APK</a>
+      <details hidden>
+        <summary>SHA-256 校验值</summary>
+        <code id="android-digest"></code>
+      </details>
+    </article>
+  </div>
+  <div class="setup-guides">
+    <details id="windows-guide" name="install-guide">
+      <summary>Windows 安装后配置</summary>
+      <div class="guide-body">
+        <div id="windows-addresses" class="guide-values" aria-live="polite"></div>
+        <ol>
+          <li>运行 EXE，在「设备接入与配置」填入首选主机，只填主机名或 IP。点「重连 Hub」。出现证书确认框时，优先与 Linux 安装完成后终端输出的完整指纹逐位核对，不一致就停止。</li>
+          <li>对所需应用点「一键配置并申请」。回到后台「设备网络 → 待审批申请」核对设备编号，只勾选需要的权限，再点「批准接入」。</li>
+          <li>需要手机操作时，开启「远程控制授权」。Linux 安装向导已设置的手机账号和内置线路可直接使用，仅在缺失或需要修改时到后台「远程管理」配置。回到电脑「手机远控 → 安装并启用远控」，等主机上线。</li>
+          <li>用当前 Windows 用户登录 Codex 或 Antigravity，先在电脑打开可信项目。对话分组不授予目录访问权。</li>
+        </ol>
+        <p class="sub">更新时点窗口上方的「检查更新」，核对客户端与引擎版本后点「一键更新」。</p>
+      </div>
+    </details>
+    <details id="android-guide" name="install-guide">
+      <summary>Android 安装后配置</summary>
+      <div class="guide-body">
+        <div id="android-addresses" class="guide-values" aria-live="polite"></div>
+        <ol>
+          <li>安装 APK。打开「服务器与线路」，将中继地址填入「Remote 主地址」。首次接入先留空其他线路，点「测试连接」，成功后「保存」。</li>
+          <li>使用 Linux 安装向导设置的手机账号登录。只有缺失或需要更改时才去后台「远程管理 → 设置手机登录账号」。管理口令和电脑接入凭据不能用于手机登录。</li>
+          <li>选择在线电脑和 Agent。首次连接时，对照电脑「手机远控」核对主机身份指纹。进入「工作区」，只对可信项目按需授权。</li>
+        </ol>
+        <p class="sub">看不到电脑时，先检查电脑远控授权，再点电脑「手机远控 → 刷新状态与同步配置」。登录主服务后可在手机「设置 → 检查更新」手动升级。</p>
+      </div>
+    </details>
+  </div>
+
+  <details class="fold">
+    <summary>使用接入脚本或将提示词交给客户端</summary>
+    <div class="client-tabs mt" id="onboard-client-tabs" role="tablist">
+      <button type="button" class="comp-pill active" data-client="antigravity">Antigravity</button>
+      <button type="button" class="comp-pill" data-client="codex">Codex (Desktop/CLI)</button>
+      <button type="button" class="comp-pill" data-client="claude">Claude Code</button>
+      <button type="button" class="comp-pill" data-client="dsh">DSH</button>
+      <button type="button" class="comp-pill" data-client="all">全部客户端 (PowerShell)</button>
+    </div>
+    <label class="field">
+      <span>发给新电脑 Agent 的一键接入提示词</span>
+      <textarea id="onboard-prompt" rows="6" readonly class="mono"></textarea>
+    </label>
+    <label class="field">
+      <span>或者直接在新电脑 Windows PowerShell 运行一行命令</span>
+      <textarea id="onboard-cmd" rows="2" readonly class="mono"></textarea>
+    </label>
+    <div class="btn-group mt">
+      <button type="button" id="onboard-copy-prompt" class="primary sm">复制接入提示词</button>
+      <button type="button" id="onboard-copy-cmd" class="sm">复制 PowerShell 命令</button>
+      <a class="dl-link" href="/download/join.ps1" download>join.ps1</a>
+      <a class="dl-link" href="/download/join.sh" download>join.sh (macOS/Linux)</a>
+      <a class="dl-link" href="/download/eva-hub-antigravity-plugin.zip" download>Antigravity 插件包</a>
+      <a class="dl-link" href="/download/eva-hub.crt" download>TLS 证书</a>
+    </div>
+  </details>
+
+  <div class="modal-actions">
+    <button type="button" id="onboard-close">关闭</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-release-config" class="modal" aria-labelledby="release-config-title">
+  <form id="release-config-form" method="dialog" autocomplete="off" novalidate>
+    <h2 id="release-config-title" tabindex="-1" autofocus>配置发布源</h2>
+    <p class="sub" id="release-config-note">Hub 会先验证 Windows 和 Android 安装包，通过后再保存配置。</p>
+    <div class="release-import">
+      <button id="release-config-import" type="button">导入 updates.json</button>
+      <input type="file" id="release-config-file" accept=".json,application/json" hidden>
+      <span class="sub" id="release-import-note" role="status"></span>
+    </div>
+    <label class="field">
+      <span>GitHub 或 Gitea 仓库地址</span>
+      <input id="release-repo-url" type="url" spellcheck="false" autocapitalize="none" maxlength="768" placeholder="https://github.com/owner/repository" required>
+    </label>
+    <p class="sub">请填写可匿名读取的仓库或 Releases 页面地址，勿包含登录信息。</p>
+    <label class="field">
+      <span>验证方式</span>
+      <select id="release-trust">
+        <option value="publicKey">验证发布签名，跟随最新正式版</option>
+        <option value="pin">固定版本，仅获取指定发布</option>
+      </select>
+    </label>
+    <label class="field" id="release-key-field">
+      <span>发布验签公钥</span>
+      <input id="release-public-key" type="text" class="mono" spellcheck="false" autocapitalize="none" maxlength="64" placeholder="Ed25519 公钥，Base64 格式">
+    </label>
+    <div id="release-pin-fields" hidden>
+      <label class="field">
+        <span>发布标签</span>
+        <input id="release-tag" type="text" spellcheck="false" autocapitalize="none" maxlength="128" placeholder="例如 v1.2.3">
+      </label>
+      <label class="field">
+        <span>清单 clients.json 的 SHA-256</span>
+        <input id="release-manifest-sha" type="text" class="mono" spellcheck="false" autocapitalize="none" maxlength="64" placeholder="64 位十六进制摘要">
+      </label>
+    </div>
+    <p class="sub">发布者负责签名。导入已核验的配置后无需手填公钥，请勿输入密码或私钥。</p>
+    <p id="release-config-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions">
+      <button id="release-config-cancel" type="button">取消</button>
+      <button id="release-config-submit" type="submit" class="primary">保存并刷新</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 弹窗：新增设备并生成统一 Token -->
+<dialog id="dlg-provision" class="modal">
+  <form id="provision-form" method="dialog">
+    <h2>新增授权设备（ZeroTier 直签）</h2>
+    <p class="sub">立即在服务器创建设备身份并返回一次性统一 MCP Bearer Token（仅展示这一次，请妥善填入目标电脑的 Agent MCP 配置）。</p>
+    <div id="prov-input-area">
+      <div class="form-grid">
+        <label class="field"><span>设备主机名 *</span><input id="prov-name" required maxlength="64" placeholder="如 Office-PC"></label>
+        <label class="field"><span>中文别名</span><input id="prov-alias" maxlength="64" placeholder="如 公司反重力笔记本"></label>
+      </div>
+      <label class="field"><span>备注</span><input id="prov-note" maxlength="240" placeholder="用途说明（可选）"></label>
+      <div class="field"><span>初始权限</span><div id="prov-scopes" class="scope-grid compact"></div></div>
+      <p id="prov-err" class="err-msg"></p>
+      <div class="modal-actions">
+        <button type="button" id="prov-cancel">取消</button>
+        <button type="submit" class="primary">创建并生成 Token</button>
+      </div>
+    </div>
+    <div id="prov-result-area" hidden>
+      <div class="callout ok">
+        <strong>设备已创建并获批！</strong>
+        <p>以下统一 Bearer Token 仅展示本次，服务器只保存其 SHA-256 摘要，关闭后无法再次查看。</p>
+      </div>
+      <label class="field"><span>统一 MCP Token</span><input id="prov-token-out" readonly class="mono"></label>
+      <label class="field"><span>Antigravity / Codex / Claude 通用配置片段</span><textarea id="prov-cfg-out" rows="9" readonly class="mono"></textarea></label>
+      <div class="modal-actions">
+        <button type="button" id="prov-copy-token">复制 Token</button>
+        <button type="button" id="prov-copy-cfg" class="primary">复制完整配置</button>
+        <button type="button" id="prov-done">关闭</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-relay-account" class="modal" aria-labelledby="relay-account-title">
+  <form id="relay-account-form" method="dialog">
+    <h2 id="relay-account-title">设置手机登录账号</h2>
+    <p class="sub">在手机端使用此账号登录内置中继。EVA Hub 管理员口令保持不变。</p>
+    <label class="field"><span>登录账号</span><input id="relay-login" type="text" required maxlength="254" autocomplete="username" spellcheck="false"></label>
+    <label class="field"><span>密码（至少 12 个字符）</span><input id="relay-password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+    <label class="field"><span>确认密码</span><input id="relay-password-again" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+    <div class="callout warn" id="relay-account-warning" hidden>
+      <p>修改密码会断开当前连接并使所有中继登录凭据失效。更换账号还会清空中继设备列表，所有设备都需要重新注册。</p>
+      <label id="relay-account-reset" hidden><input type="checkbox" id="relay-reset-confirm"> 我确认更换账号并清空中继设备列表</label>
+    </div>
+    <p id="relay-account-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions">
+      <button type="button" id="relay-account-cancel">取消</button>
+      <button type="submit" id="relay-account-save" class="primary">保存账号与密码</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-relay-rename" class="modal sm" aria-labelledby="relay-rename-title">
+  <form id="relay-rename-form" method="dialog">
+    <h2 id="relay-rename-title">重命名中继设备</h2>
+    <p id="relay-rename-id" class="sub mono"></p>
+    <label class="field"><span>设备名称（最多 128 字节）</span><input type="text" id="relay-name" required maxlength="128" autocomplete="off"></label>
+    <p id="relay-rename-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions">
+      <button type="button" id="relay-rename-cancel">取消</button>
+      <button type="submit" id="relay-rename-save" class="primary">保存名称</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-route" class="modal" aria-labelledby="route-title">
+  <form id="route-form" autocomplete="off">
+    <h2 id="route-title">新增线路</h2>
+    <div class="form-grid">
+      <label class="field"><span>线路名称</span><input id="route-name" type="text" required maxlength="96" placeholder="如 办公室内网"></label>
+      <label class="field"><span>线路类型</span>
+        <select id="route-kind">
+          <option value="lan">局域网</option>
+          <option value="zerotier">ZeroTier</option>
+          <option value="public">公网</option>
+          <option value="relay">中继</option>
+        </select>
+      </label>
+    </div>
+    <label class="field"><span>服务地址（HTTP 或 HTTPS）</span><input id="route-endpoint" type="url" required maxlength="2048" placeholder="https://remote.example.com" spellcheck="false"></label>
+    <div class="form-grid">
+      <label class="field"><span>注册域（Realm ID）</span><input id="route-realm" type="text" required maxlength="64" value="remote" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" spellcheck="false"></label>
+      <label class="field"><span>优先级（0–10000）</span><input id="route-priority" type="number" min="0" max="10000" required value="10"></label>
+    </div>
+    <div class="btn-group mt">
+      <label class="inline-check"><input id="route-enabled" type="checkbox" checked> 启用线路</label>
+      <label class="inline-check"><input id="route-relay" type="checkbox" checked> 强制中继</label>
+      <label class="inline-check"><input id="route-allow-http" type="checkbox"> 允许可信私网 IP 使用 HTTP（登录信息无 TLS 保护）</label>
+    </div>
+    <label class="field"><span>CA 证书（PEM，选填）</span><textarea id="route-ca" rows="4" class="mono" maxlength="65536" spellcheck="false" placeholder="仅粘贴公开证书，请勿填入私钥"></textarea></label>
+    <label class="field"><span>备注（选填）</span><input type="text" id="route-notes" maxlength="1024"></label>
+    <p id="route-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions">
+      <button id="route-cancel" type="button">取消</button>
+      <button id="route-save" class="primary" type="submit">保存线路</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-remote-provision" class="modal" aria-labelledby="remote-prov-title">
+  <form id="remote-prov-form" autocomplete="off" method="dialog">
+    <h2 id="remote-prov-title">下发一次性注册码</h2>
+    <p id="remote-prov-device" class="sub"></p>
+    <div class="form-grid">
+      <label class="field"><span>注册域（Realm ID）</span><input id="remote-prov-realm" type="text" required maxlength="64" list="remote-realms" value="remote" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" spellcheck="false"></label>
+      <datalist id="remote-realms"></datalist>
+      <label class="field"><span>有效期（秒，最长 24 小时）</span><input id="remote-prov-ttl" type="number" min="1" max="86400" required value="900"></label>
+    </div>
+    <label class="field"><span>Remote 注册码</span><input id="remote-prov-code" type="password" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+    <p id="remote-prov-warning" class="callout warn" hidden>此注册域没有启用的线路，请先配置并启用线路。</p>
+    <p class="sub">注册码加密保存，设备下次拉取配置时只能领取一次。新码替换尚未领取的旧码。服务地址或信任证书变更后请重新授权。</p>
+    <p id="remote-prov-error" class="err-msg" role="alert"></p>
+    <div class="modal-actions">
+      <button id="remote-prov-cancel" type="button">取消</button>
+      <button id="remote-prov-submit" class="primary" type="submit">确认下发</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 弹窗：新建 / 编辑密码凭据 -->
+<dialog id="dlg-vault" class="modal wide">
+  <form id="vault-form">
+    <h2 id="vf-title">新建密码凭据</h2>
+    <input type="hidden" id="vf-id">
+    <input type="hidden" id="vf-ver">
+    <div class="form-grid">
+      <label class="field"><span>中文名称 *</span><input id="vf-name" required maxlength="140" placeholder="如：项目服务订阅访问码"></label>
+      <label class="field"><span>分类</span><select id="vf-cat"></select></label>
+      <label class="field"><span>所属项目</span><input id="vf-project" maxlength="120" placeholder="如：工作区"></label>
+      <label class="field"><span>账号 / 用户名</span><input id="vf-user" maxlength="140" placeholder="登录账号"></label>
+      <label class="field"><span>目标地址 / 域名</span><input id="vf-target" maxlength="240" placeholder="服务器地址或服务名称"></label>
+      <label class="field"><span>跨设备访问策略</span>
+        <select id="vf-policy">
+          <option value="device_read">授权设备可直读（按条从服务器实时读+审计）</option>
+          <option value="proxy_only">仅管理员可解密（禁止设备直读）</option>
+          <option value="catalog_only">仅历史目录（禁止读取）</option>
+        </select>
+      </label>
+    </div>
+    <label class="field"><span>中文俗称 / 检索别名（逗号分隔）</span><input id="vf-aliases" placeholder="如：项目服务, 订阅访问码"></label>
+    <div class="form-grid">
+      <label class="field"><span>验证状态</span>
+        <select id="vf-state">
+          <option value="active">有效 / 已验证</option>
+          <option value="unverified">已登记未验证</option>
+          <option value="historical">历史归档</option>
+        </select>
+      </label>
+      <label class="field"><span>公开用途说明（非秘密）</span><input id="vf-notes" maxlength="1000" placeholder="供检索辨认用途"></label>
+    </div>
+    <div class="secret-box">
+      <div class="secret-box-head"><strong>加密秘密区（AES-256-GCM 仅存服务器）</strong><small id="vf-secret-hint">留空则不改动现有密码</small></div>
+      <div class="form-grid">
+        <label class="field"><span>密码 / 访问码 (password)</span><input id="vf-secret-pw" type="password" autocomplete="new-password"></label>
+        <label class="field"><span>API Token / Key (token)</span><input id="vf-secret-tok" type="password" autocomplete="new-password"></label>
+      </div>
+      <label class="field"><span>私密备注（加密存储）</span><textarea id="vf-secret-note" rows="2"></textarea></label>
+    </div>
+    <label class="field"><span>本次修改原因（记入版本历史与审计）</span><input id="vf-reason" maxlength="300" placeholder="如：首次录入 / 轮换密码"></label>
+    <p id="vf-err" class="err-msg"></p>
+    <div class="modal-actions">
+      <button type="button" id="vf-cancel">取消</button>
+      <button type="submit" class="primary">加密保存到服务器</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 弹窗：批量导入旧目录 JSON -->
+<dialog id="dlg-import" class="modal wide">
+  <form id="import-form">
+    <h2>导入旧版凭据目录 JSON</h2>
+    <p class="sub">粘贴旧版 <code>catalog.json</code> 中的 <code>rows</code> 数组或整份 JSON，系统将按名称+账号幂等导入到 EVA Hub（含中文别名与项目）。</p>
+    <textarea id="import-json" rows="10" class="mono" placeholder='[{"name":"项目服务订阅访问码","category":"订阅与代理","project":"团队项目","aliases":["项目服务"],"account":"demo-user"}]'></textarea>
+    <p id="import-err" class="err-msg"></p>
+    <div class="modal-actions">
+      <button type="button" id="import-cancel">取消</button>
+      <button type="submit" class="primary">开始导入</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 弹窗：设备对话同步状态与双模式提示词 -->
+<dialog id="dlg-sync" class="modal wide">
+  <h2>多设备对话同步状态与一键同步</h2>
+  <p class="sub">Windows 电脑可直接打开 <code>EVA-Hub-Connect.exe</code> 切到「对话选择与一键同步」页勾选任意本地对话点一下同步；也可以复制下方提示词发给任意 Agent 直接同步。</p>
+  <div id="sync-status-list" class="compact-list"></div>
+  <div class="secret-box">
+    <div class="secret-box-head">
+      <strong>给 Agent 的双模式同步提示词</strong>
+      <button type="button" id="btn-copy-sync-prompt" class="primary sm">复制同步提示词</button>
+    </div>
+    <pre id="sync-prompt-text" class="summary-pre mt"></pre>
+  </div>
+  <div class="modal-actions">
+    <button type="button" id="sync-close">关闭</button>
+  </div>
+</dialog>
+
+<!-- 弹窗：移动对话到指定文件夹 -->
+<dialog id="dlg-handoff" class="modal" aria-labelledby="handoff-title">
+  <form id="handoff-form" autocomplete="off">
+    <h2 id="handoff-title">选择接手内容</h2>
+    <p class="sub">可勾选同一文件夹内的其他对话。优先读取项目记忆、摘要和近期消息，缺少细节时再补读正文。</p>
+    <div id="handoff-list" role="group" aria-label="接手对话"></div>
+    <div class="form-grid">
+      <label class="field"><span>项目名（留空按对话匹配）</span>
+        <input id="handoff-project" type="text" maxlength="240">
+      </label>
+      <label class="field"><span>检索词（可选）</span>
+        <input id="handoff-query" type="text" maxlength="200" placeholder="例如：发布进度">
+      </label>
+    </div>
+    <p class="sub">只复制对话标识和你填写的条件。检索词会用于查询知识库，请勿填写敏感信息。</p>
+    <label id="handoff-fallback" class="field" hidden>
+      <span>浏览器未授予剪贴板权限，请手动复制</span>
+      <textarea id="handoff-text" rows="5" readonly></textarea>
+    </label>
+    <div class="modal-actions">
+      <button type="button" id="handoff-cancel">取消</button>
+      <button type="submit" id="handoff-copy" class="primary">复制接手指令</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-folder" class="modal sm">
+  <form id="folder-form">
+    <h2>归类到文件夹</h2>
+    <p class="sub">设置该对话所属的文件夹 / 项目名称，左侧文件夹树将立即重新分组（留空则归入「未归类」）。</p>
+    <label class="field">
+      <span>文件夹名称</span>
+      <input id="folder-input" type="text" list="folder-datalist" maxlength="120" placeholder="如：团队项目">
+      <datalist id="folder-datalist"></datalist>
+    </label>
+    <div class="modal-actions">
+      <button type="button" id="folder-cancel">取消</button>
+      <button type="submit" class="primary">保存归类</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 通用确认框 -->
+<dialog id="dlg-confirm" class="modal sm">
+  <h2 id="cf-title"></h2>
+  <p id="cf-desc" class="sub"></p>
+  <div class="modal-actions">
+    <button type="button" id="cf-cancel">取消</button>
+    <button type="button" id="cf-ok" class="primary">确认</button>
+  </div>
+</dialog>
+</body>
+</html>

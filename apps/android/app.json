@@ -1,0 +1,83 @@
+{
+  "expo": {
+    "name": "EVA 纯净版",
+    "slug": "eva-remote-clean",
+    "scheme": "evaclean",
+    "version": "0.6.9-clean.6",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "app.eva.remote.clean",
+      "versionCode": 609006,
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.INTERNET"
+      ],
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#11101C",
+        "foregroundImage": "./assets/android-icon-foreground-adaptive.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "allowBackup": false
+    },
+    "plugins": [
+      "./plugins/with-remote-foreground-service",
+      "expo-file-system",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-brand.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF",
+          "dark": {
+            "image": "./assets/splash-brand-dark.png",
+            "backgroundColor": "#000000"
+          }
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26,
+            "useLegacyPackaging": true,
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      [
+        "expo-localization",
+        {
+          "supportedLocales": {
+            "android": [
+              "en-US",
+              "zh-CN",
+              "ja-JP",
+              "zh-TW",
+              "es-ES",
+              "de-DE",
+              "fr-FR",
+              "ru-RU",
+              "uk-UA"
+            ]
+          }
+        }
+      ],
+      "./plugins/with-eva-updates"
+    ]
+  }
+}

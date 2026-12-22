@@ -1,0 +1,390 @@
+import type { ChatItem, ChatMessage, ToolActivity } from '../types'
+import { hasVisibleMessageText } from '../state/event-reducer'
+import { strings } from '../locales/i18n'
+
+// Mirrors ui-chat/conversation-nodes/process-groups.ts: reasoning enters the
+// pending activity group; every spoken reply flushes it before rendering.
+export type ProcessSegment =
+  | { kind: 'activity'; key: string; items: ChatItem[] }
+  | { kind: 'response'; key: string; item: ChatMessage }
+
+export function processSegments(items: ChatItem[]): ProcessSegment[] {
+  const segments: ProcessSegment[] = []
+  let pending: ChatItem[] = []
+  const flush = () => {
+    if (pending.length > 0) segments.push({ kind: 'activity', key: `activity:${pending[0]!.id}`, items: pending })
+    pending = []
+  }
+  for (const item of items) {
+    if (item.kind !== 'message' || item.role !== 'assistant') {
+      pending.push(item)
+      continue
+    }
+    if (hasVisibleMessageText(item.reasoning ?? '')) pending.push({ ...item, text: '', images: undefined })
+    if (hasVisibleMessageText(item.text) || (item.images?.length ?? 0) > 0) {
+      flush()
+      segments.push({ kind: 'response', key: `response:${item.id}`, item: { ...item, reasoning: undefined } })
+    }
+  }
+  flush()
+  return segments
+}
+
+/**
+ * Only the final response of a settled turn owns the turn footer (copy,
+ * branch, turn usage, timestamp). Rendering it on intermediate preamble text
+ * before tool calls visually splits one turn into two conversations.
+ */
+export function shouldShowTurnResponseActions(options: {
+  segmentIndex: number
+  lastResponseIndex: number
+  turnEnded: boolean
+  hasActiveItem: boolean
+  isTurnRunning: boolean
+}): boolean {
+  if (options.segmentIndex !== options.lastResponseIndex) return false
+  if (options.turnEnded) return true
+  return !options.isTurnRunning && !options.hasActiveItem
+}
+
+/**
+ * Resolve uncached input tokens consistently across Harness and ACP payloads.
+ * Native Harness reports `inputTokens` excluding cached prompt tokens
+ * (`totalTokens >= inputTokens + cacheRead + cacheWrite + outputTokens`), while
+ * ACP reports `inputTokens` inclusive of cached tokens (`totalTokens < sum`).
+ */
+export function resolveUncachedInputTokens(usage: NonNullable<ChatMessage['usage']>): number {
+  const cacheRead = usage.cacheReadTokens ?? 0
+  const cacheWrite = usage.cacheWriteTokens ?? 0
+  const additiveTotal = usage.inputTokens + cacheRead + cacheWrite + usage.outputTokens
+  if (usage.totalTokens !== undefined && usage.totalTokens < additiveTotal) {
+    return Math.max(0, usage.inputTokens - cacheRead - cacheWrite)
+  }
+  return usage.inputTokens
+}
+
+/** Value comparison for memoized turn-level usage props. */
+export function sameUsage(a: ChatMessage['usage'], b: ChatMessage['usage']): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return a.inputTokens === b.inputTokens
+    && a.outputTokens === b.outputTokens
+    && a.totalTokens === b.totalTokens
+    && a.cacheReadTokens === b.cacheReadTokens
+    && a.cacheWriteTokens === b.cacheWriteTokens
+    && a.reasoningTokens === b.reasoningTokens
+}
+
+/** Aggregate per-step LLM usage across every assistant message in one turn. */
+export function aggregateTurnUsage(items: readonly ChatItem[]): ChatMessage['usage'] {
+  const usages: NonNullable<ChatMessage['usage']>[] = []
+  for (const item of items) {
+    if (item.kind === 'message' && item.role === 'assistant' && !item.context && item.usage !== undefined) {
+      usages.push(item.usage)
+    }
+  }
+  if (usages.length === 0) return undefined
+  if (usages.length === 1) return usages[0]
+
+  let inputTokens = 0
+  let outputTokens = 0
+  let totalTokens = 0
+  let allHaveTotalTokens = true
+  let cacheReadTokens = 0
+  let hasCacheRead = false
+  let cacheWriteTokens = 0
+  let hasCacheWrite = false
+  let reasoningTokens = 0
+  let hasReasoning = false
+
+  for (const usage of usages) {
+    inputTokens += usage.inputTokens
+    outputTokens += usage.outputTokens
+    if (usage.cacheReadTokens !== undefined) {
+      cacheReadTokens += usage.cacheReadTokens
+      hasCacheRead = true
+    }
+    if (usage.cacheWriteTokens !== undefined) {
+      cacheWriteTokens += usage.cacheWriteTokens
+      hasCacheWrite = true
+    }
+    if (usage.reasoningTokens !== undefined) {
+      reasoningTokens += usage.reasoningTokens
+      hasReasoning = true
+    }
+    if (usage.totalTokens !== undefined) {
+      totalTokens += usage.totalTokens
+    } else {
+      allHaveTotalTokens = false
+    }
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    ...(allHaveTotalTokens ? { totalTokens } : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheWrite ? { cacheWriteTokens } : {}),
+    ...(hasReasoning ? { reasoningTokens } : {}),
+  }
+}
+
+/**
+ * Aggregate per-turn usage from raw session messages (including silent
+ * tool-only `usageOnly` assistant steps filtered out of the visible transcript).
+ */
+export function aggregateTurnUsageByTurn(items: readonly ChatItem[]): Map<string, NonNullable<ChatMessage['usage']>> {
+  const byTurn = new Map<string, ChatItem[]>()
+  for (const item of items) {
+    if (item.kind !== 'message' || item.role !== 'assistant' || item.context || item.usage === undefined) continue
+    const turn = item.turn ?? item.replyGroup
+    if (turn === undefined) continue
+    let bucket = byTurn.get(turn)
+    if (bucket === undefined) {
+      bucket = []
+      byTurn.set(turn, bucket)
+    }
+    bucket.push(item)
+  }
+  const aggregated = new Map<string, NonNullable<ChatMessage['usage']>>()
+  for (const [turn, bucket] of byTurn) {
+    const usage = aggregateTurnUsage(bucket)
+    if (usage !== undefined) aggregated.set(turn, usage)
+  }
+  return aggregated
+}
+
+export type ProcessActivity = 'thinking' | 'read' | 'readImage' | 'write' | 'search' | 'edit' | 'commands'
+  | 'code' | 'webSearch' | 'webFetch' | 'subagents' | 'plan' | 'questions' | 'tools'
+
+/** Official ui-chat/process-activity.ts categories, retaining display-title fallbacks for old Hosts. */
+export function toolActivity(tool: ToolActivity): ProcessActivity {
+  const name = (tool.toolKey ?? tool.toolName).toLowerCase().split(/[./]/).at(-1)!
+  if (['read', 'view_file', 'read_file'].includes(name)) return 'read'
+  if (name === 'str_replace_editor') {
+    try {
+      const command = JSON.parse(tool.arguments ?? '{}').command
+      return command === 'view' ? 'read' : command === 'create' ? 'write' : 'edit'
+    } catch { return 'tools' }
+  }
+  if (name === 'read_image') return 'readImage'
+  if (name === 'grep' || name === 'glob' || name.endsWith('_inspect')) return 'search'
+  if (name === 'write' || name === 'write_file') return 'write'
+  if (['edit', 'edit_file', 'apply_patch', 'patch'].includes(name)) return 'edit'
+  if (['bash', 'pwsh', 'exec_command', 'write_stdin', 'run_command'].includes(name) || name.startsWith('terminal_')) return 'commands'
+  if (name === 'run_code') return 'code'
+  if (name === 'web_search') return 'webSearch'
+  if (name === 'web_fetch') return 'webFetch'
+  if (name === 'subagent' || name.startsWith('subagent_')) return 'subagents'
+  if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan'
+  if (name === 'ask_user_question' || name === 'request_user_input') return 'questions'
+  if (tool.toolKey === undefined && /运行命令|run command|shell|bash/i.test(name)) return 'commands'
+  return 'tools'
+}
+
+export function processDetail(tool: ToolActivity): string | undefined {
+  const normalize = (value: unknown): string => {
+    const text = typeof value === 'string' ? value
+      : Array.isArray(value) && value.every(item => typeof item === 'string') ? value.join(', ') : ''
+    const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+    return chars.length <= 160 ? chars.join('') : `${chars.slice(0, 159).join('').trimEnd()}…`
+  }
+  if (tool.summary?.trim() && !tool.summary.trim().startsWith('{')) return normalize(tool.summary)
+  try {
+    const args: unknown = JSON.parse(tool.arguments ?? tool.summary ?? '')
+    if (args !== null && typeof args === 'object') {
+      if (
+        (tool.toolName === 'todo_write' || (tool.toolKey ?? '').endsWith('todo_write')) &&
+        Array.isArray((args as Record<string, unknown>).todos)
+      ) {
+        const rawTodos = (args as { todos: unknown[] }).todos
+        const validTodos = rawTodos.filter((t): t is { content?: string; status?: string } => typeof t === 'object' && t !== null)
+        const done = validTodos.filter(t => t.status === 'completed').length
+        const total = validTodos.length
+        const active = validTodos.find(t => t.status === 'in_progress')?.content
+        return active ? `${done}/${total} · ${normalize(active)}` : `${done}/${total}`
+      }
+      for (const key of ['title', 'description', 'objective', 'task', 'task_name', 'name', 'question', 'questions', 'prompt',
+        'message', 'command', 'cmd', 'queries', 'query', 'pattern', 'url', 'uri', 'file_path', 'path', 'target', 'action', 'status']) {
+        const detail: unknown = Reflect.get(args, key)
+        if (key === 'questions' && Array.isArray(detail)) {
+          for (const question of detail) {
+            const text = normalize(question !== null && typeof question === 'object' ? Reflect.get(question, 'question') : '')
+            if (text !== '') return text
+          }
+        } else {
+          const text = normalize(detail)
+          if (text !== '') return text
+        }
+      }
+    }
+  } catch { /* Like Harness, partial arguments have no one-line task detail. */ }
+  return undefined
+}
+
+/** ui-chat/step-process.ts title composition, including the shared Chinese prefix. */
+export function completedProcessTitle(ranked: ProcessActivity[]): string {
+  const copy = strings.chatProcess
+  const labels = ranked.slice(0, 3).map(kind => copy.processActivity[kind].done)
+  const first = labels[0]
+  if (first === undefined) return copy.processActivity.thinking.done
+  const second = labels[1]
+  if (second === undefined) return first
+  const continuation = (label: string) => label.charAt(0).toLowerCase() + label.slice(1)
+  if (labels.length === 2) {
+    const shared = copy.sharedPrefix !== '' && first.startsWith(copy.sharedPrefix) && second.startsWith(copy.sharedPrefix)
+    return copy.joinTwo(first, continuation(shared ? second.slice(copy.sharedPrefix.length) : second))
+  }
+  return [first, ...labels.slice(1).map(continuation)].join(copy.join) + (ranked.length > 3 ? copy.more : '')
+}
+
+export function toolDisplayName(tool: ToolActivity): string {
+  // Keep Host-provided titles; localize only the built-in raw tool keys.
+  if (tool.toolKey !== undefined && tool.toolName !== tool.toolKey) return tool.toolName
+  const names: Partial<Record<string, string>> = strings.chatProcess.toolTitles
+  return names[tool.toolKey ?? tool.toolName] ?? tool.toolName
+}
+
+/** Counts tool invocations, never inferred numbers of affected files. */
+export function processSummary(counts: ReadonlyMap<ProcessActivity, number>): string {
+  const merged = new Map(counts)
+  const edits = (merged.get('edit') ?? 0) + (merged.get('write') ?? 0)
+  merged.delete('write')
+  if (edits > 0) merged.set('edit', edits)
+  const ranked = [...merged].sort((a, b) => b[1] - a[1])
+  if (ranked.length === 0) return completedProcessTitle([])
+  return ranked.map(([kind, count]) => {
+    if (kind === 'commands' || kind === 'read' || kind === 'edit') return strings.chatProcess.activityCounts[kind](count)
+    return `${strings.chatProcess.processActivity[kind].done} × ${count}`
+  }).join(' · ')
+}
+
+export type SubagentTaskState = 'running' | 'completed' | 'stopped' | 'failed' | 'unknown'
+
+export interface SubagentTaskMetadata {
+  name: string
+  agentId: string
+  agentPath?: string
+  activityKind?: string
+  state: SubagentTaskState
+  summary?: string
+}
+
+export interface SubagentProcessTask extends SubagentTaskMetadata {
+  key: string
+  anchorId: string
+  items: ToolActivity[]
+}
+
+function mergeSubagentTaskMetadata(task: SubagentProcessTask, metadata: SubagentTaskMetadata): void {
+  // A later notification may omit the original path. Keep the original task
+  // name rather than replacing it with that notification's generic tool title.
+  const name = metadata.agentPath === undefined ? task.name : metadata.name
+  Object.assign(task, metadata, { name })
+}
+
+function subagentArguments(tool: ToolActivity): Record<string, unknown> | undefined {
+  if ((tool.toolKey ?? tool.toolName) !== 'codex.subagent' || tool.arguments === undefined) return undefined
+  try {
+    const value: unknown = JSON.parse(tool.arguments)
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown> : undefined
+  } catch { return undefined }
+}
+
+function subagentString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function subagentKind(value: unknown): string | undefined {
+  return subagentString(value)
+    ?? (value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? subagentString((value as Record<string, unknown>).type) : undefined)
+}
+
+function subagentResultSummary(tool: ToolActivity, args: Record<string, unknown>): string | undefined {
+  const raw = tool.resultDetail?.text ?? processDetail(tool)
+  if (raw === undefined) return undefined
+  const text = raw.replace(/\s+/g, ' ').trim()
+  if (text.length === 0 || text.startsWith('{') || text.startsWith('[')) return undefined
+  const path = subagentString(args.agentPath)
+  const kind = subagentKind(args.activityKind) ?? subagentKind(args.kind)
+  // The native lifecycle result often contains only "completed: /root/...".
+  // That is status metadata, not a child task's returned findings.
+  if (text === path || text === subagentString(args.agentThreadId) || text === tool.toolName
+    || text === kind || (kind !== undefined && path !== undefined && text === `${kind}: ${path}`)) return undefined
+  const chars = Array.from(text)
+  return chars.length <= 160 ? text : `${chars.slice(0, 159).join('').trimEnd()}…`
+}
+
+/** Display metadata from a native activity record; a finished spawn call is not task completion. */
+export function subagentTaskMetadata(tool: ToolActivity): SubagentTaskMetadata | undefined {
+  const args = subagentArguments(tool)
+  const agentId = subagentString(args?.agentThreadId)
+  if (args === undefined || agentId === undefined) return undefined
+  const agentPath = subagentString(args.agentPath)
+  const leaf = agentPath?.split(/[\\/]/).filter(Boolean).at(-1)
+  const name = leaf?.replace(/[_-]+/g, ' ').trim() || toolDisplayName(tool)
+  const activityKind = subagentKind(args.activityKind) ?? subagentKind(args.kind)
+  const state: SubagentTaskState = activityKind === 'interrupted' ? 'stopped'
+    : activityKind === 'completed' ? tool.state === 'failed' ? 'failed' : 'completed'
+      : tool.state === 'failed' ? 'failed'
+        : tool.state === 'running' ? 'running' : 'unknown'
+  const summary = subagentResultSummary(tool, args)
+  return {
+    name,
+    agentId,
+    ...(agentPath === undefined ? {} : { agentPath }),
+    ...(activityKind === undefined ? {} : { activityKind }),
+    state,
+    ...(summary === undefined ? {} : { summary }),
+  }
+}
+
+/**
+ * Group only identified child tasks from the same native session and turn.
+ * Unidentified and multi-recipient collaboration calls stay in the ordinary
+ * activity sequence; their operation count must not become a child-task count.
+ */
+export function partitionProcessActivities(items: readonly ChatItem[]): {
+  activities: ChatItem[]
+  subagents: SubagentProcessTask[]
+} {
+  const tasks = new Map<string, SubagentProcessTask>()
+  const keyFor = (item: ToolActivity, agentId: string) => item.turn === undefined
+    ? undefined : JSON.stringify([item.sessionId, item.turn, agentId])
+  for (const item of items) {
+    if (item.kind !== 'tool') continue
+    const args = subagentArguments(item)
+    if (subagentKind(args?.kind) !== 'started') continue
+    const metadata = subagentTaskMetadata(item)
+    if (metadata === undefined) continue
+    const key = keyFor(item, metadata.agentId)
+    if (key === undefined) continue
+    const existing = tasks.get(key)
+    if (existing === undefined) tasks.set(key, { ...metadata, key, anchorId: item.id, items: [] })
+    else if (metadata.activityKind !== 'started' || existing.state === 'unknown') {
+      mergeSubagentTaskMetadata(existing, metadata)
+    }
+  }
+  const activities: ChatItem[] = []
+  for (const item of items) {
+    if (item.kind !== 'tool') { activities.push(item); continue }
+    const args = subagentArguments(item)
+    const metadata = subagentTaskMetadata(item)
+    const recipients = Array.isArray(args?.receiverThreadIds)
+      ? args.receiverThreadIds.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      : []
+    const agentId = metadata?.agentId ?? (recipients.length === 1 ? recipients[0] : undefined)
+    const key = agentId === undefined ? undefined : keyFor(item, agentId)
+    const task = key === undefined ? undefined : tasks.get(key)
+    if (task === undefined) { activities.push(item); continue }
+    task.items.push(item)
+    // Collaboration tool completion describes the call, not the child. Only
+    // explicit native child lifecycle records can change the displayed status.
+    if (metadata !== undefined && metadata.activityKind !== 'started') {
+      mergeSubagentTaskMetadata(task, metadata)
+    }
+  }
+  return { activities, subagents: [...tasks.values()] }
+}
