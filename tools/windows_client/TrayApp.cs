@@ -89,21 +89,20 @@ namespace EvaHubConnect
                 + (value.Reachable ? " · " + value.ConnectedClients + " 台手机" : "");
         }
 
+        // Read the current image directly, independent of Explorer's shortcut cache.
+        internal static readonly Icon ApplicationIcon = new Icon(typeof(TrayApp), "OFA.ico");
+
         [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);
         internal static Icon MakeIcon(string state)
         {
             using (var bmp = new Bitmap(32,32))
             using (var g = Graphics.FromImage(bmp))
-            using (var bg = new SolidBrush(Color.FromArgb(56,48,138)))
             using (var lamp = new SolidBrush(StateColor(state)))
             {
+                g.DrawIcon(ApplicationIcon, new Rectangle(0, 0, 32, 32));
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(lamp, 0,0,31,31);
-                g.FillEllipse(bg, 3,3,25,25);
-                g.FillPolygon(Brushes.White, new[] {new Point(6,10),new Point(12,10),
-                    new Point(15,17),new Point(19,9),new Point(24,9),new Point(16,24),new Point(14,24)});
-                g.FillEllipse(Brushes.White, 16,16,16,16);
-                g.FillEllipse(lamp, 18,18,12,12);
+                g.FillEllipse(Brushes.White, 23,22,9,9);
+                g.FillEllipse(lamp, 24,23,7,7);
                 IntPtr h = bmp.GetHicon();
                 try { using (var src = Icon.FromHandle(h)) return (Icon)src.Clone(); }
                 finally { DestroyIcon(h); }
@@ -120,6 +119,10 @@ namespace EvaHubConnect
                 try { using (var p = Process.GetProcessById(previous)) p.WaitForExit(30000); }
                 catch (ArgumentException) {} catch (InvalidOperationException) {}
                 catch (System.ComponentModel.Win32Exception) {}
+                Native.RefreshExecutableIcon(Application.ExecutablePath);
+                if (!String.Equals(Application.ExecutablePath, HubCore.InstalledExePath, StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(HubCore.InstalledExePath))
+                    Native.RefreshExecutableIcon(HubCore.InstalledExePath);
             }
             string prefix;
             using (var identity = WindowsIdentity.GetCurrent())
@@ -281,7 +284,6 @@ namespace EvaHubConnect
                     glyphState = value.DisplayState;
                     var old = glyph;
                     icon.Icon = glyph = MakeIcon(glyphState);
-                    if (window != null) window.Icon = glyph;
                     old.Dispose();
                 }
                 SetControls();
@@ -301,7 +303,6 @@ namespace EvaHubConnect
             {
                 window = new MainForm(Math.Max(0, tab), offline, client);
                 if (offline) { window.StartPosition = FormStartPosition.Manual; window.Location = new Point(-18000,-18000); }
-                window.Icon = glyph;
                 window.TrayChanging = changing;
                 window.EngineNotification += (message, success) => {
                     if (exiting || offline) return;

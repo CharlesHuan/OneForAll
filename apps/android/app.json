@@ -3,13 +3,13 @@
     "name": "EVA 纯净版",
     "slug": "eva-remote-clean",
     "scheme": "evaclean",
-    "version": "0.6.9-clean.6",
+    "version": "0.6.9-clean.7",
     "orientation": "default",
-    "icon": "./assets/icon.png",
+    "icon": "../../docs/oneforall.png",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.eva.remote.clean",
-      "versionCode": 609006,
+      "versionCode": 609007,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",
@@ -21,8 +21,8 @@
         "android.permission.SYSTEM_ALERT_WINDOW"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#11101C",
-        "foregroundImage": "./assets/android-icon-foreground-adaptive.png"
+        "backgroundColor": "#251747",
+        "foregroundImage": "../../docs/oneforall.png"
       },
       "predictiveBackGestureEnabled": false,
       "allowBackup": false
@@ -33,12 +33,12 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-brand.png",
-          "imageWidth": 200,
+          "image": "../../docs/oneforall.png",
+          "imageWidth": 168,
           "resizeMode": "contain",
           "backgroundColor": "#FFFFFF",
           "dark": {
-            "image": "./assets/splash-brand-dark.png",
+            "image": "../../docs/oneforall.png",
             "backgroundColor": "#000000"
           }
         }

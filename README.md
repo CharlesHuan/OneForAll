@@ -72,11 +72,11 @@ Agent 可以用 `context_get` 找到相关摘要和最近消息，再用 `chat_g
 在 Hub 为电脑允许远程控制，从 Windows 托盘启用远控，确认电脑在线。在手机或平板打开「服务器与线路」，填写向导给出的**中继地址**，用远控账号登录，选择电脑和工作区。
 
 <p align="center">
-  <a href="docs/windows.png"><img src="docs/windows.png" width="62%" alt="Windows 客户端的 Agent 接入、对话上传与远控入口"></a>
-  <a href="docs/android.png"><img src="docs/android.png" width="34%" alt="三星平板上的服务器与线路、内置 ZeroTier 和网络设置"></a>
+  <a href="docs/windows.png"><img src="docs/windows.png" width="68%" alt="Windows 客户端的 Agent 接入、对话上传与远控入口"></a>
+  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="Android 上的 OFA 仓鼠、服务器与线路和内置 ZeroTier 设置"></a>
 </p>
 
-<p align="center"><sub>左图为 Windows 客户端 2.5.7 的离线预览，右图为三星平板实机上的 Android 首次配置页。</sub></p>
+<p align="center"><sub>左图为 Windows 客户端 2.5.8 的离线预览，右图为 Android 0.6.9-clean.7 正式包在模拟器上的首次配置页。</sub></p>
 
 ### 让每台设备只拿到需要的权限
 

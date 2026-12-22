@@ -9,12 +9,8 @@ function safeAsset(load: () => ImageSourcePropType): ImageSourcePropType {
   }
 }
 
-/** Static Metro-bundled EVA unit emblems and pilot avatars. */
-export const EVA_UNIT_EMBLEMS: Readonly<Record<EvaThemeVariant, ImageSourcePropType>> = {
-  evaUnit01: safeAsset(() => require('../../assets/eva-unit-01.png') as ImageSourcePropType),
-  evaUnit00Light: safeAsset(() => require('../../assets/eva-unit-00.png') as ImageSourcePropType),
-  evaUnit02Red: safeAsset(() => require('../../assets/eva-unit-02.png') as ImageSourcePropType),
-}
+/** Use the same artwork as the launcher in every theme. */
+export const APP_MARK = safeAsset(() => require('../../../../docs/oneforall.png') as ImageSourcePropType)
 
 export const EVA_PILOT_AVATARS: Readonly<Record<EvaThemeVariant, ImageSourcePropType>> = {
   evaUnit01: safeAsset(() => require('../../assets/avatar-01.png') as ImageSourcePropType),

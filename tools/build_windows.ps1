@@ -66,6 +66,7 @@ try {
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Drawing
 $utf8 = [Text.UTF8Encoding]::new($false)
 $built = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
 function Write-KitJson([string]$File, $Record) {
@@ -76,6 +77,47 @@ function Get-KitHash([string]$File) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
     finally { $sha.Dispose(); $stream.Dispose() }
+}
+function New-ApplicationIcon([string]$Destination) {
+    # Windows Vista+ accepts PNG frames in ICO. Scale each one directly from
+    # the transparent master, including the common fractional DPI sizes.
+    $sizes = @(16,20,24,28,32,40,48,56,64,80,96,128,256)
+    $image = [Drawing.Image]::FromFile((Join-Path $root 'docs\oneforall.png'))
+    try {
+        if ($image.Width -ne $image.Height) { throw 'The application artwork must be square.' }
+        $writer = [IO.BinaryWriter]::new([IO.File]::Open($Destination, [IO.FileMode]::CreateNew))
+        try {
+            $writer.Write([uint16]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]$sizes.Count)
+            $offset = 6 + 16 * $sizes.Count
+            foreach ($size in $sizes) {
+                $frame = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+                $graphics = [Drawing.Graphics]::FromImage($frame)
+                $png = [IO.MemoryStream]::new()
+                try {
+                    $graphics.CompositingMode = [Drawing.Drawing2D.CompositingMode]::SourceCopy
+                    $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                    $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $graphics.DrawImage($image, [Drawing.Rectangle]::new(0,0,$size,$size))
+                    $frame.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+                    # ICONDIRENTRY uses zero for a 256px dimension.
+                    $writer.Write([byte]($size % 256))
+                    $writer.Write([byte]($size % 256))
+                    $writer.Write([uint16]0)
+                    $writer.Write([uint16]1)
+                    $writer.Write([uint16]32)
+                    $writer.Write([uint32]$png.Length)
+                    $writer.Write([uint32]$offset)
+                    $nextEntry = $writer.BaseStream.Position
+                    $writer.BaseStream.Position = $offset
+                    $png.WriteTo($writer.BaseStream)
+                    $offset += $png.Length
+                    $writer.BaseStream.Position = $nextEntry
+                } finally { $png.Dispose(); $graphics.Dispose(); $frame.Dispose() }
+            }
+        } finally { $writer.Dispose() }
+    } finally { $image.Dispose() }
 }
 function New-KitArchive([string]$Path, [string[]]$Files) {
     $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
@@ -107,6 +149,8 @@ $null = [IO.Directory]::CreateDirectory($stage)
 try {
     $service = Join-Path $stage 'EvaHubRemoteService.exe'
     $client = Join-Path $stage 'EVA-Hub-Connect.exe'
+    $icon = Join-Path $stage 'OFA.ico'
+    New-ApplicationIcon $icon
     # Keep both executables self-contained. Pin the whole NuGet archive before
     # extracting its .NET Framework implementation and accompanying notice.
     if (!$BouncyCastlePackage) {
@@ -138,7 +182,7 @@ try {
     $shared = 'RuntimeSettings.cs','VersionStore.cs','NodeRuntime.cs','ServiceIpc.cs','HubSyncClient.cs','GitRelease.cs' |
         ForEach-Object { Join-Path $serviceDir $_ }
     $src = Get-ChildItem -LiteralPath $clientDir -File -Filter '*.cs' | Sort-Object Name
-    & $compiler @refs /target:winexe "/out:$client" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $src.FullName $shared
+    & $compiler @refs /target:winexe "/out:$client" "/win32icon:$icon" "/resource:$icon,EvaHubConnect.OFA.ico" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $src.FullName $shared
     if ($LASTEXITCODE -ne 0) { throw 'Tray compilation failed.' }
     $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($client))
     $version = $asm.GetType('EvaHubConnect.HubCore',$true).GetField('ClientVersion').GetRawConstantValue()
@@ -147,7 +191,7 @@ try {
     Write-KitJson (Join-Path $stage 'client_manifest.json') ([ordered]@{
         version = $version; built_at = $built; exe_sha256 = Get-KitHash $client
         exe_size = [IO.FileInfo]::new($client).Length; download_path = '/download/EVA-Hub-Connect.exe'
-        changelog = 'Direct GitHub and Gitea update checks with signed releases and Hub fallback.'
+        changelog = 'OneForAll hamster icon for Windows, the taskbar and the notification area.'
     })
     $meta = Join-Path $stage 'bundle.json'
     Write-KitJson $meta ([ordered]@{ version = $hostVersion; host = 'eva-remote-host.mjs'; service = 'EvaHubRemoteService.exe' })
@@ -190,7 +234,7 @@ try {
     Publish-KitFile 'client_manifest.json'
     Write-Output "Windows client $version and Remote Host $hostVersion built. No service was installed."
 } finally {
-    foreach ($name in 'bc.nupkg','BouncyCastle.Cryptography.dll','BouncyCastle-LICENSE.md',
+    foreach ($name in 'OFA.ico','bc.nupkg','BouncyCastle.Cryptography.dll','BouncyCastle-LICENSE.md',
         'EvaHubRemoteService.exe','EVA-Hub-Connect.exe','client_manifest.json','bundle.json',
         'eva-remote-bundle.zip','remote_manifest.json','runtime.json','node-win-x64.zip','runtime_manifest.json',
         'Node-LICENSE.txt','LICENSE.txt') {

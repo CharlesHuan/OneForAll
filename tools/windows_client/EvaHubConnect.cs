@@ -35,6 +35,14 @@ namespace EvaHubConnect
     {
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern void SHChangeNotify(int change, uint flags, string path, IntPtr unused);
+
+        internal static void RefreshExecutableIcon(string path)
+        {
+            // SHCNE_UPDATEITEM, SHCNF_PATHW. Refresh this target only.
+            SHChangeNotify(0x00002000, 0x0005, path, IntPtr.Zero);
+        }
     }
 
     sealed class HttpReply
@@ -152,7 +160,7 @@ namespace EvaHubConnect
 
     static partial class HubCore
     {
-        public const string ClientVersion = "2.5.7";
+        public const string ClientVersion = "2.5.8";
         public const int DefaultMcpPort = 18095;
         public const int DefaultWebPort = 18096;
 
@@ -475,6 +483,7 @@ namespace EvaHubConnect
                         File.Move(targetExe, oldPath);
                         File.Copy(currentExe, targetExe, true);
                     }
+                    Native.RefreshExecutableIcon(targetExe);
                 }
                 return targetExe;
             }
@@ -925,6 +934,7 @@ namespace EvaHubConnect
             }
 
             AutoScaleMode = AutoScaleMode.None;
+            Icon = TrayApp.ApplicationIcon;
             Text = "EVA Hub 客户端中心（接入 / 本地上传 / 云端下载 / 手机远控）";
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = BgColor;

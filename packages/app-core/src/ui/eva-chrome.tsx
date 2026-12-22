@@ -1,6 +1,6 @@
-import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import Svg, { Path } from 'react-native-svg'
-import { EVA_PILOT_AVATARS, EVA_UNIT_EMBLEMS } from './eva-assets'
+import { APP_MARK, EVA_PILOT_AVATARS } from './eva-assets'
 import {
   EVA_THEMES,
   resolveQuotaCellColor,
@@ -275,8 +275,7 @@ export function EvaThemeUnitCard({
 }) {
   const [swBg, swPrimary, swAccent, swFourth] = identity.swatchPreview
   const unitPalette = EVA_THEMES[identity.variant]
-  const emblemSource: ImageSourcePropType = EVA_UNIT_EMBLEMS[identity.variant]
-  const pilotSource: ImageSourcePropType = EVA_PILOT_AVATARS[identity.variant]
+  const pilotSource = EVA_PILOT_AVATARS[identity.variant]
   return (
     <Pressable
       onPress={onSelect}
@@ -294,7 +293,7 @@ export function EvaThemeUnitCard({
       ]}
     >
       <View style={[styles.themeIconBox, { backgroundColor: unitPalette.evaIconBackdrop, borderColor: swPrimary }]}>
-        <Image source={emblemSource} style={styles.themeEmblem} resizeMode="contain" fadeDuration={0} />
+        <Image source={APP_MARK} style={styles.themeEmblem} resizeMode="contain" fadeDuration={0} />
       </View>
       <View style={[styles.themePilotBox, { borderColor: swPrimary }]}>
         <Image source={pilotSource} style={styles.themePilotImg} resizeMode="cover" fadeDuration={0} />

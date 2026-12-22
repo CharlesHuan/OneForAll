@@ -4,6 +4,7 @@ const {
   AndroidConfig,
   withAndroidManifest,
   withDangerousMod,
+  withFinalizedMod,
   withMainActivity,
   withMainApplication,
 } = require('@expo/config-plugins')
@@ -341,6 +342,23 @@ function withRemoteForegroundService(config) {
     }
     return config
   })
+
+  // Expo renders the square artwork at every density. Keep the ears and the
+  // OFA lettering inside Android's 66 dp safe circle on the 108 dp canvas.
+  config = withFinalizedMod(config, ['android', async config => {
+    const icons = path.join(config.modRequest.platformProjectRoot, 'app/src/main/res/mipmap-anydpi-v26')
+    const launcher = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/iconBackground"/>
+    <foreground><inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="23%"/></foreground>
+    <monochrome><inset android:drawable="@drawable/ic_stat_eva" android:inset="24%"/></monochrome>
+</adaptive-icon>
+`
+    for (const file of ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+      fs.writeFileSync(path.join(icons, file), launcher)
+    }
+    return config
+  }])
 
   return withDangerousMod(config, ['android', async config => {
     const destination = path.join(config.modRequest.platformProjectRoot, 'app', 'src', 'main', 'java', JAVA_PATH)

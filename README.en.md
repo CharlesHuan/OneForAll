@@ -72,11 +72,11 @@ The agent can use `context_get` to find summaries and recent messages, then `cha
 Grant the PC remote control permission in the Hub. Enable remote access from the Windows tray and wait for the PC to come online. In **Servers and routes** on Android, enter the **relay address** from the installer. Sign in with your remote account and choose the PC and workspace.
 
 <p align="center">
-  <a href="docs/windows.png"><img src="docs/windows.png" width="62%" alt="EVA Hub for Windows with agent setup and chat upload tabs"></a>
-  <a href="docs/android.png"><img src="docs/android.png" width="34%" alt="Android app on a Samsung tablet showing server routes and optional ZeroTier settings"></a>
+  <a href="docs/windows.png"><img src="docs/windows.png" width="68%" alt="EVA Hub for Windows with agent setup and chat upload tabs"></a>
+  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="The OFA hamster, server routes and optional ZeroTier settings on Android"></a>
 </p>
 
-<p align="center"><sub>Windows client 2.5.7 in offline preview mode (left) and the Android setup screen on a Samsung tablet (right).</sub></p>
+<p align="center"><sub>Windows client 2.5.8 in offline preview mode (left) and the Android 0.6.9-clean.7 release running on an emulator (right).</sub></p>
 
 ### Give each device only the permissions it needs
 

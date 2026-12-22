@@ -1,6 +1,6 @@
 {
   "name": "@dsh-remote/app-core",
-  "version": "0.6.9-clean.6",
+  "version": "0.6.9-clean.7",
   "private": true,
   "type": "module",
   "exports": {
