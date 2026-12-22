@@ -1,153 +1,149 @@
+<div align="center">
+
+<img src="docs/oneforall.png" width="188" alt="OneForAll 像素仓鼠，抱着软盘坐在 OFA 字母上">
+
 # OneForAll
 
-把不同 AI 工具的对话存到自己的服务器上。即使原账号无法登录，也能在获授权的设备上查阅已同步到 EVA Hub 的内容。
+**适合封号斗罗体质的天才程序员，这一次，你可以留下属于你的一切！**
 
-**先存档，再验证。** 在 Windows 客户端选择需要保留的对话并上传，换一台已授权设备搜索标题、打开正文，再为服务器数据卷做独立备份。未上传的对话、未同步的附件和仅保存在原平台的记录不在存档范围内。
+[![GitHub 星标](https://img.shields.io/github/stars/CharlesHuan/OneForAll?style=flat-square&logo=github&color=7044D8)](https://github.com/CharlesHuan/OneForAll/stargazers)
+[![最新版本](https://img.shields.io/github/v/release/CharlesHuan/OneForAll?style=flat-square&color=377EE3)](https://github.com/CharlesHuan/OneForAll/releases/latest)
+[![附件下载次数](https://img.shields.io/github/downloads/CharlesHuan/OneForAll/total?style=flat-square&color=26876B)](https://github.com/CharlesHuan/OneForAll/releases)
+[![MIT 许可](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
 
-用一个仓库部署自己的远程控制服务。在 Android 上连接 Windows 电脑，打开 Codex 或 Antigravity 工作区、恢复对话、发送消息并处理审批。Windows 主动连接中继，无需对外开放端口。
+<sub>**简体中文** · [English](README.en.md)</sub>
 
-完整版还提供网页管理、设备授权、加密共享凭据库、对话检索和统一 MCP。中继转发远控会话的加密消息。主动同步到 Hub 的对话另存为可检索的服务端数据，按设备权限开放。工作区文件留在电脑上，项目分组和对话同步不等于跨电脑复制整个目录。
+<a href="#quick-start"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-6638C5?style=for-the-badge" height="32" alt="快速开始"></a> <a href="https://github.com/CharlesHuan/OneForAll/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85%E5%8C%85-246BD6?style=for-the-badge" height="32" alt="下载安装包"></a> <a href="https://github.com/CharlesHuan/OneForAll/issues"><img src="https://img.shields.io/badge/%E5%8F%8D%E9%A6%88%E9%97%AE%E9%A2%98-292638?style=for-the-badge" height="32" alt="反馈问题"></a>
 
-跨设备[接手对话](docs/DEPLOY.md#context-get)可通过同一个 MCP 入口获取摘要、最近消息及已授权的关联笔记。独立 Basic Memory 知识库可选，Linux 向导默认勾选，手动部署模板默认关闭。
+<br />
 
-## 从零安装
+<a href="docs/chats.png"><img src="docs/chats.png" width="1000" alt="EVA Hub 共享对话，按设备和项目浏览，在右侧阅读《给文档站加上快捷搜索》的完整讨论"></a>
 
-在 Linux 上从本仓库克隆，安装向导会自动带入 [GitHub Releases](https://github.com/CharlesHuan/OneForAll/releases/latest) 和验签公钥，无需手填。其他仓库也可以先安装，稍后[在后台导入](#client-check)。
+<sub>三台电脑，五个项目，十二条对话。选中一条，读原文，复制接手指令。图为 EVA Hub 实际界面，使用演示数据。</sub>
 
-### 安装前检查
+</div>
 
-| 用途 | 谁需要访问 | 安装前确认 |
-| --- | --- | --- |
-| 拉取服务端源码 | Linux 上运行 Git 的用户 | 源码仓库地址和读取权限。私有仓库使用本机 Git 认证，网址中不要放密码或令牌 |
-| 下载客户端 | Hub 容器 | 客户端发布仓库需允许 Hub 匿名读取正式 Release。先从服务器[测试发布 API](docs/DEPLOY.md#release-check)，部署后从 [Hub 容器复查](docs/DEPLOY.md#container-check) |
+## OneForAll 能做什么
 
-源码和客户端可以分别发布。部署私有源码时，只需对 Hub 开放客户端发布仓库的匿名读取权限。自建发布源请先[准备正式发布](docs/DEPLOY.md#publish-clients)。
+昨晚你和 Codex 商量好了搜索框怎么改。今天换了台电脑，只记得当时聊过“按 Esc 回到原来的位置”。
 
-### 1. 选择一种方式启动安装向导
+用 **OneForAll** 把选中的 AI 对话存到自己的服务器。搜“阅读位置”，就能翻到上图里的讨论。想换个 Agent 继续做，复制接手指令就行。即使原平台账号无法登录，已经上传的正文仍能从自己的 **EVA Hub** 里打开。
 
-**直接克隆。** 无需指定分支或版本标签。
+- **存对话**　从 Windows 上传 Codex、Claude Code、Antigravity 等工具的本地记录，按设备、项目或关键词找回。
+- **接着做**　让另一台电脑上的 Agent 通过 MCP 读取进度。手机也能连回在线电脑，继续对话、查看工作区和处理审批。
+- **管权限**　按设备分别授权对话、远控、加密凭据库和可选的 Basic Memory 知识库。
 
-```sh
+> **存档成功的标志是能打开正文。** 只有标题或摘要的记录无法还原全文。未上传的附件、只在原平台上的内容和工作区文件需要另行保存。请定期[备份配置和数据卷](docs/DEPLOY.md#full-upgrade)。
+
+<a id="quick-start"></a>
+## 快速开始
+
+准备一台能运行 Docker Compose 的 Linux 服务器或 NAS。安装向导需要 Git、Bash 和 Python 3.10+。在服务器终端运行以下命令，无需指定分支。
+
+```bash
 git clone https://github.com/CharlesHuan/OneForAll.git
 cd OneForAll
 sudo bash scripts/install.sh
 ```
 
-核对向导显示的仓库。匹配默认发布源后，Hub 首次启动会拉取 Windows 和 Android 安装包。加 `--no-updates` 可跳过导入，或用 `--updates /path/to/updates.json` 指定独立核验过的文件。非 root 用户有 Docker 权限时也可运行向导，但安装系统更新器需要 root 和 systemd。
-
-**使用 [EVA-Install.sh](https://github.com/CharlesHuan/OneForAll/releases/latest/download/EVA-Install.sh)。** 先核对脚本来源和 SHA-256，然后在 Linux 交互终端执行以下命令。
-
-```sh
-bash EVA-Install.sh
-```
-
-短脚本自动拉取并核对该 Release 固定的源码提交，运行同一向导。无需输入版本号或另传 `updates.json`。两种方式都需要 Git、Bash 和 Python 3.10+。首次安装缺少 Python 时，支持 APT 的系统会询问是否安装。详见 [Linux 安装选项](docs/DEPLOY.md#linux-setup)。
-
-### 2. 跟着向导完成设置
-
-1. **选择服务器地址**。如果列表中只有要用的局域网和 ZeroTier 地址，**直接回车即可同时启用两者**。只用其中一项就填序号。也可以输入用逗号分隔的序号或私网 IPv4。每个选中的地址都能访问同一个管理后台（HTTPS 18096）和 MCP（HTTPS 18095）。
-2. **核对访问范围和中继**。确认向导建议的客户端来源网段，按需修改。提供已指向本机的域名可启用 HTTPS 中继。仅在隔离测试网或加密专网中使用私网 HTTP 中继。详见[多地址设置](docs/DEPLOY.md#multi-ip)。
-3. **知识库**。默认启用独立 Basic Memory，首次需能访问 GHCR。可跳过，远控、对话同步和共享凭据仍可使用。
-4. **客户端下载**。核对向导显示的仓库以及「验证发布签名」或「固定版本」。未指定发布源时，安装完成后可在后台补充。
-5. **账号**。先设置管理口令（12 至 256 个字符），再输入手机远控用户名或邮箱，设置另一组密码（12 至 1024 个字符）。密码输入时不显示。两次输入不一致、长度不符或两组密码相同时，向导会提示原因并允许当场重试。首次生成的自签证书覆盖所有选中的地址。核对终端输出的管理地址和证书指纹后，用管理员口令登录。
-
-**首次安装中断时**，回到原目录，用同一用户重新执行原安装命令，看到「继续首次安装或恢复中断的初始化？」时输入 `y`。已保存的管理口令和远控账号会跳过。保留原配置和数据卷，首次安装完成后再使用 `upgrade`。
-
-**新安装默认把配置保存在源码根目录的 `config/` 下**，使用 `sudo` 也一样。例如在 `OneForAll/` 中运行向导，安装后可直接编辑 `OneForAll/config/hub.env`。如果已有旧配置，先看[配置目录的选择规则](docs/DEPLOY.md#config-location)。
-
-构建 Hub 镜像时优先使用已准备的离线 wheel 包，在线安装 Python 依赖默认用清华 PyPI 镜像。要改用官方源，在 `hub.env` 中设置 `EVA_PIP_INDEX_URL=https://pypi.org/simple`，下次构建生效。无需修改 Docker 全局代理。详见[构建下载设置](docs/DEPLOY.md#build-downloads)。
-
-在源码目录运行 `bash scripts/install.sh --dry-run` 可预检本机环境和部署配置。短脚本执行预检前仍需准备源码。预检不验证客户端安装包。需要调整 Docker 端口、数据目录或使用预构建镜像时，参照[手动部署](docs/DEPLOY.md#manual-setup)。
+从本仓库安装会自动带入 [GitHub 发布源](https://github.com/CharlesHuan/OneForAll/releases/latest) 和验签公钥。想安装指定的正式版，也可以在对应发布页下载并核对 [EVA-Install.sh](https://github.com/CharlesHuan/OneForAll/releases/latest/download/EVA-Install.sh)，在源码目录外运行 `bash EVA-Install.sh`。
 
 <a id="client-check"></a>
-### 3. 下载并连接两端
 
-1. 登录 **设备网络 → 客户端下载**。首次启动已配置发布源时，Hub 自动拉取。显示「未指定发布源」时，下载并核对 [updates.json](https://github.com/CharlesHuan/OneForAll/releases/latest/download/updates.json)，点 **从 Git 刷新 → 导入 updates.json → 保存并刷新**。只有校验通过才会保存后台配置。
+1. **部署 Hub。** 在向导里选服务器地址、允许访问的网段和中继。为网页管理和手机远控设置不同的密码，各至少 12 位。暂时用不到知识库可以跳过。
+2. **下载客户端。** 打开终端显示的 HTTPS 管理地址，核对证书指纹。进入「设备网络 → 客户端下载」，等 Windows x64 和 Android ARM64 安装包通过校验。
+3. **接入电脑。** 运行 `EVA-Hub-Connect.exe`，填主机地址，核对指纹，选择要接入的 Agent。在后台批准设备，勾选共享对话读写权限。
+4. **验证第一条存档。** 在「本地对话 · 上传」选一条容易辨认的对话，上传正文。在网页「共享对话」里搜一句原话，打开「对话正文」核对最后一条消息。
 
-   **验收标准**是页面显示预期的发布标签，且「下载 EXE」和「下载 APK」都能下载对应文件。容器显示 `healthy` 时，安装包可能还在拉取。刷新失败时旧缓存仍可用，务必核对标签。
+[完整部署指南](docs/DEPLOY.md#linux-setup) · [多地址与 ZeroTier](docs/DEPLOY.md#multi-ip) · [只装轻量中继](docs/DEPLOY.md#standalone)
 
-2. Linux 向导已设置内置线路。在 **远程管理** 核对地址，只有手动部署或线路缺失时才需添加。使用私网 HTTP 时，手机也需明确允许。
-3. 在电脑上从下载页获取 **Windows x64** 的 EXE，运行后填写 Hub 主机地址、核验指纹。在网页批准设备和所需权限，再从托盘启用远控。安装器会核对引擎和 Node.js 运行时。
-4. 在手机浏览器登录同一个后台，下载 **Android ARM64** 的 APK 并安装。在「服务器与线路」填中继地址，用远控账号登录，选择已上线的电脑和工作区。
-5. 用一条测试对话确认能收发消息，关闭再打开 App 检查恢复情况。需要共享对话时，在电脑上主动上传并用获授权设备检索。需要长期记忆时，单独授予记忆权限，再用 [`context_get`](docs/DEPLOY.md#context-get) 核对测试笔记。
+## 实际用法
 
-### 4. 更新和故障排查
+### 换台电脑，接着上次的对话
 
-**日常升级只在要更新的设备上操作。** Windows 点「检查更新」，核对组件后点「一键更新」。手机在「设置 → 检查更新」确认下载，再按 Android 提示安装。两端从已接入的 Hub 获取发布源，优先访问对应的 GitHub 或 Gitea 正式版，网络不通时可让 Hub 代取。后台「从 Git 刷新」保留给首次下载、维护缓存和旧版过渡。没有定时检查或强制安装。
+在「共享对话」选中要继续的记录，点 **复制接手指令**，粘贴到另一台已授权电脑的 Agent。只记得主题时，也可以这样问。
 
-从旧版本迁移时，先按下文升级一次 Hub，再在后台「客户端下载」点一次「从 Git 刷新」，在各端手动升级到支持直连的版本。已安装的旧 Windows 服务可能另需一次本机管理员确认。固定版本的部署只跟随管理员指定的标签。
+> 在「文档中心」找一下我们上次讨论快捷搜索的对话。按 Esc 以后焦点应该回到哪里？先引用当时的决定，暂时不要改代码。
 
-| 情况 | 怎么做 |
-| --- | --- |
-| 局域网能登录，ZeroTier 打不开 | 确认服务器选中了两个监听地址，允许的来源网段包含客户端的 ZeroTier 地址。旧版单地址安装升级后仍沿用原配置，见[新增地址](docs/DEPLOY.md#full-upgrade) |
-| 弹窗要求填写发布验签公钥 | 表单尚未提交。导入核验过的 `updates.json` 即可自动填写。手动配置时用发布者的验签公钥，切勿填写密码、SSH 密钥或登录令牌 |
-| 选择「固定版本」 | 填发布标签及该版 **`clients.json` 文件本身**的 SHA-256。用发布者独立提供的摘要核对，不能填 APK、ZIP 或安装脚本的摘要 |
-| 提示缺少清单或签名 | 检查目标标签下的附件。缺少 `clients.json` 时两种方式都无法使用，需发布者处理 |
-| 无法读取正式发布或下载附件 | 按[网络排查步骤](docs/DEPLOY.md#release-check)检查 Hub 容器的访问权限、路由和下载耗时。页面约 90 秒后停止自动查询，可点「重新读取状态」 |
-| 后台不能修改发布源 | 若服务器指定了发布配置文件，该文件优先。新安装默认检查 `config/settings/updates.json` 的内容、读取权限和禁用设置 |
-| 发布了新版本 | 签名模式点「从 Git 刷新」获取最新正式版。固定模式只查指定标签，换版需更新可信配置。各端手动确认安装 |
-| 刷新失败或 Git 暂时离线 | 已验证的一对安装包继续可用。重启时优先使用缓存 |
-| 只需轻量远控 | 参考[轻量中继与独立 Host](docs/DEPLOY.md#standalone)。客户端下载和共享数据功能由完整版 Hub 提供 |
+Agent 可以用 `context_get` 找到相关摘要和最近消息，再用 `chat_get` 核对原文。要修改项目，还需要让新电脑能访问对应的代码。[了解跨设备接手](docs/DEPLOY.md#context-get)
 
-更多细节见[安装、发布和迁移指南](docs/DEPLOY.md#full)。
+### 离开电脑，用手机继续
 
-## 配置和数据放在哪里
+在 Hub 为电脑允许远程控制，从 Windows 托盘启用远控，确认电脑在线。在手机或平板打开「服务器与线路」，填写向导给出的**中继地址**，用远控账号登录，选择电脑和工作区。
 
-下表使用 Git 首次安装的默认路径。Git 忽略仓库根目录的 `config/`，更新代码时会保留它。请单独备份该目录，勿强制提交或用 `git clean -x` 清理。
+<p align="center">
+  <a href="docs/windows.png"><img src="docs/windows.png" width="62%" alt="Windows 客户端的 Agent 接入、对话上传与远控入口"></a>
+  <a href="docs/android.png"><img src="docs/android.png" width="34%" alt="三星平板上的服务器与线路、内置 ZeroTier 和网络设置"></a>
+</p>
 
-| 内容 | 保存位置 |
-| --- | --- |
-| 服务器监听地址、允许网段、端口、可选服务 | `config/hub.env`。向导启用内置 HTTPS 代理时另有 `config/Caddyfile` |
-| 线路与优先级 | 控制台管理的持久数据，或启用文件管理后使用的 `config/settings/routes.json` |
-| 管理员验证信息、设备记录、对话库、加密凭据及密钥 | Docker 持久卷或自选的仓库外数据目录 |
-| Windows 设备配置、用户授权和工作区 | 当前用户配置目录和实际项目所在电脑 |
-| 手机线路、升级地址与登录身份 | 应用私有存储。可导出不含身份的线路设置 |
-| 发布源、信任配置 | 后台配置保存在 Hub 数据卷，`config/settings/updates.json` 优先。支持 [GitHub 或 Gitea Releases](docs/DEPLOY.md#git-ota) |
-| 客户端安装包和组件缓存 | Hub 数据卷。管理后台和两端使用同一份已校验的发布内容 |
+<p align="center"><sub>左图为 Windows 客户端 2.5.7 的离线预览，右图为三星平板实机上的 Android 首次配置页。</sub></p>
 
-### 如何升级服务端
+### 让每台设备只拿到需要的权限
 
-**从其他源码仓库迁入时**，请先备份配置和数据卷。客户端发布源和服务端更新器固定的源码地址分别管理。仅导入 `updates.json` 不会改写已有的 Git 远端和系统更新信任。下方的 `git pull` 仅用于同一仓库、同一分支的升级。
+例如，给工作站开放对话上传和远控，给只用来查资料的电脑开放对话读取。密码库的目录检索、实时读取、写入更新可以单独授权。设备停用后，可在同一页暂停或撤销访问。
 
-**Hub 2.7.1 起**，在使用 systemd 的 Linux 服务器上，从 Git 克隆并用 `sudo` 运行安装或升级向导，会自动安装按需更新器。没有发布源也能完成安装。已手动停用的设置会保留。
+<p align="center"><a href="docs/hub.png"><img src="docs/hub.png" width="840" alt="EVA Hub 设备网络页，分别管理记忆、共享对话、密码库和远程控制权限"></a></p>
+<p align="center"><sub>设备网络页实拍。设备、在线状态与调用次数均为演示数据。</sub></p>
 
-首次打开右上角 **系统更新**，如有提示先配置发布源，核对仓库和公钥指纹后点击 **确认信任此来源**。这一步只验证并固定来源。私有源码仓库需要宿主机 root 能以只读方式免交互拉取 Git 标签，才能实际安装新版本。
+## 常见问题
 
-启用后，登录后台，在右上角点 **系统更新 → 检查更新 → 立即更新**。更新期间远控和同步会短暂中断，服务恢复后重新登录查看结果。详见[更新、备份与回滚](docs/DEPLOY.md#hub-updater)。
+<details>
+<summary><strong>安装时检测到局域网和 ZeroTier 两个 IP，选哪个？</strong></summary>
 
-**第一次从旧版升级或手动升级**时，先[备份配置和数据卷](docs/DEPLOY.md#full-upgrade)。在原 Git 仓库目录拉取更新，沿用原配置目录。原先指定过 `--home` 时请继续指定。
+如果列表里只有这两个需要的地址，直接回车即可同时启用。核对允许的来源网段。管理后台默认使用 HTTPS 18096，MCP 使用 HTTPS 18095。手机登录要用中继地址。私网 HTTP 中继仅适用于隔离测试网或已加密的专网。[多地址配置](docs/DEPLOY.md#multi-ip)
 
-```sh
+</details>
+
+<details>
+<summary><strong>后台没有安装包，或者要求输入公钥，怎么办？</strong></summary>
+
+从[正式发布页](https://github.com/CharlesHuan/OneForAll/releases/latest)下载并核对 [updates.json](https://github.com/CharlesHuan/OneForAll/releases/latest/download/updates.json)，在「客户端下载」中选择「从 Git 刷新 → 导入 updates.json → 保存并刷新」。外部 `config/settings/updates.json` 优先于后台设置。下载失败时先[检查容器网络](docs/DEPLOY.md#container-check)，已经校验的缓存仍可使用。
+
+</details>
+
+<details>
+<summary><strong>安装中断了，数据和配置在哪里？</strong></summary>
+
+新安装的配置默认在 `OneForAll/config/`。对话、设备记录和加密凭据等保存在 Docker 持久卷或指定的数据目录。保留两处数据，用原用户在原目录重跑安装命令，按提示继续初始化。可先运行 `bash scripts/install.sh --dry-run`。[配置位置](docs/DEPLOY.md#config-location) · [构建下载设置](docs/DEPLOY.md#build-downloads)
+
+</details>
+
+<details>
+<summary><strong>后台、电脑和手机分别怎么更新？</strong></summary>
+
+- **后台**　在使用 systemd 的 Linux 上，用 `sudo` 从 Git 安装 Hub 2.7.1 及以上版本会自动安装更新器。在「系统更新」核对仓库和指纹，确认信任后再检查更新。升级期间远控和同步会短暂中断。
+- **Windows**　点「检查更新」，核对组件后点「一键更新」。
+- **Android**　在「设置 → 检查更新」确认下载并安装。两端可直接访问发布仓库，首次下载后无需每次在后台刷新。
+
+同一仓库、同一分支手动升级时，先[备份配置和数据卷](docs/DEPLOY.md#full-upgrade)，再在原目录执行下列命令。原来指定过 `--home` 的部署请沿用原路径。
+
+```bash
 git pull --ff-only
 sudo bash scripts/install.sh upgrade
 ```
 
-使用发布短脚本安装时，下载新版脚本并核对后运行 `bash EVA-Install.sh upgrade`。旧版按标签克隆或手动部署时，请参照[升级与迁移](docs/DEPLOY.md#full-upgrade)。
+跨仓库迁移前请核对源码地址与信任配置。导入客户端的 `updates.json` 不会更改更新器固定的源码仓库。[服务端升级与回滚](docs/DEPLOY.md#hub-updater)
 
-## 在本地验证
+</details>
 
-Windows 构建机需要 Git、Python 3.11+、Node.js 24、pnpm 9.15.4 和 npm。安装 Python 依赖后，从仓库根目录执行以下命令。首次运行会安装锁定的依赖，`npm ci` 会重建 Host 的依赖目录。
+## 开发与文档
+
+| 想了解什么 | 从这里开始 |
+| --- | --- |
+| 管理后台、统一 MCP 与中继 | [EVA Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
+| 电脑端权限、工作区与文件传输 | [Windows 客户端](tools/windows_client) · [Host](apps/host/README.md#local-policy) |
+| 手机端构建与连接 | [Android](apps/android) · [共享模块](packages) · [构建指南](docs/DEPLOY.md#android-build) |
+| 自建发布源、签名与发布前检查 | [GitHub / Gitea](docs/DEPLOY.md#publish-clients) · [源码导出](docs/DEPLOY.md#export) |
+
+在 Windows 构建机准备 Git、Python 3.11+、Node.js 24、pnpm 9.15.4 和 npm，从仓库根目录运行测试。
 
 ```powershell
 python -m pip install -r apps/hub/requirements.txt
 python -B scripts/verify.py
 ```
 
-验证会使用临时目录、测试身份和回环地址，覆盖初始化、重启、权限、加密凭据、对话续传、两种中继模式和三端连接。手机连接代码由 Node.js 执行。实机安装、原生签名和系统服务需要在相应平台另验。已有依赖时可加 `--skip-install --offline`。
+首次运行会安装锁定的依赖并重建 Host 依赖目录。已准备好依赖时可加 `--skip-install --offline`。提交 [Issue](https://github.com/CharlesHuan/OneForAll/issues) 时请附平台、版本、复现步骤和脱敏截图。
 
-## 目录
+## 许可与致谢
 
-| 路径 | 内容 |
-| --- | --- |
-| `apps/hub` | 统一 MCP、管理网页、设备管理、共享对话和密码库 |
-| `apps/relay` | Hub 和轻量部署共用的 Python 中继 |
-| `apps/host` | Windows 主机引擎、工作区和会话桥接 |
-| `apps/android`、`packages` | Android 应用、公共界面、协议、加密和传输 |
-| `tools` | Windows 托盘、常驻服务、构建脚本、可选的 Python 登记和对话同步命令 |
-| `deploy`、`scripts`、`tests` | Docker Compose、反向代理、无凭据示例、构建、导出和回归测试 |
-
-## 发布与许可
-
-只发布导出包中的源文件。打包命令及验证步骤见 [发布前检查](docs/DEPLOY.md#export)。不要把工作目录、历史提交、设备数据或签名材料直接上传。
-
-本项目沿用 [DSH Remote](https://github.com/liguobao/ds-harness-remote) 的 [MIT 许可](LICENSE)，保留 [Host 上游声明](apps/host/LICENSE-remote)、[DS-Bot 许可](packages/app-core/src/vendor/ds-bot/LICENSE) 和 [NOTICE](packages/app-core/src/vendor/ds-bot/NOTICE)。第三方组件依据各自许可分发。内置 ZeroTier 的固定源码版本、构建依据及限制见 [插件说明](apps/android/plugins/eva-zerotier/README.md) 和 [许可文本](licenses/)。分发 APK 或打包后的电脑端时还需核对相应二进制依赖的声明。
+OneForAll 沿用 [DSH Remote](https://github.com/liguobao/ds-harness-remote) 的 [MIT 许可](LICENSE)。保留 [Host 上游声明](apps/host/LICENSE-remote)、[DS-Bot 许可](packages/app-core/src/vendor/ds-bot/LICENSE) 和 [NOTICE](packages/app-core/src/vendor/ds-bot/NOTICE)。第三方组件遵循各自许可，详见 [ZeroTier 插件说明](apps/android/plugins/eva-zerotier/README.md) 和 [第三方许可](licenses/)。

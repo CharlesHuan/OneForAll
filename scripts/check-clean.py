@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 INCLUDE = ['apps/android', 'apps/host/src', 'apps/host/test', 'apps/relay/relay',
            'apps/relay/tests', 'apps/hub/eva_hub', 'apps/hub/tests', 'tools', 'packages', 'scripts', 'patches', 'licenses', 'tests']
 TOP = ['.gitignore', '.npmrc', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-       'tsconfig.base.json', 'LICENSE', 'README.md', 'docs/DEPLOY.md',
+       'tsconfig.base.json', 'LICENSE', 'README.md', 'README.en.md', 'docs/DEPLOY.md',
+       'docs/oneforall.png', 'docs/chats.png', 'docs/hub.png', 'docs/windows.png', 'docs/android.png',
        'apps/host/.gitignore', 'apps/host/build.mjs', 'apps/host/tsconfig.json',
        'apps/host/LICENSE-remote', 'apps/host/README.md', 'apps/host/package.json',
        'apps/host/package-lock.json', 'apps/relay/Dockerfile', 'apps/relay/.dockerignore',
