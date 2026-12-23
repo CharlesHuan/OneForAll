@@ -115,7 +115,7 @@ Fresh installs keep settings in `OneForAll/config/` by default. Chats, device re
 - **Windows** users can choose **Check for updates**, review the components and update them together.
 - **Android** users can confirm the download and installation from **Settings → Check for updates**. Both clients can fetch releases directly after setup, so a manual Hub refresh is optional.
 
-To upgrade manually on the same branch of the same repository, [back up the configuration and volumes](docs/DEPLOY.md#full-upgrade), then run these commands from the original checkout. Keep your previous `--home` path if you used one.
+To upgrade manually on the same branch of the same repository, [back up the configuration and volumes](docs/DEPLOY.md#full-upgrade), then run these commands from the original checkout. The installer defaults to the checkout’s `config/` directory. If your existing settings are in `~/.eva-remote/` or another location, append `--home /absolute/path/to/settings` to the upgrade command.
 
 ```bash
 git pull --ff-only

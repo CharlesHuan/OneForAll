@@ -95,9 +95,9 @@ bash EVA-Install.sh
 向导和 `scripts/deploy.py` 按以下顺序选择目录。
 
 1. 显式传入的 `--home` 优先，其次是环境变量 `EVA_HOME`。要把配置放在其他磁盘，可指定仓库外的绝对路径，并在后续命令中沿用。
-2. 没有显式指定时，脚本检查本地 `config/hub.env` 和当前用户旧版的 `~/.eva-remote/hub.env`。只有一份时沿用它，不自动搬迁。两处都有时，按提示用 `--home` 指明要使用的目录。两处都没有时才采用首次安装的默认位置。
+2. 未指定目录时，安装、配对、查看状态和升级都使用当前源码根目录的 `config/`，不再查找用户目录中的 `~/.eva-remote/`。Hub 使用 `config/hub.env`，轻量节点使用 `config/node.env`。若同一目录已有 `hub.env`，节点安装会停止，防止混用两套配置。
 
-例如之前用 `sudo` 安装且配置在 `/root/.eva-remote/`，请沿用原账号和权限。可运行 `sudo bash scripts/install.sh status --home /root/.eva-remote` 检查该安装。仅更新源码不会把这份配置移到新目录。向导不会接管手动部署创建的 `hub.env`。若只发现容器或卷却没有原配置，向导会停止，请找回原配置目录。
+**维护旧安装时须显式指定原目录。** 例如之前用 `sudo` 安装且配置在 `/root/.eva-remote/`，请沿用原账号和权限，运行 `sudo bash scripts/install.sh status --home /root/.eva-remote` 检查该安装。升级时也要带上相同的 `--home`。仅更新源码不会搬迁配置。向导不会接管手动部署创建的 `hub.env`。若只发现容器或卷却没有原配置，向导会停止，请找回原配置目录。
 
 | 用途 | 新安装的默认路径 | 旧版或仓库外自定义目录 |
 | --- | --- | --- |
@@ -562,11 +562,11 @@ sudo bash scripts/install.sh node
 
 ```sh
 cd deploy
-mkdir -p "$HOME/.eva-remote"
-cp -n .env.example "$HOME/.eva-remote/relay.env"
+mkdir -p -m 700 ../config
+cp -n .env.example ../config/relay.env
 ```
 
-用编辑器将外部 `~/.eva-remote/relay.env` 的内容改为下面三行。不要保留示例中的 `EVA_PUBLIC_URL`。不要将账号密码放入这个文件。
+用编辑器将 `../config/relay.env` 的内容改为下面三行。不要保留示例中的 `EVA_PUBLIC_URL`。不要将账号密码放入这个文件。
 
 ```dotenv
 EVA_DOMAIN=remote.example.org
@@ -575,11 +575,11 @@ EVA_PUBLISH_IP=127.0.0.1
 ```
 
 ```sh
-docker compose --env-file "$HOME/.eva-remote/relay.env" config --quiet
-docker compose --env-file "$HOME/.eva-remote/relay.env" build relay
-docker compose --env-file "$HOME/.eva-remote/relay.env" run --rm relay init --account owner
-docker compose --env-file "$HOME/.eva-remote/relay.env" up -d
-docker compose --env-file "$HOME/.eva-remote/relay.env" ps
+docker compose --env-file ../config/relay.env config --quiet
+docker compose --env-file ../config/relay.env build relay
+docker compose --env-file ../config/relay.env run --rm relay init --account owner
+docker compose --env-file ../config/relay.env up -d
+docker compose --env-file ../config/relay.env ps
 curl -fsS https://remote.example.org/health
 ```
 
@@ -589,7 +589,7 @@ Caddy 处理自动证书和 WebSocket 转发，首次签发可能需要等待。
 
 这条路线只适合你控制的隔离测试网络或加密私网。普通 HTTP 会让登录信息在网络上明文传输，正式使用优先选 A。禁止将明文端口转发到公网。
 
-在 `deploy` 下参照 A 创建外部 `~/.eva-remote/relay.env` 并编辑。将下列 `<服务器私网IP>` 换成服务器真实网卡的 IPv4 地址，不要保留尖括号。限制防火墙访问来源。只做同机测试时可保留原示例中的回环地址，此时手机无法访问。
+在 `deploy` 下参照 A 创建 `../config/relay.env` 并编辑。将下列 `<服务器私网IP>` 换成服务器真实网卡的 IPv4 地址，不要保留尖括号。限制防火墙访问来源。只做同机测试时可保留原示例中的回环地址，此时手机无法访问。
 
 ```dotenv
 EVA_PUBLISH_IP=<服务器私网IP>
@@ -598,11 +598,11 @@ EVA_PUBLIC_URL=http://<服务器私网IP>:8080
 ```
 
 ```sh
-docker compose --env-file "$HOME/.eva-remote/relay.env" config --quiet
-docker compose --env-file "$HOME/.eva-remote/relay.env" build relay
-docker compose --env-file "$HOME/.eva-remote/relay.env" run --rm relay init --account owner
-docker compose --env-file "$HOME/.eva-remote/relay.env" up -d
-docker compose --env-file "$HOME/.eva-remote/relay.env" ps
+docker compose --env-file ../config/relay.env config --quiet
+docker compose --env-file ../config/relay.env build relay
+docker compose --env-file ../config/relay.env run --rm relay init --account owner
+docker compose --env-file ../config/relay.env up -d
+docker compose --env-file ../config/relay.env ps
 ```
 
 在客户端浏览器打开 `http://<服务器私网IP>:8080/health`。手机和 Host 都填写同一完整 HTTP 地址。Host 登记时额外加 `--allow-http`。不能用手机自己的 `localhost` 代替服务器。
@@ -708,38 +708,38 @@ pwsh -NoProfile -File ./scripts/build.ps1
 在 `deploy` 目录操作 Compose。列设备只显示设备 ID、名称、角色和平台。撤销或改密前需停止中继，使旧连接下线。按需执行中间的维护命令，改密会让所有现有设备凭据失效。
 
 ```sh
-docker compose --env-file "$HOME/.eva-remote/relay.env" exec relay python -B -m relay devices
-docker compose --env-file "$HOME/.eva-remote/relay.env" stop
-docker compose --env-file "$HOME/.eva-remote/relay.env" run --rm relay revoke <设备ID>
-docker compose --env-file "$HOME/.eva-remote/relay.env" run --rm relay passwd
-docker compose --env-file "$HOME/.eva-remote/relay.env" up -d
+docker compose --env-file ../config/relay.env exec relay python -B -m relay devices
+docker compose --env-file ../config/relay.env stop
+docker compose --env-file ../config/relay.env run --rm relay revoke <设备ID>
+docker compose --env-file ../config/relay.env run --rm relay passwd
+docker compose --env-file ../config/relay.env up -d
 ```
 
-替换示例中的设备 ID 包括尖括号。裸机运行时在同一数据目录用 `python -B -m relay devices`、`revoke` 和 `passwd`。重复运行 `init` 不会覆盖既有账号。备份前停止服务。Docker 数据卷默认是 `eva-remote_relay_data`，可以通过 `docker volume ls` 核对。以下 Linux 命令在当前目录创建敏感备份，只应放在受保护、不会公开的目录中。
+替换示例中的设备 ID 包括尖括号。裸机运行时在同一数据目录用 `python -B -m relay devices`、`revoke` 和 `passwd`。重复运行 `init` 不会覆盖既有账号。备份前停止服务。Docker 数据卷默认是 `eva-remote_relay_data`，可以通过 `docker volume ls` 核对。以下 Linux 命令在源码根目录的 `config/` 下创建敏感备份，只应放在受保护、不会公开的目录中。
 
 ```sh
 umask 077
-docker compose --env-file "$HOME/.eva-remote/relay.env" stop
-docker run --rm -v eva-remote_relay_data:/data:ro python:3.12-slim tar -C /data -czf - . > "$HOME/.eva-remote/relay-backup.tar.gz"
-docker compose --env-file "$HOME/.eva-remote/relay.env" up -d
+docker compose --env-file ../config/relay.env stop
+docker run --rm -v eva-remote_relay_data:/data:ro python:3.12-slim tar -C /data -czf - . > ../config/relay-backup.tar.gz
+docker compose --env-file ../config/relay.env up -d
 ```
 
 在新服务器确认同名卷为空且原中继已停机后恢复。先把备份安全传到新服务器，在新服务器从 `deploy` 目录运行下面的命令。不要对已有数据卷执行覆盖。恢复完成不再运行 `init`。
 
 ```sh
-docker compose --env-file "$HOME/.eva-remote/relay.env" build relay
+docker compose --env-file ../config/relay.env build relay
 docker volume create eva-remote_relay_data
-docker run --rm -i -v eva-remote_relay_data:/data python:3.12-slim sh -ec 'test -z "$(ls -A /data)" && tar -C /data -xzf - && chown -R 10001:10001 /data' < "$HOME/.eva-remote/relay-backup.tar.gz"
-docker compose --env-file "$HOME/.eva-remote/relay.env" up -d
+docker run --rm -i -v eva-remote_relay_data:/data python:3.12-slim sh -ec 'test -z "$(ls -A /data)" && tar -C /data -xzf - && chown -R 10001:10001 /data' < ../config/relay-backup.tar.gz
+docker compose --env-file ../config/relay.env up -d
 ```
 
-裸机备份整个 `EVA_DATA_DIR`，包括可能存在的 SQLite WAL 文件。把备份和服务器配置分开保管，避免同时启动使用同一份身份的两个中继。普通升级保留数据卷，先备份，再执行 `docker compose --env-file "$HOME/.eva-remote/relay.env" up -d --build`。请勿使用 `docker compose --env-file "$HOME/.eva-remote/relay.env" down -v`。
+裸机备份整个 `EVA_DATA_DIR`，包括可能存在的 SQLite WAL 文件。把备份和服务器配置分开保管，避免同时启动使用同一份身份的两个中继。普通升级保留数据卷，先备份，再执行 `docker compose --env-file ../config/relay.env up -d --build`。请勿使用 `docker compose --env-file ../config/relay.env down -v`。
 
 ## 6. 常见问题
 
 | 现象 | 先检查 |
 | --- | --- |
-| 访问健康页失败 | 核对域名解析、防火墙、证书和端口。运行 `docker compose --env-file "$HOME/.eva-remote/relay.env" ps`、`docker compose --env-file "$HOME/.eva-remote/relay.env" logs --tail=50 relay`，HTTPS 模式还要检查 `https` 服务。 |
+| 访问健康页失败 | 核对域名解析、防火墙、证书和端口。运行 `docker compose --env-file ../config/relay.env ps`、`docker compose --env-file ../config/relay.env logs --tail=50 relay`，HTTPS 模式还要检查 `https` 服务。 |
 | 可以登录但没有电脑 | 电脑应显示在线，双方必须使用相同的中继和账号。检查是否把 `127.0.0.1` 误填到了手机上。 |
 | 登录后反复选路 | 确认主地址与外部来源一致，反向代理支持 `/ws/v1/connect` 升级且没有重定向。先关闭可选线路再测。 |
 | 有电脑但工作区为空 | 检查 Host 是否在正确的 Windows 用户会话中，是否带了 `--no-backends`，本地 Agent 是否已经登录且能看到项目。 |

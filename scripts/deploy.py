@@ -33,16 +33,9 @@ def local_home() -> Path:
 
 def resolve_home(path: Path | None = None) -> Path:
     local = local_home()
-    if path is None and os.environ.get("EVA_HOME"):
-        path = Path(os.environ["EVA_HOME"])
     if path is None:
-        legacy = Path.home() / ".eva-remote"
-        if (legacy / "hub.env").is_file():
-            if (local / "hub.env").is_file():
-                raise ValueError("发现两套配置，请用 --home 指定本次使用的目录。")
-            path = legacy
-        else:
-            path = local
+        # An unrelated installation in the user's home must never redirect this checkout.
+        path = Path(os.environ.get("EVA_HOME") or local)
     path = path.expanduser()
     if path.is_symlink():
         raise ValueError("配置目录不能是符号链接。")

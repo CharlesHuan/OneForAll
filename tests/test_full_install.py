@@ -177,11 +177,12 @@ class FullInstall(unittest.TestCase):
         launch("v2", success=False)
         self.assertEqual((checkout / "version").read_text(), "user edits")
 
-    def wizard(self, *args, occupied=False, bundled=None):
+    def wizard(self, *args, occupied=False, bundled=None, default_home=False):
+        location = [] if default_home else ["--home", str(self.home)]
         with (patch.object(install, "preflight"), patch.object(install, "existing_project", return_value=occupied),
               patch.object(install, "check_ports"), patch.object(install, "local_addresses", return_value={}),
               patch.object(install, "confirm", return_value=True),
-              patch.object(sys, "argv", ["install.py", "--home", str(self.home), *args]),
+              patch.object(sys, "argv", ["install.py", *location, *args]),
               patch.object(install, "initial_mounts", return_value=[]),
               patch.object(install, "setup_updater") as setup,
               patch("scripts.deploy.compose") as docker):
@@ -189,7 +190,8 @@ class FullInstall(unittest.TestCase):
             self.setup_updater = setup
         return docker
 
-    def node_wizard(self, *args, responses=(), initialized="no", paired="no", tty=True, occupied=False):
+    def node_wizard(self, *args, responses=(), initialized="no", paired="no", tty=True, occupied=False,
+                    default_home=False):
         calls = []
 
         def command(cmd, **options):
@@ -209,7 +211,7 @@ class FullInstall(unittest.TestCase):
               patch.object(sys.stdin, "isatty", return_value=tty),
               patch.object(sys.stdout, "isatty", return_value=tty),
               patch.object(subprocess, "run", side_effect=command)):
-            full = self.wizard(*args, occupied=occupied)
+            full = self.wizard(*args, occupied=occupied, default_home=default_home)
         full.assert_not_called()
         self.setup_updater.assert_not_called()
         return calls
@@ -233,6 +235,34 @@ class FullInstall(unittest.TestCase):
             self.node_wizard("upgrade", initialized="no")
         with self.assertRaises(SystemExit):
             self.node_wizard("pair", tty=False)
+
+    def test_node_ignores_unrelated_legacy_hub(self):
+        root = self.home / "src"
+        local = root / "config"
+        legacy = self.home / ".eva-remote"
+        legacy.mkdir()
+        (legacy / "hub.env").write_bytes(b"existing")
+        with patch.object(deploy, "ROOT", root), patch.object(Path, "home", return_value=self.home):
+            with self.assertRaisesRegex(SystemExit, "找不到 node.env"):
+                self.node_wizard("pair", default_home=True)
+            self.node_wizard("node", "--domain", "relay.example.org", "--dry-run", default_home=True)
+            self.assertFalse(local.exists())
+            self.node_wizard("node", "--domain", "relay.example.org", default_home=True)
+            node = local / "node.env"
+            original = node.read_bytes()
+            for action in ("status", "pair", "upgrade", "install"):
+                with self.subTest(action=action):
+                    calls = self.node_wizard(action, default_home=True, initialized="yes", paired="yes")
+                    self.assertEqual(calls[0][calls[0].index("--env-file") + 1], str(node))
+            with self.assertRaisesRegex(SystemExit, "中继节点"):
+                self.wizard("enable-updater", default_home=True)
+            with patch.dict(os.environ, EVA_HOME=str(legacy)):
+                with self.assertRaisesRegex(SystemExit, "已有 Hub 配置"):
+                    self.node_wizard("node", default_home=True)
+                self.node_wizard("status", "--home", str(local), default_home=True)
+            self.assertEqual(node.read_bytes(), original)
+            self.assertEqual(list(legacy.iterdir()), [legacy / "hub.env"])
+            self.assertEqual((legacy / "hub.env").read_bytes(), b"existing")
 
     def test_node_dry_run_and_builtin_https(self):
         dry = self.node_wizard("node", "--private-http", "--ip", "10.3.0.7", "--port", "8123",
@@ -625,15 +655,15 @@ class FullInstall(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deploy.resolve_home(root / "config/settings")
 
-    def test_legacy_settings_and_explicit_home_precedence(self):
+    def test_legacy_settings_require_explicit_home(self):
         root = self.home / "src"
         legacy = self.home / ".eva-remote"
         with patch.object(deploy, "ROOT", root), patch.object(Path, "home", return_value=self.home):
             configure(legacy)
-            self.assertEqual(deploy.resolve_home(), legacy)
+            self.assertEqual(deploy.resolve_home(), root / "config")
             configure(root / "config")
-            with self.assertRaisesRegex(ValueError, "--home"):
-                deploy.resolve_home()
+            self.assertEqual(deploy.resolve_home(), root / "config")
+            self.assertEqual(deploy.resolve_home(legacy), legacy)
             os.environ["EVA_HOME"] = str(legacy)
             self.assertEqual(deploy.resolve_home(), legacy)
             self.assertEqual(deploy.resolve_home(root / "config"), root / "config")
