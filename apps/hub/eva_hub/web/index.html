@@ -787,6 +787,7 @@
         <label class="field"><span>API Token / Key (token)</span><input id="vf-secret-tok" type="password" autocomplete="new-password"></label>
       </div>
       <label class="field"><span>私密备注（加密存储）</span><textarea id="vf-secret-note" rows="2"></textarea></label>
+      <label class="inline-check" id="vf-replace-row" hidden><input id="vf-secret-replace" type="checkbox"> 整体替换：清除本次没有填写的秘密字段（包括 TOTP 和附加字段）</label>
     </div>
     <label class="field"><span>本次修改原因（记入版本历史与审计）</span><input id="vf-reason" maxlength="300" placeholder="如：首次录入 / 轮换密码"></label>
     <p id="vf-err" class="err-msg"></p>

@@ -2205,7 +2205,7 @@ async function openVaultDetail(entryId) {
       const row = el('div', 'compact-row');
       row.append(el('span', '', `v${v.version} · ${fmtTime(v.changed_at)} · ${v.changed_by}${v.change_reason ? ' · ' + v.change_reason : ''}`));
       const rb = el('button', 'sm', '回滚此版本');
-      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的密文内容并生成新版本。`, false, async () => {
+      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略保持当前设置。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
         openVaultDetail(d.id);
@@ -2301,9 +2301,11 @@ function openVaultModal(existing = null) {
   $('vf-secret-pw').value = '';
   $('vf-secret-tok').value = '';
   $('vf-secret-note').value = '';
+  $('vf-secret-replace').checked = false;
+  $('vf-replace-row').hidden = !existing?.has_secret;
   $('vf-reason').value = '';
   $('vf-err').textContent = '';
-  $('vf-secret-hint').textContent = existing?.has_secret ? '留空则保留现有加密内容；填写任意项将覆盖密文并自动备份旧版本' : '密码/Token 将在服务器端使用 AES-256-GCM 加密保存';
+  $('vf-secret-hint').textContent = existing?.has_secret ? '没有填写的项保持不变，填写的项会更新，旧版本自动备份' : '密码/Token 将在服务器端使用 AES-256-GCM 加密保存';
   $('dlg-vault').showModal();
 }
 $('btn-vault-new').onclick = () => openVaultModal(null);
@@ -2342,6 +2344,7 @@ $('vault-form').addEventListener('submit', async e => {
     if (pw) payload.secret.password = pw;
     if (tok) payload.secret.token = tok;
     if (pnote) payload.secret.private_note = pnote;
+    if ($('vf-secret-replace').checked) payload.replace_secret = true;
   }
   try {
     const res = await api('/api/admin/vault/upsert', payload);

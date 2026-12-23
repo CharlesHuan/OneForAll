@@ -343,6 +343,112 @@ class TestVaultAndChatsCore(unittest.TestCase):
         self.assertEqual(r2["created"], 0)
         self.assertEqual(r2["updated"], 2)
 
+    def _vault_entry(self, **changes):
+        admin = dict(actor_type="admin_web", actor_id="admin", actor_name="admin", is_admin=True)
+        full = {"name": "生产数据库", "category": "数据库", "project": "shop", "aliases": ["主库"], "username": "root",
+                "target": "db.example:5432", "verified_state": "unverified", "notes_public": "只读副本在 db2",
+                "secret": {"password": "pw-1", "token": "tok-1", "totp_secret": "totp-1", "private_note": "note-1",
+                           "extra_fields": {"port": "5432", "region": "eu"}}}
+        return self.vault.upsert_entry({**full, **changes}, **admin), admin
+
+    def _vault_secret(self, ident):
+        return self.vault.read_secret(ident, actor_type="admin_web", actor_id="admin", actor_name="admin")["secret"]
+
+    def test_partial_vault_update_keeps_everything_it_does_not_mention(self) -> None:
+        entry, admin = self._vault_entry()
+        device = dict(actor_type="device", actor_id="dev1", actor_name="Laptop", is_admin=False)
+        public = ("category", "project", "aliases", "username", "target", "verified_state", "notes_public", "access_policy")
+        secret = self._vault_secret(entry["id"])
+
+        # A device that rotates one password cannot know which other fields exist, so none may be lost.
+        changed = self.vault.upsert_entry(
+            {"id": entry["id"], "name": entry["name"], "username": None, "secret": {"password": "pw-2", "token": None}}, **device)
+        self.assertEqual({k: changed[k] for k in public}, {k: entry[k] for k in public})
+        self.assertEqual(self._vault_secret(entry["id"]), {**secret, "password": "pw-2"})
+
+        # Editing public fields alone leaves the secret as it was.
+        changed = self.vault.upsert_entry({"id": entry["id"], "notes_public": "", "verified_state": "active"}, **admin)
+        self.assertEqual((changed["name"], changed["notes_public"], changed["verified_state"]), (entry["name"], "", "active"))
+        self.assertEqual(self._vault_secret(entry["id"]), {**secret, "password": "pw-2"})
+
+        # An empty string removes one field, also inside extra_fields.
+        self.vault.upsert_entry({"id": entry["id"], "secret": {"token": "", "extra_fields": {"port": "6432", "region": ""}}}, **admin)
+        kept = {"password": "pw-2", "totp_secret": "totp-1", "private_note": "note-1", "extra_fields": {"port": "6432"}}
+        self.assertEqual(self._vault_secret(entry["id"]), kept)
+        with self.assertRaises(ValueError):
+            self.vault.upsert_entry({"id": entry["id"], "secret": {"extra_fields": {str(i): "x" for i in range(30)}}}, **admin)
+        self.assertEqual(self._vault_secret(entry["id"]), kept)
+
+        # Starting over stays possible, but only when asked for.
+        self.vault.upsert_entry({"id": entry["id"], "secret": {"token": "tok-2"}, "replace_secret": True}, **admin)
+        self.assertEqual(self._vault_secret(entry["id"]), {"token": "tok-2"})
+        self.assertFalse(self.vault.upsert_entry({"id": entry["id"], "secret": {}}, **admin)["has_secret"])
+
+    def test_partial_vault_update_reports_a_concurrent_change(self) -> None:
+        entry, admin = self._vault_entry()
+        other = VaultManager(Database(self.db.path), self.cipher)
+        begin = self.db.transaction
+
+        def after_another_writer():
+            other.upsert_entry({"id": entry["id"], "notes_public": "changed meanwhile"}, **admin)
+            return begin()
+
+        with patch.object(self.db, "transaction", side_effect=after_another_writer):
+            with self.assertRaisesRegex(RuntimeError, "version_conflict"):
+                self.vault.upsert_entry({"id": entry["id"], "username": "app"}, **admin)
+        detail = self.vault.get_entry_detail(entry["id"])
+        self.assertEqual((detail["username"], detail["notes_public"]), ("root", "changed meanwhile"))
+
+    def test_vault_rollback_restores_details_without_widening_access(self) -> None:
+        entry, admin = self._vault_entry()
+        secret = self._vault_secret(entry["id"])
+        self.vault.upsert_entry({"id": entry["id"], "name": "旧库", "project": "old", "aliases": [], "username": "app",
+                                 "target": "old.example", "notes_public": "", "verified_state": "historical",
+                                 "access_policy": "proxy_only", "archived": True, "replace_secret": True,
+                                 "secret": {"password": "pw-2"}}, **admin)
+        back = self.vault.rollback_version(entry["id"], 1, actor_name="admin")
+        restored = ("name", "category", "project", "aliases", "username", "target", "verified_state", "notes_public")
+        self.assertEqual({k: back[k] for k in restored}, {k: entry[k] for k in restored})
+        self.assertEqual(self._vault_secret(entry["id"]), secret)
+        self.assertEqual((back["access_policy"], back["archived"], back["version"]), ("proxy_only", True, 3))
+
+    def test_scoped_vault_secret_never_follows_a_new_target(self) -> None:
+        one, two = "https://one.example", "https://two.example"
+        entry, admin = self._vault_entry(target=one, access_policy="scoped")
+        ident = entry["id"]
+        with self.assertRaises(ValueError):
+            self.vault.upsert_entry({"id": ident, "target": two}, **admin)
+        moved = self.vault.upsert_entry({"id": ident, "target": two, "secret": {"password": "pw-two"}}, **admin)
+        self.assertEqual((moved["target"], moved["access_policy"]), (two, "scoped"))
+        self.assertEqual(self._vault_secret(ident), {"password": "pw-two"})
+        # The old secret only comes back together with the target it was stored for.
+        self.assertEqual(self.vault.rollback_version(ident, 1, actor_name="admin")["target"], one)
+        self.assertEqual(self._vault_secret(ident)["password"], "pw-1")
+
+        plain, _ = self._vault_entry(name="普通条目")
+        self.vault.upsert_entry({"id": plain["id"], "target": one, "access_policy": "scoped",
+                                 "secret": {"password": "pw-one"}}, **admin)
+        with self.assertRaisesRegex(ValueError, "按需授权"):
+            self.vault.rollback_version(plain["id"], 1, actor_name="admin")
+        self.assertEqual(self.vault.get_entry_detail(plain["id"])["version"], 2)
+
+    def test_vault_reimport_only_changes_what_a_row_mentions(self) -> None:
+        for policy in ("proxy_only", "catalog_only", "device_read"):
+            entry, _ = self._vault_entry(name=policy, access_policy=policy)
+            before = self.vault.get_entry_detail(entry["id"])
+            result = self.vault.import_catalog_rows([{"name": policy, "account": "root", "project": "", "category": "其他"}])
+            self.assertEqual(result, {"created": 0, "updated": 1, "skipped": 0})
+            after = self.vault.get_entry_detail(entry["id"])
+            same = ("project", "aliases", "target", "verified_state", "notes_public", "access_policy", "has_secret")
+            self.assertEqual({k: after[k] for k in same}, {k: before[k] for k in same})
+            self.assertEqual(after["category"], "其他")
+        # A restriction the row implies, or a policy it states, still applies.
+        row = {"name": "device_read", "account": "root"}
+        for extra, expected in (({"state": "历史"}, "catalog_only"), ({"access_policy": "device_read"}, "device_read"),
+                                ({"action": "legacy"}, "proxy_only")):
+            self.vault.import_catalog_rows([{**row, **extra}])
+            self.assertEqual(self.vault.get_entry_detail(entry["id"])["access_policy"], expected)
+
     def test_dual_mode_chats_and_cjk_fulltext_search(self) -> None:
         # Mode 1: Summary only
         c1 = self.chats.push_summary(

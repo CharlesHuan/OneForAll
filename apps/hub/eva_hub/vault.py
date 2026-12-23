@@ -55,6 +55,17 @@ def _clean_aliases(raw: Any) -> list[str]:
     return out
 
 
+def _merge_secret(stored: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
+    """Change only the supplied secret fields. An empty string removes a field."""
+    merged = {**stored, **supplied}
+    if "extra_fields" in supplied:
+        extra = {**(stored.get("extra_fields") or {}), **supplied["extra_fields"]}
+        merged["extra_fields"] = {k: v for k, v in extra.items() if v != ""}
+        if len(merged["extra_fields"]) > 30:
+            raise ValueError("extra_fields supports at most 30 entries.")
+    return {k: v for k, v in merged.items() if v not in ("", {})}
+
+
 def _meta_from_row(row: Any) -> dict[str, Any]:
     try:
         aliases = json.loads(row["aliases_json"] or "[]")
@@ -445,6 +456,17 @@ class VaultManager:
         confirm_policy: bool = False,
     ) -> dict[str, Any]:
         entry_id = str(data.get("id") or "").strip()
+        if entry_id:
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone()
+            if row:
+                # Fields left out of an update keep their stored value. An empty string clears a text field.
+                # Pin the version just read, so a concurrent change is reported instead of overwritten.
+                current = _meta_from_row(row)
+                data = {**current, "expected_version": current["version"],
+                        **{k: v for k, v in data.items() if v is not None}}
+                for field in ("category", "verified_state", "access_policy"):
+                    data[field] = data[field] or current[field]
         name = str(data.get("name") or "").strip()[:140]
         if not name:
             raise ValueError("Entry name is required.")
@@ -522,22 +544,23 @@ class VaultManager:
                         change_reason,
                     ),
                 )
+                plain: dict[str, Any] = {}
+                if existing["has_secret"] and existing["secret_ciphertext"] is not None:
+                    plain = self.cipher.decrypt_secret(
+                        existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
+                    )
                 if secret_supplied:
-                    has_secret = int(bool(secret_obj))
-                    if has_secret:
-                        ct, nonce = self.cipher.encrypt_secret(existing["id"], new_version, secret_obj or {})
-                    else:
-                        ct = nonce = None
-                else:
-                    # Re-encrypt existing secret under the new version's AAD if present.
-                    has_secret = existing["has_secret"]
-                    if has_secret and existing["secret_ciphertext"] is not None:
-                        plain = self.cipher.decrypt_secret(
-                            existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
-                        )
-                        ct, nonce = self.cipher.encrypt_secret(existing["id"], new_version, plain)
-                    else:
-                        ct = nonce = None
+                    # An empty object or replace_secret starts over. So does moving a scoped entry:
+                    # nothing stored for the old project or target may follow it to the new one.
+                    moved = policy == "scoped" and (existing["project"], existing["target"]) != (project, target)
+                    if moved or data["secret"] == {} or data.get("replace_secret") is True:
+                        plain = {}
+                    plain = _merge_secret(plain, secret_obj or {})
+                # Always encrypt under the new version's AAD.
+                has_secret = int(bool(plain))
+                ct, nonce = (
+                    self.cipher.encrypt_secret(existing["id"], new_version, plain) if has_secret else (None, None)
+                )
 
                 archived = int(bool(data.get("archived", existing["archived"])))
                 conn.execute(
@@ -632,6 +655,14 @@ class VaultManager:
             ).fetchone()
             if not ver:
                 raise LookupError("Target version not found.")
+            # Restore what the entry said, not who may read it: the current access policy and
+            # archive state stay, so a rollback cannot widen access.
+            meta = {**_meta_from_row(cur), **json.loads(ver["meta_snapshot"])}
+            if cur["access_policy"] == "scoped":
+                try:
+                    vault_access.validate_scope(meta["project"], meta["target"])
+                except ValueError:
+                    raise ValueError("该版本的项目或目标不符合按需授权的要求。请先改用其他访问策略，再回滚。") from None
 
             new_version = cur["version"] + 1
             conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
@@ -662,9 +693,27 @@ class VaultManager:
 
             conn.execute(
                 """UPDATE vault_entries
-                   SET has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, updated_at=?, updated_by=?
+                   SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
+                       verified_state=?, notes_public=?,
+                       has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, updated_at=?, updated_by=?
                    WHERE id=?""",
-                (has_secret, ct, nonce, new_version, ts, actor_name, entry_id),
+                (
+                    meta["name"],
+                    meta["category"],
+                    meta["project"],
+                    json.dumps(meta["aliases"], ensure_ascii=False),
+                    meta["username"],
+                    meta["target"],
+                    meta["verified_state"],
+                    meta["notes_public"],
+                    has_secret,
+                    ct,
+                    nonce,
+                    new_version,
+                    ts,
+                    actor_name,
+                    entry_id,
+                ),
             )
             row = conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone()
 
@@ -761,6 +810,16 @@ class VaultManager:
                 payload["secret"] = row["secret"]
 
             if key in existing_map:
+                # Only change what this row mentions. A row without a policy must not
+                # fall back to device_read, but a restriction it implies still applies.
+                given = {
+                    **row,
+                    "target": payload["target"],
+                    "verified_state": state_str,
+                    "access_policy": row.get("access_policy") or policy != "device_read",
+                }
+                always = ("name", "username", "reason", "secret")
+                payload = {k: v for k, v in payload.items() if k in always or given.get(k)}
                 payload["id"] = existing_map[key]
                 self.upsert_entry(
                     payload,
