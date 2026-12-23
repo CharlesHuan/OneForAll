@@ -5,6 +5,7 @@ describe('connection diagnostics', () => {
   it('separates offline, trust, timeout and protocol failures without echoing arbitrary data', () => {
     expect(connectionFailure({ code: 'HOST_OFFLINE' })).toBe('offline')
     expect(connectionFailure({ code: 'PEER_IDENTITY_MISMATCH' })).toBe('trust')
+    expect(connectionFailure({ code: 'PIN_REQUIRED', message: 'security key' })).toBe('unapproved')
     expect(connectionFailure({ code: 'PROTOCOL_VERSION_MISMATCH' })).toBe('incompatible')
     expect(connectionFailure({ code: 'REQUEST_TIMEOUT' })).toBe('timeout')
     connectionLog('connect', { attempt: 3, stage: 'secure', reason: 'trust', address: 'dummy.invalid' })

@@ -39,7 +39,7 @@ node .\dist\eva-remote-host.mjs
 ```
 
 1. 第一条命令提示输入中继密码，键入时屏幕没有回显。成功后会显示设备指纹并退出。密码只用于本次登录，登记后会向中继请求注销临时登录会话。电脑端只保存设备凭据和本地身份。
-2. 第二条命令启动电脑端。等到出现 `Host online`，再在 Android 端填写同一中继地址和账号，选择这台电脑。首次连接依赖你信任的中继核对同账号设备，随后电脑端固定该手机的公钥和账号成员标识。若同一设备标识对应的公钥变了，连接会被拒绝。
+2. 第二条命令启动电脑端。等到出现 `Host online`，再在 Android 端填写同一中继地址和账号，选择这台电脑。首次连接依赖你信任的中继核对同账号设备，随后电脑端固定该手机的公钥和账号成员标识。若同一设备标识对应的公钥变了，连接会被拒绝。只有第一部手机会这样自动配对，之后的手机需要[在电脑上批准](#trust-phone)。
 3. 保持窗口打开。按 Ctrl+C 可断开连接并退出。下次运行只需第二条命令。
 
 默认会尝试启动本机已安装的 Codex 和 Antigravity。需要相应功能时，请先在 Windows 当前用户下完成对应 CLI 的安装与登录，并确认 `codex` 或 `agy` 能正常运行。电脑端会向获准连接的设备提供该用户的项目、会话和可用工作区操作。请只让可信设备登录此中继。测试连通性时可用 `--no-backends`。
@@ -54,9 +54,36 @@ node .\dist\eva-remote-host.mjs
 | `--allow-http` | 仅限受信任的隔离测试网，登记时允许使用私网 IP 的 HTTP 地址。回环地址可直接使用 HTTP。明文传输会暴露密码和设备凭据，日常使用请配置 HTTPS。 |
 | `--no-backends` | 启动时禁用 Codex、Antigravity 和远程终端，可验证中继、手机握手与加密通道。 |
 | `--enable-terminal` | 在电脑上明确允许本次运行使用工作区终端。终端命令按当前系统用户权限执行，默认关闭。 |
+| `--trust-phone=list`、`--trust-phone=密钥` | 查看并[批准新手机](#trust-phone)。 |
 | `--version`、`--help` | 显示版本或命令帮助。 |
 
 默认使用中继线路，电脑端无需开放入站端口。管理接口只监听本机 IPv4 回环地址，并要求随机令牌。Windows 使用当前用户专属文件权限保存设备私钥、设备凭据、配置和本地控制文件。请把数据目录保存在个人账户下的本地 NTFS 目录，避免同步或分享其中内容。不要把密码放在命令行、脚本或日志中。自动化可通过标准输入提供一行 UTF-8 密码。
+
+<a id="trust-phone"></a>
+## 批准新手机
+
+电脑配对过一部手机后，其他手机即使用正确的账号密码登录，也要先在这台电脑上批准才能连接。重装 App、清除数据或在 App 里退出登录后，手机会生成新的安全密钥，需要重新批准。登录过期后重新登录则不需要。
+
+先在新手机上登录并连接一次，看到「电脑尚未批准这部手机」后，用这台电脑的登录用户打开 PowerShell。独立模式在 `apps/host` 下运行下面的命令，登记时指定过 `--data-dir` 的要传同一目录。
+
+```powershell
+node .\dist\eva-remote-host.mjs --trust-phone=list
+```
+
+托管模式使用已安装的引擎。
+
+```powershell
+$root = "$env:LOCALAPPDATA\EVAHub\remote", "$env:ProgramData\EVAHub\remote" |
+    Where-Object { Test-Path "$_\current.json" } | Select-Object -First 1
+$version = (Get-Content "$root\current.json" -Raw | ConvertFrom-Json).version
+$node = "$root\runtime\node\node.exe"
+if (!(Test-Path $node)) { $node = 'node' }
+& $node "$root\versions\$version\eva-remote-host.mjs" --data-dir "$HOME\.eva-hub\remote-host" --trust-phone=list
+```
+
+命令会列出等待批准的手机和它们的密钥。在手机上打开「设置 → 网络详情」，点开「安全密钥」完整核对。一致时，把命令末尾的 `--trust-phone=list` 换成列表中对应的那一行再运行一次，然后在手机上重试，无需重启引擎。手机名称由对方填写，不能当作依据。
+
+列表里有不认识的手机，说明有人知道远控密码，请按[设备遗失或账号泄漏](../../docs/DEPLOY.md#5-轻量中继换电脑备份与撤销)处理。批准只能在电脑上完成，出门前请先批准备用手机。
 
 <a id="local-policy"></a>
 ## 电脑端权限和文件传输

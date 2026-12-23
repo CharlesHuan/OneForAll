@@ -1,6 +1,6 @@
 import { writePrivateFile } from './private-file.js'
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fromBase64Url, generateKeyPair } from '@dsh-remote/crypto'
 import { z } from 'zod'
@@ -22,6 +22,9 @@ export const trustedPeerSchema = z.object({
   trustedAt: z.number().int().nonnegative(),
   membershipId: z.string().min(1).optional(),
 }).strict()
+
+const peerRequestSchema = trustedPeerSchema.omit({ fingerprint: true, trustedAt: true })
+  .extend({ requestedAt: z.number().int().nonnegative() })
 
 const trustedPeersSchema = z.object({
   schemaVersion: z.literal(1),
@@ -47,6 +50,10 @@ export interface TrustedPeer {
   trustedAt: number
   membershipId?: string
 }
+
+export type PeerInput = Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>
+export type PeerRequest = PeerInput & { requestedAt: number }
+const MAX_PEER_REQUESTS = 20
 
 export interface IdentityStoreOptions {
   directory: string
@@ -164,14 +171,13 @@ export class IdentityStore {
     this.peers.set(peer.deviceId, peer)
   }
 
-  async trustPeer(input: Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>): Promise<TrustedPeer> {
-    const identity = this.current()
+  async trustPeer(input: PeerInput): Promise<TrustedPeer> {
     const existing = this.peers.get(input.deviceId)
     if (existing && existing.publicKey !== input.publicKey) throw new IdentityInvalidError('Peer key mismatch')
     if (existing) return existing
     const peer = trustedPeerSchema.parse({ ...input, fingerprint: fingerprint(input.publicKey), trustedAt: Date.now() })
     // New pins live separately. The legacy list is immutable even on first connection.
-    const pin = this.pinPath(identity, input.deviceId)
+    const pin = this.peerPath('eva-pins', input.deviceId)
     await mkdir(dirname(pin), { recursive: true, mode: 0o700 })
     try {
       await writeFile(pin, JSON.stringify(peer), { flag: 'wx', mode: 0o600 })
@@ -184,13 +190,50 @@ export class IdentityStore {
     return peer
   }
 
-  private pinPath(identity: HostIdentity, peerId: string) {
-    const id = createHash('sha256').update(peerId).digest('hex')
-    return join(this.directory, 'eva-pins', identity.deviceId, id + '.json')
+  private peerPath(folder: 'eva-pins' | 'eva-requests', id?: string) {
+    const directory = join(this.directory, folder, this.current().deviceId)
+    return id === undefined ? directory : join(directory, createHash('sha256').update(id).digest('hex') + '.json')
+  }
+
+  /** Includes pins which no connection has loaded since the last restart. */
+  async hasTrustedPeer(): Promise<boolean> {
+    return this.peers.size > 0 || (await listJson(this.peerPath('eva-pins'))).length > 0
+  }
+
+  /** Remember a refused phone, so its owner can approve the key on this computer. */
+  async requestTrust(input: PeerInput): Promise<void> {
+    const request = peerRequestSchema.parse({ ...input, requestedAt: Date.now(),
+      name: input.name.slice(0, 80), platform: input.platform.slice(0, 40) })
+    await mkdir(this.peerPath('eva-requests'), { recursive: true, mode: 0o700 })
+    await writeFile(this.peerPath('eva-requests', input.publicKey), JSON.stringify(request), { mode: 0o600 })
+    // Anyone with the password can ask, so only keep the latest requests.
+    for (const { publicKey } of (await this.peerRequests()).slice(MAX_PEER_REQUESTS)) {
+      await rm(this.peerPath('eva-requests', publicKey), { force: true })
+    }
+  }
+
+  /** Refused phones, newest first. */
+  async peerRequests(): Promise<PeerRequest[]> {
+    const directory = this.peerPath('eva-requests')
+    const records = await Promise.all((await listJson(directory)).map(async name => {
+      try { return peerRequestSchema.parse(JSON.parse(await readFile(join(directory, name), 'utf8'))) }
+      catch { return undefined } // Removed or rewritten by the running Host.
+    }))
+    return records.filter(record => record !== undefined).sort((a, b) => b.requestedAt - a.requestedAt)
+  }
+
+  /** The key must come from the phone's own screen. The relay supplies its name and device ID. */
+  async approvePeer(publicKey: string): Promise<TrustedPeer | undefined> {
+    const request = (await this.peerRequests()).find(peer => peer.publicKey === publicKey)
+    if (!request) return undefined
+    const { requestedAt: _, ...input } = request
+    const peer = await this.trustPeer(input)
+    await rm(this.peerPath('eva-requests', publicKey), { force: true })
+    return peer
   }
 
   async lookupPeer(deviceId: string) {
-    const pin = this.pinPath(this.current(), deviceId)
+    const pin = this.peerPath('eva-pins', deviceId)
     if (await exists(pin)) {
       const saved = trustedPeerSchema.parse(JSON.parse(await readFile(pin, 'utf8')))
       if (saved.deviceId !== deviceId) throw new IdentityInvalidError('Peer identity mismatch')
@@ -219,6 +262,15 @@ async function exists(path: string): Promise<boolean> {
     return true
   } catch (error: unknown) {
     if (isNodeError(error) && error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function listJson(directory: string): Promise<string[]> {
+  try {
+    return (await readdir(directory)).filter(name => name.endsWith('.json'))
+  } catch (error: unknown) {
+    if (isNodeError(error) && error.code === 'ENOENT') return []
     throw error
   }
 }

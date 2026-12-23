@@ -457,11 +457,11 @@ function RouteDiagnostics({ switchable = false }: { switchable?: boolean }) {
   if (!attempts?.length) return null
   const reasons = zh ? {
     timeout: '超时', network: '网络连接失败', handshake: '加密握手失败', authorization: '需要重新授权',
-    trust: '身份不匹配', incompatible: '协议不兼容', offline: '电脑不在线', unavailable: '服务不可用',
+    trust: '身份不匹配', unapproved: '等待电脑批准', incompatible: '协议不兼容', offline: '电脑不在线', unavailable: '服务不可用',
     unverified: '尚未确认同一台电脑在线',
   } : {
     timeout: 'Timed out', network: 'Network error', handshake: 'Handshake failed', authorization: 'Sign in again',
-    trust: 'Identity mismatch', incompatible: 'Incompatible protocol', offline: 'Host offline', unavailable: 'Unavailable',
+    trust: 'Identity mismatch', unapproved: 'Approve on the computer', incompatible: 'Incompatible protocol', offline: 'Host offline', unavailable: 'Unavailable',
     unverified: 'Trusted host not confirmed online',
   }
   return <View style={styles.group}>

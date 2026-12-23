@@ -12,6 +12,7 @@ import { WebSocketServer } from 'ws'
 import { enrollHost } from '../src/setup.ts'
 import { SafeLogger } from '../src/logging.ts'
 import { CodexPeerBridge } from '../src/codex/peer-bridge.ts'
+import { trustPhone } from '../src/trust-phone.ts'
 import {
   createRpcRequest, encodeMessage, decodeMessage, createControlFrame, decodeControlFrame, encodeControlFrame, MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES, PROTOCOL_VERSION,
@@ -172,7 +173,7 @@ async function fixture(t) {
   const { RemoteEngine } = await import('../src/engine.ts')
   engine = new RemoteEngine({ configPath, dshHome, backends: false, intervalMs: 60000, stableMs: 30 })
   return {
-    engine,
+    engine, dshHome,
     async listen(group, kind) {
       const listener = await endpoint(group, kind)
       listeners.push(listener)
@@ -354,6 +355,48 @@ test('a pending node grant never blocks the primary or reuses its authorization'
   await configure([])
   await until(() => secondary.clients.size === 0)
   assert.equal(primary.accepted.length, 1)
+})
+
+test('the account password alone cannot add a second phone', { timeout: 30000 }, async t => {
+  const { listen, engine, dshHome, configure, until } = await fixture(t)
+  const group = realm('phones')
+  const listener = await listen(group, 'relay')
+  const phone = name => ({ role: 'client', deviceId: randomUUID(), identityKey: generateKeyPair().publicKey,
+    name, platform: 'android', membershipId: 'account:one' })
+  const [first, second, stranger] = ['First', 'Second', 'Stranger'].map(phone)
+  const connect = async peer => {
+    // The relay vouches for every device which has signed in with the password.
+    group.peer = peer
+    await until(() => engine.status().state === 'online' && listener.clients.size === 1)
+    const [socket] = listener.clients
+    const next = once(socket, 'message', { signal: AbortSignal.timeout(3000) })
+    const connectionId = randomUUID()
+    socket.send(encodeControlFrame(createControlFrame('connect.incoming', { connectionId, clientDeviceId: peer.deviceId,
+      clientIdentityKey: peer.identityKey, authorization: 'account', preferredTransports: ['relay'] })))
+    const { type, payload } = decodeControlFrame((await next)[0].toString())
+    assert.equal(payload.connectionId, connectionId)
+    return payload.code ?? type
+  }
+  await configure([group])
+  assert.equal(await connect(first), 'connect.accepted')
+  for (const peer of [second, second, stranger]) assert.equal(await connect(peer), 'PIN_REQUIRED')
+  // Pins are only read on demand after a restart. The refusal must not depend on that.
+  await configure([], false)
+  await until(() => listener.clients.size === 0)
+  await configure([])
+  assert.equal(await connect(second), 'PIN_REQUIRED')
+
+  const waiting = await trustPhone(dshHome, 'list')
+  assert.ok(waiting.includes(second.identityKey) && waiting.includes(stranger.identityKey) && !waiting.includes(first.identityKey))
+  assert.equal(await trustPhone(dshHome, second.deviceId), undefined)
+  assert.equal(await connect(second), 'PIN_REQUIRED')
+  assert.match(await trustPhone(dshHome, second.identityKey), /^Approved Second\./)
+  // The running Host accepts it without a reload, and nobody else.
+  assert.equal(await connect(second), 'connect.accepted')
+  assert.equal(await connect(stranger), 'PIN_REQUIRED')
+  assert.equal(await connect({ ...second, identityKey: stranger.identityKey }), 'connect.rejected')
+  assert.equal(await connect(first), 'connect.accepted')
+  assert.deepEqual(group.failures, [])
 })
 
 test('Noise IK relayed mobile RPC survives restart, independent node failover and forged peers', { timeout: 30000 }, async t => {

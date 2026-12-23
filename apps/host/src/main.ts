@@ -12,6 +12,7 @@ import { setupHost, SetupError } from './setup.js'
 import { IdentityStore } from './identity-store.js'
 import { acquireInstanceLock, InstanceLockedError } from './instance-lock.js'
 import { startIpcServer } from './ipc-server.js'
+import { trustPhone } from './trust-phone.js'
 import { loadWeriftFactory } from './werift-rtc.js'
 
 declare const EVA_REMOTE_VERSION: string
@@ -64,7 +65,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     config: { type: 'string' }, 'ipc-file': { type: 'string' }, 'lock-file': { type: 'string' },
     'data-dir': { type: 'string' }, 'dsh-home': { type: 'string' }, 'service-mode': { type: 'string' },
-    'set-host-policy': { type: 'string' },
+    'set-host-policy': { type: 'string' }, 'trust-phone': { type: 'string' },
     'import-pairing': { type: 'string' }, realm: { type: 'string' },
     setup: { type: 'boolean' }, server: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' },
     'ca-file': { type: 'string' }, 'allow-http': { type: 'boolean' }, help: { type: 'boolean' },
@@ -76,6 +77,7 @@ async function main() {
       '  --setup --server URL --email EMAIL [--name NAME] [--ca-file FILE] [--allow-http]\n' +
       '  [--no-backends] [--enable-terminal]\n' +
       '  --set-host-policy off | codex_full_access,acp_auto_approve,remote_terminal\n' +
+      '  --trust-phone=list | --trust-phone=KEY\n' +
       '  --import-pairing OLD_DSH_HOME --realm ID --config FILE --data-dir DIR\n' +
       '  --setup --realm ID --config FILE --data-dir DIR --server URL --email EMAIL\n' +
       '  --version | --self-test | --help\n' +
@@ -115,6 +117,15 @@ async function main() {
     try { await setHostPolicy(home, values['set-host-policy']) }
     catch { throw new SetupError('Cannot write the selected private Host policy. Use --help for available options.') }
     console.log('Local Host policy updated. Restart the Host to apply it.')
+    return
+  }
+  if (values['trust-phone'] !== undefined) {
+    if (Object.keys(values).some(option => !['trust-phone', 'data-dir'].includes(option))) {
+      throw new SetupError('Only use --trust-phone locally, optionally with --data-dir.')
+    }
+    const result = await trustPhone(home, values['trust-phone'])
+    if (!result) throw new SetupError('No waiting phone has this key. Check it with --trust-phone=list.')
+    console.log(result)
     return
   }
   const configPath = resolve(values.config ?? join(home, 'remote-config.json'))

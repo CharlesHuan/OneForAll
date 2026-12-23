@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { resolveRealmStorage } from '../src/realm-storage.ts'
+import { generateKeyPair } from '../src/vendor/crypto/index.ts'
 
 const binary = 'eva-remote-host.mjs'
 const input = new URL('../dist/' + binary, import.meta.url)
@@ -168,6 +170,35 @@ test('standalone setup never persists or echoes the password or login session, e
     }
     assert.equal(credentialCount, 1)
   })
+
+test('the owner lists and approves a waiting phone by its key on the command line', { timeout: 60000 }, async t => {
+  const { dir, run } = await isolated(t)
+  const home = join(dir, 'remote-host')
+  const cli = (...args) => run('--data-dir', home, ...args).done
+  assert.match((await cli('--trust-phone=list')).stdout, /^No phone is waiting/)
+  const { identities } = await resolveRealmStorage(home, [{ realm_id: 'one', endpoint: 'https://127.0.0.1:9' }])
+  // One key in 64 starts with a dash, which a separate argument could not pass.
+  let { publicKey } = generateKeyPair()
+  while (!publicKey.startsWith('-')) ({ publicKey } = generateKeyPair())
+  const deviceId = randomUUID()
+  await identities.requestTrust({ deviceId, publicKey, platform: 'android', membershipId: 'account:one',
+    name: 'Pixel\u001b[2J\r\n\u202e--trust-phone=fake' })
+
+  const list = await cli('--trust-phone=list')
+  assert.equal(list.code, 0)
+  assert.ok(list.stdout.split('\n').includes('  --trust-phone=' + publicKey))
+  assert.ok(list.stdout.includes('Pixel [2J --trust-phone=fake (android)'))
+  assert.equal((await cli('--trust-phone=' + publicKey, '--service-mode', 'windows_service')).code, 1)
+  const wrong = await cli('--trust-phone=' + deviceId)
+  assert.equal(wrong.code, 1)
+  assert.match(wrong.stderr, /No waiting phone has this key/)
+  assert.equal(await identities.lookupPeer(deviceId), undefined)
+  const approved = await cli('--trust-phone=' + publicKey)
+  assert.equal(approved.code, 0)
+  assert.match(approved.stdout, /^Approved Pixel/)
+  assert.equal((await identities.lookupPeer(deviceId)).publicKey, publicKey)
+  assert.match((await cli('--trust-phone=list')).stdout, /^No phone is waiting/)
+})
 
 test('only a local owner can write the opt-in policy used by managed and standalone hosts', { timeout: 30000 }, async t => {
   const { dir, run } = await isolated(t)

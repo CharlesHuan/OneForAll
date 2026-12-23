@@ -66,6 +66,48 @@ test('only the explicit profile is used, with durable pinning and endpoint-bound
   await assert.rejects(resolveRealmStorage(home, [{ ...main, ca_pem: 'changed' }]), IdentityInvalidError)
 })
 
+test('a refused phone stays untrusted until its exact key is approved', async t => {
+  const home = await temporaryHome(t)
+  const open = async () => (await resolveRealmStorage(home, [route(9201)])).identities
+  const running = await open()
+  assert.equal(await running.hasTrustedPeer(), false)
+  await running.trustPeer(peer())
+  // A pin from before the restart counts, even while no connection has loaded it.
+  const restarted = await open()
+  assert.deepEqual(restarted.listTrustedPeers(), [])
+  assert.ok(await restarted.hasTrustedPeer())
+
+  const ask = async phone => {
+    const { fingerprint: _, trustedAt: __, ...input } = phone
+    await running.requestTrust(input)
+    return input
+  }
+  const phone = await ask({ ...peer(), membershipId: 'account:one' })
+  await ask(phone)
+  assert.equal((await running.peerRequests()).length, 1)
+  assert.equal(await running.lookupPeer(phone.deviceId), undefined)
+  for (const wrong of ['', phone.deviceId, phone.name, peer().publicKey, phone.publicKey.slice(0, 20)]) {
+    assert.equal(await restarted.approvePeer(wrong), undefined)
+  }
+  assert.equal(await running.lookupPeer(phone.deviceId), undefined)
+  assert.equal((await restarted.approvePeer(phone.publicKey)).deviceId, phone.deviceId)
+  // The running store sees a pin which another process has written.
+  const { fingerprint: shown, trustedAt, ...saved } = await running.lookupPeer(phone.deviceId)
+  assert.deepEqual(saved, phone)
+  assert.equal(shown, fingerprint(phone.publicKey))
+  assert.deepEqual(await running.peerRequests(), [])
+
+  // Anyone with the password can ask, so old requests make room for new ones.
+  const asked = []
+  for (let i = 0; i < 22; i++) {
+    asked.push((await ask({ ...peer(), name: 'n'.repeat(500), platform: 'p'.repeat(60) })).publicKey)
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  const waiting = await running.peerRequests()
+  assert.deepEqual(waiting.map(request => request.publicKey), asked.slice(2).reverse())
+  assert.deepEqual([waiting[0].name.length, waiting[0].platform.length], [80, 40])
+})
+
 test('a paired node can never adopt or become an unrelated local identity', async t => {
   const home = await temporaryHome(t)
   const primary = await resolveRealmStorage(home, [route(9100)])
