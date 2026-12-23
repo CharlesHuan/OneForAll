@@ -252,6 +252,47 @@ private fun directRelease() {
     }
 }
 
+private fun giteeAttachments() {
+    val profile = org.json.JSONObject().put("provider", "gitee").put("repository", "demo/OneForAll")
+        .put("releaseTag", "v1").put("manifestSha256", expected)
+    val pinned = GitProfile.parse(profile.toString())
+    val api = "https://gitee.com/api/v5/repos/demo/OneForAll/releases"
+    check(pinned.api == api && pinned.label == "Gitee")
+    val index = """{"tag_name":"v1","id":7,"prerelease":false,"assets":[{"name":"v1.zip"}]}"""
+    val link = "https://gitee.com/demo/oneforall/releases/download/v1/clients.json"
+    val row = """{"name":"clients.json","size":17,"id":123,"browser_download_url":"$link"}"""
+    GitReleases({ null }, { _, _ -> }, {}).use { git ->
+        fun read(metadata: String = index, entries: String = "[$row]") = git.releaseIndex(pinned) { url ->
+            when (url) {
+                "$api/tags/v1" -> metadata.encodeToByteArray()
+                "$api/7/attach_files?per_page=100" -> entries.encodeToByteArray()
+                else -> error("Unexpected URL")
+            }
+        }
+        val (tag, assets) = read()
+        check(tag == "v1" && assets.size == 1)
+        check(assets["clients.json"] == GitReleases.Asset(
+            "https://gitee.com/demo/OneForAll/attach_files/123/download/clients.json", 17))
+        failure("UPDATE_MANIFEST") { read(index.replace("false", "true")) }
+        failure("UPDATE_MANIFEST") { read(index.replace("v1", "v2")) }
+        failure("UPDATE_MANIFEST") { read(entries = "[$row,$row]") }
+        for (bad in listOf(row.replace("17", "0"), row.replace("123", "-1"), row.replace("gitee.com", "gitee.com.invalid"),
+            row.replace("/demo/", "/other/"), row.replace("/v1/", "/v0/"), row.replace("https://", "http://"))) {
+            failure("UPDATE_MANIFEST") { read(entries = "[$bad]") }
+        }
+    }
+    failure("UPDATE_MANIFEST") { GitProfile.parse(profile.put("server", "https://other.invalid").toString()) }
+    val cdn = "https://foruda.gitee.com/attach_file/1/clients.json"
+    check(pinned.assetRedirect(cdn) == cdn)
+    for (bad in listOf(cdn.replace("https:", "http:"), cdn.replace(".com/", ".com.invalid/"),
+        cdn.replace(".com/", ".com:8443/"), cdn.replace("/attach_file/", "/other/"), "$cdn#fragment")) {
+        failure("UPDATE_MANIFEST") { pinned.assetRedirect(bad) }
+    }
+    for (provider in listOf("github", "gitea")) {
+        failure("UPDATE_MANIFEST") { pinned.copy(provider = provider).assetRedirect(cdn) }
+    }
+}
+
 fun main() {
     val cases = linkedMapOf<String, () -> Unit>(
         "invalid relay URLs rejected offline" to {
@@ -402,6 +443,7 @@ fun main() {
         },
         "late response stream closed after cancellation" to ::lateStream,
         "anonymous direct release, signature, pin, source transitions, legacy and bounded Hub fallback" to ::directRelease,
+        "Gitee release, exact attachment metadata, and provider-specific CDN" to ::giteeAttachments,
     )
     for ((name, action) in cases) {
         try { action(); println("PASS $name") }

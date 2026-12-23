@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS remote_nodes (
     ciphertext BLOB NOT NULL,
     nonce BLOB NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
+    update_json TEXT NOT NULL DEFAULT '{}',
     synced_at INTEGER NOT NULL DEFAULT 0
 );
 
@@ -318,6 +319,9 @@ class Database:
             route_cols = {r[1] for r in conn.execute("PRAGMA table_info(remote_routes)")}
             if "allow_http" not in route_cols:
                 conn.execute("ALTER TABLE remote_routes ADD COLUMN allow_http INTEGER NOT NULL DEFAULT 0")
+            node_cols = {r[1] for r in conn.execute("PRAGMA table_info(remote_nodes)")}
+            if "update_json" not in node_cols:
+                conn.execute("ALTER TABLE remote_nodes ADD COLUMN update_json TEXT NOT NULL DEFAULT '{}'")
             dev_cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
             if "machine_id" not in dev_cols:
                 conn.execute("ALTER TABLE devices ADD COLUMN machine_id TEXT NOT NULL DEFAULT ''")

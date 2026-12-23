@@ -563,7 +563,7 @@
       <span class="sub" id="release-import-note" role="status"></span>
     </div>
     <label class="field">
-      <span>GitHub 或 Gitea 仓库地址</span>
+      <span>GitHub、Gitee 或 Gitea 仓库地址</span>
       <input id="release-repo-url" type="url" spellcheck="false" autocapitalize="none" maxlength="768" placeholder="https://github.com/owner/repository" required>
     </label>
     <p class="sub">请填写可匿名读取的仓库或 Releases 页面地址，勿包含登录信息。</p>
@@ -677,7 +677,7 @@
     <h2 id="node-title">配对轻量中继</h2>
     <p class="sub">在另一台服务器上运行 <code>bash scripts/install.sh node</code>，使用相同的远控账号名和独立密码。需要新配对码时运行 <code>bash scripts/install.sh pair</code>。</p>
     <label class="field"><span>节点名称</span><input id="node-name" maxlength="96" required placeholder="如 办公室"></label>
-    <label class="field"><span>Hub 和电脑都能访问的中继地址</span><input id="node-endpoint" type="url" required maxlength="2048" placeholder="https://relay.example.org" spellcheck="false"></label>
+    <label class="field"><span>Hub 和电脑都能访问的中继地址（域名可带端口，默认 HTTPS）</span><input id="node-endpoint" type="text" inputmode="url" required maxlength="2048" placeholder="relay.example.org:8443" spellcheck="false"></label>
     <label class="field"><span>一次性配对码</span><input id="node-code" type="password" autocomplete="off" required maxlength="128"></label>
     <label class="field"><span>优先级（数字小的优先）</span><input id="node-priority" type="number" min="0" max="10000" required value="20"></label>
     <details><summary>自定义证书或加密专网</summary>
@@ -706,7 +706,7 @@
         </select>
       </label>
     </div>
-    <label class="field"><span>服务地址（HTTP 或 HTTPS）</span><input id="route-endpoint" type="url" required maxlength="2048" placeholder="https://remote.example.com" spellcheck="false"></label>
+    <label class="field"><span>服务地址（域名可带端口，默认 HTTPS）</span><input id="route-endpoint" type="text" inputmode="url" required maxlength="2048" placeholder="remote.example.com:8443" spellcheck="false"></label>
     <div class="form-grid">
       <label class="field"><span>注册域（Realm ID）</span><input id="route-realm" type="text" required maxlength="64" value="remote" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" spellcheck="false"></label>
       <label class="field"><span>优先级（0–10000）</span><input id="route-priority" type="number" min="0" max="10000" required value="10"></label>

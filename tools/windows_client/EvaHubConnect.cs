@@ -160,7 +160,7 @@ namespace EvaHubConnect
 
     static partial class HubCore
     {
-        public const string ClientVersion = "2.5.9";
+        public const string ClientVersion = "2.5.10";
         public const int DefaultMcpPort = 18095;
         public const int DefaultWebPort = 18096;
 

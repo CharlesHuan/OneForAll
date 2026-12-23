@@ -18,9 +18,17 @@ from urllib.parse import urlsplit
 from .devices import now_ts
 
 
+class _UpdateConflict(Exception):
+    pass
+
+
+class _LegacyNode(Exception):
+    pass
+
+
 def _post(endpoint, ca, action, body, token=""):
     url = urlsplit(endpoint)
-    if url.path or action not in ("pair", "sync"):
+    if url.path or action not in ("pair", "sync", "update"):
         raise ValueError("节点地址仅填写协议、主机和端口。")
     conn = None
     try:
@@ -35,6 +43,10 @@ def _post(endpoint, ca, action, body, token=""):
             headers["Authorization"] = "Bearer " + token
         conn.request("POST", "/api/v1/node/" + action, json.dumps(body), headers)
         response = conn.getresponse()
+        if action == "update" and response.status == 409:
+            raise _UpdateConflict
+        if action == "update" and response.status in (404, 405):
+            raise _LegacyNode
         if response.status == 200:
             data = response.read(65537)
             if len(data) <= 65536:
@@ -59,6 +71,38 @@ def _aad(row):
         ("node_id", "realm_id", "endpoint", "ca_pem", "account")]).encode()).hexdigest()
 
 
+_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
+_STAGES = ("", "queued", "checking", "ready", "verifying", "fetching", "building", "backup",
+           "switching", "health", "rollback", "done", "failed", "disabled", "expired", "timeout")
+
+
+def _update_info(data):
+    """Only store the public status fields, never node credentials, paths or raw errors."""
+    if isinstance(data, dict):
+        version, latest = data.get("version"), data.get("latest", "")
+        state, stage, enabled = data.get("state"), data.get("stage", ""), data.get("enabled")
+        if (isinstance(version, str) and _VERSION.fullmatch(version)
+                and isinstance(latest, str) and (not latest or _VERSION.fullmatch(latest))
+                and state in ("idle", "checking", "available", "current", "updating", "succeeded",
+                              "failed", "rolled_back", "disabled")
+                and stage in _STAGES and type(enabled) is bool):
+            newer = bool(latest and tuple(map(int, latest.split("."))) > tuple(map(int, version.split("."))))
+            return dict(version=version, latest=latest, state=state, stage=stage, enabled=enabled,
+                        can_upgrade=enabled and state == "available" and stage != "expired" and newer)
+    raise ValueError("节点返回的更新状态无效，请检查节点版本。")
+
+
+def _reported_update(reply):
+    # Bad or absent optional metadata must never prevent pairing or revocation.
+    try:
+        return _update_info(reply.get("node_update"))
+    except ValueError:
+        version = reply.get("node_version")
+        if isinstance(version, str) and _VERSION.fullmatch(version):
+            return {"version": version, "state": "idle"}
+        return {"state": "legacy"}
+
+
 class RelayNodes:
     def __init__(self, manager):
         self.manager = manager
@@ -71,8 +115,11 @@ class RelayNodes:
 
     def list(self):
         with self.db.connect() as db:
-            return [dict(row) for row in db.execute(
-                "SELECT realm_id, name, endpoint, status, synced_at FROM remote_nodes ORDER BY name")]
+            nodes = [dict(row) for row in db.execute(
+                "SELECT realm_id, name, endpoint, status, synced_at, update_json FROM remote_nodes ORDER BY name")]
+        for node in nodes:
+            node["update"] = json.loads(node.pop("update_json"))
+        return nodes
 
     def pair(self, body):
         m = self.manager
@@ -104,9 +151,9 @@ class RelayNodes:
             row = dict(route, account=account, node_id=str(uuid.UUID(str(result.get("node_id")))))
             ciphertext, nonce = m.cipher.encrypt_secret(_aad(row), 1, {"token": secret})
             with self.db.transaction() as db:
-                db.execute("""INSERT INTO remote_nodes(realm_id,node_id,endpoint,name,ca_pem,account,ciphertext,nonce)
-                              VALUES (:realm_id,:node_id,:endpoint,:name,:ca_pem,:account,:ciphertext,:nonce)""",
-                           dict(row, ciphertext=ciphertext, nonce=nonce))
+                db.execute("""INSERT INTO remote_nodes(realm_id,node_id,endpoint,name,ca_pem,account,ciphertext,nonce,update_json)
+                              VALUES (:realm_id,:node_id,:endpoint,:name,:ca_pem,:account,:ciphertext,:nonce,:update_json)""",
+                           dict(row, ciphertext=ciphertext, nonce=nonce, update_json=json.dumps(_reported_update(result))))
                 m._save_route(db, route)
         self.changed()
         return realm
@@ -116,13 +163,18 @@ class RelayNodes:
         m = self.manager
         if action == "pair":
             realm = self.pair(body)
-        elif action in ("sync", "remove", "forget"):
+        elif action in ("sync", "remove", "forget", "status", "check", "upgrade"):
             realm = _identifier(body.get("realm_id"), "realm_id")
             with self._lock:
                 with self.db.connect() as db:
                     row = db.execute("SELECT * FROM remote_nodes WHERE realm_id=?", (realm,)).fetchone()
                     if not row:
                         raise ValueError("中继节点不存在。")
+                if action in ("status", "check", "upgrade"):
+                    update = self._update(row, action, body)
+                    if action != "status":
+                        m._audit("node_" + action, realm, "管理员", ip)
+                    return {"ok": True, "realm_id": realm, "update": update}
                 if action in ("remove", "forget"):
                     if action == "remove":
                         # Never claim a successful unlink until the edge suspended all hosts.
@@ -139,13 +191,44 @@ class RelayNodes:
         m._audit("node_" + action, realm, "管理员", ip)
         return {"ok": True, "realm_id": realm}
 
-    def _send(self, row, allowed, device, force=False):
+    def _request(self, row, action, body):
         token = self.manager.cipher.decrypt_secret(_aad(row), 1, row["ciphertext"], row["nonce"])["token"]
-        result = _post(row["endpoint"], row["ca_pem"], "sync",
-                       {"allowed_device_ids": allowed, "request_device_id": device, "force": force}, token)
+        result = _post(row["endpoint"], row["ca_pem"], action, body, token)
         if result.get("node_id") != row["node_id"]:
             raise ValueError("节点身份不匹配。")
         return result
+
+    def _send(self, row, allowed, device, force=False):
+        return self._request(row, "sync", {"allowed_device_ids": allowed,
+                             "request_device_id": device, "force": force})
+
+    def _update(self, row, action, body):
+        command = {"action": action}
+        expected = {"realm_id"}
+        if action == "upgrade":
+            expected.update(("version", "confirm"))
+            offer = json.loads(row["update_json"])
+            if (body.get("confirm") is not True or not offer.get("can_upgrade")
+                    or body.get("version") != offer.get("latest")):
+                raise ValueError("请先检查更新并确认目标版本。")
+            command["version"] = offer["latest"]
+        if body.keys() != expected:
+            raise ValueError("节点更新参数无效。")
+        try:
+            try:
+                info = _update_info(self._request(row, "update", command))
+            except _UpdateConflict:
+                # Read current state, never replay a rejected or ambiguous upgrade.
+                info = _update_info(self._request(row, "update", {"action": "status"}))
+        except _UpdateConflict:
+            raise ValueError("节点正在处理其他操作，请稍后检查。") from None
+        except _LegacyNode:
+            info = {"state": "legacy"}
+        encoded = json.dumps(info)
+        if encoded != row["update_json"]:
+            with self.db.transaction() as db:
+                db.execute("UPDATE remote_nodes SET update_json=? WHERE realm_id=?", (encoded, row["realm_id"]))
+        return info
 
     def _snapshot(self, db, row):
         from .remote_control import _route_binding
@@ -207,8 +290,8 @@ class RelayNodes:
                 db.execute("INSERT OR REPLACE INTO remote_node_hosts VALUES (?,?,?,?,?)",
                            (realm, device, binding, int(not code), expiry if code else 0))
         with self.db.transaction() as db:
-            db.execute("UPDATE remote_nodes SET status=?, synced_at=? WHERE realm_id=?",
-                       ("ok" if binding else "inactive", now_ts(), realm))
+            db.execute("UPDATE remote_nodes SET status=?, synced_at=?, update_json=? WHERE realm_id=?",
+                       ("ok" if binding else "inactive", now_ts(), json.dumps(_reported_update(snapshot)), realm))
 
     def for_host(self, db, device, routes):
         """Exclude paired routes for legacy engines with strict route schemas."""

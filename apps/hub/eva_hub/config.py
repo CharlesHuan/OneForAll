@@ -7,11 +7,21 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
 DEFAULT_ALLOWED_NETS = ("127.0.0.0/8",)
+DOMAIN = r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}"
+
+
+def node_address(value: str) -> tuple[str, int | None]:
+    """Parse the same public DNS endpoint in setup and the pairing console."""
+    match = re.fullmatch(rf"(?:https://)?({DOMAIN})(?::([1-9][0-9]{{0,4}}))?/?", value, re.I | re.ASCII)
+    if not match or len(match[1]) > 253 or (match[2] and int(match[2]) > 65535):
+        raise ValueError("请填写域名或域名:端口，可带 https://，端口范围 1–65535。")
+    return match[1].lower(), int(match[2]) if match[2] else None
 
 
 def private_network(net: ipaddress.IPv4Network) -> bool:

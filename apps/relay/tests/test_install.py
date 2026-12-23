@@ -200,6 +200,16 @@ class FreshInstall(unittest.TestCase):
         grant = self.request("POST", sync, body, manager)
         self.assertEqual(grant["registered_device_ids"], [])
         self.assertEqual(binding["node_id"], grant["node_id"])
+        update = "/api/v1/node/update"
+        for other in ("", session, code, phone["accessToken"]):
+            self.request("POST", update, {"action": "status"}, other, expected=401)
+        status = self.request("POST", update, {"action": "status"}, manager)
+        self.assertEqual(status.pop("node_id"), binding["node_id"])
+        for result in (grant, binding):
+            self.assertEqual(result["node_version"], status["version"])
+            self.assertEqual(result["node_update"], status)
+        self.assertEqual(status["state"], "disabled")
+        self.request("POST", update, {"action": "check"}, manager, expected=409)
         self.assertGreater(grant["expires_at"], time.time())
         register["code"] = grant["register_code"]
         endpoint = "/api/v1/devices/register-with-code"

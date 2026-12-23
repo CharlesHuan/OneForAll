@@ -25,6 +25,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "apps/hub"), str(ROOT / "apps/relay")]
 
 from apps.hub.run import check_data, check_setup, guide, health, initialize, prompt_secret, seed_channel
 from eva_hub.config import HubConfig
+from eva_hub.crypto import ensure_self_signed_tls
 from eva_hub.server import EvaHubServer
 from scripts.deploy import MEMORY_URL, compose, configure, private_ports
 from scripts import deploy, hub_updater, install
@@ -191,7 +192,7 @@ class FullInstall(unittest.TestCase):
         return docker
 
     def node_wizard(self, *args, responses=(), initialized="no", paired="no", tty=True, occupied=False,
-                    default_home=False):
+                    default_home=False, leaked_port=False, caddy_error=False):
         calls = []
 
         def command(cmd, **options):
@@ -201,12 +202,21 @@ class FullInstall(unittest.TestCase):
             self.assertNotIn("basic-memory", cmd)
             self.assertTrue(Path(cmd[cmd.index("--env-file") + 1]).is_file())
             calls.append(cmd)
+            if cmd[-3:] == ["config", "--format", "json"]:
+                config = install.read_node_env(Path(cmd[cmd.index("--env-file") + 1]))
+                self.assertIn(str(deploy.DEPLOY / "compose.node-tls.yaml"), cmd)
+                port = {"published": config["EVA_TLS_PORT"], "host_ip": config["EVA_TLS_IP"], "target": 443}
+                services = {"relay": {"ports": [port] if leaked_port else []}, "https": {"ports": [port]}}
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"services": services}))
+            if caddy_error and "validate" in cmd:
+                raise subprocess.CalledProcessError(1, cmd)
             if cmd[-1] in ("init", "pair"):
                 self.assertIsNone(options["stdout"])
                 self.assertNotIn("-T", cmd)
             return subprocess.CompletedProcess(cmd, 0, stdout={"initialized": initialized, "paired": paired}.get(cmd[-1]))
 
         with (patch.dict(os.environ, EVA_PUBLISH_IP="0.0.0.0", COMPOSE_PROFILES="full"),
+              patch.object(install, "updater_supported", return_value=False),
               patch.object(install, "ask", side_effect=responses),
               patch.object(sys.stdin, "isatty", return_value=tty),
               patch.object(sys.stdout, "isatty", return_value=tty),
@@ -280,6 +290,107 @@ class FullInstall(unittest.TestCase):
         (self.home / "node.env").write_text(env + "COMPOSE_PROFILES=full\n")
         with self.assertRaises(SystemExit):
             self.node_wizard("upgrade")
+
+    def test_custom_https_migrates_occupied_http_port_and_reuses_node(self):
+        self.node_wizard("node", "--domain", "relay.example.org", "--ip", "10.3.0.7", "--private-http")
+        path = self.home / "node.env"
+        old = path.read_bytes()
+        change = ["upgrade", "--domain", "https://relay.example.org:18090"]
+        with self.assertRaisesRegex(SystemExit, "未找到证书链"):
+            self.node_wizard(*change)
+        with patch.object(install, "verify_node_tls"), patch.object(install, "check_node_https") as health:
+            self.node_wizard("upgrade", "--https-port", "18090", "--dry-run", tty=False)
+            self.node_wizard(*change, "--dry-run", tty=False)
+            for opts in ({"caddy_error": True}, {"leaked_port": True}, {"paired": "yes"}):
+                with self.subTest(opts=opts), self.assertRaises(SystemExit):
+                    self.node_wizard(*change, initialized="yes", **opts)
+                self.assertEqual(path.read_bytes(), old)
+            health.assert_not_called()
+            calls = self.node_wizard(*change, initialized="yes")
+            cfg = install.read_node_env(path)
+            health.assert_called_once_with(cfg)
+            self.assertEqual(cfg["EVA_PUBLIC_URL"], "https://relay.example.org:18090")
+            self.assertEqual(cfg["EVA_TLS_IP"], "10.3.0.7")
+            self.assertEqual(cfg["EVA_RELAY_ORIGINS"], "")
+            self.assertEqual(cfg["EVA_DOMAIN"], "")
+            self.assertNotIn(b"http://", path.read_bytes())
+            self.assertFalse(any("init" in cmd or "down" in cmd or "pair" in cmd for cmd in calls))
+            self.assertEqual([cmd[-1] for cmd in calls if "up" in cmd], ["relay", "https"])
+            self.assertEqual(self.node_wizard("status", tty=False)[-1][-3:], ["ps", "relay", "https"])
+            self.assertEqual(self.node_wizard("pair")[-1][-1], "pair")
+            renew = self.node_wizard("upgrade", initialized="yes", paired="yes")
+            self.assertIn("--force-recreate", renew[-1])
+            self.assertEqual(install.read_node_env(path), cfg)
+
+    def test_custom_https_interactive_install_and_validation(self):
+        cert, key = (self.home / "chain.pem").as_posix(), (self.home / "server.key").as_posix()
+        args = ["node", "--ip", "10.3.0.7", "--domain", "relay.example.org"]
+        for extra in (["--https-port", "0"], ["--https-port", "65536"], ["--tls-cert", cert],
+                      ["--https-port", "8443", "--private-http"], ["--https-port", "8443", "--port", "8443"],
+                      ["--https-port", "8443", "--tls-cert", cert + "\nX=1", "--tls-key", key]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.node_wizard(*args, *extra)
+        with self.assertRaises(SystemExit):
+            self.node_wizard("install", "--https-port", "18090")
+        with patch.object(install, "verify_node_tls"), patch.object(install, "check_node_https"):
+            self.node_wizard(*args, "--https-port", "443", "--dry-run", tty=False)
+            self.assertFalse((self.home / "node.env").exists())
+            calls = self.node_wizard("node", responses=["4", "relay.example.org", "10.3.0.7", "8443", cert, key])
+            self.assertEqual(calls[-1][-1], "pair")
+            self.assertLess(next(i for i, cmd in enumerate(calls) if "validate" in cmd),
+                            next(i for i, cmd in enumerate(calls) if "up" in cmd))
+            cfg = install.read_node_env(self.home / "node.env")
+            self.assertEqual(cfg["EVA_TLS_CERT"], cert)
+            self.assertEqual(cfg["EVA_TLS_KEY"], key)
+            self.assertEqual(cfg["EVA_PUBLIC_URL"], "https://relay.example.org:8443")
+            self.assertEqual(install.tls_node_config("10.3.0.7", 443, "relay.example.org", cert, key)
+                             ["EVA_PUBLIC_URL"], "https://relay.example.org")
+
+    def test_generic_node_domain_port(self):
+        for value in ("relay.example.org:0", "relay.example.org:65536", "relay.example.org:",
+                      "relay.example.org:1234/api", "relay.example.org:88?bad", "https://user@relay.example.org",
+                      "http://relay.example.org:1234", "relay.example.org:5555:2345"):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.node_wizard("node", "--domain", value, "--ip", "10.3.0.7", "--dry-run")
+        with self.assertRaisesRegex(SystemExit, "不一致"):
+            self.node_wizard("node", "--domain", "relay.example.org:2443", "--https-port", "6443")
+        self.node_wizard("node", "--domain", "https://relay.example.org:443/", "--dry-run")
+        self.node_wizard("node", "--proxy-url", "relay.example.org:9443", "--dry-run")
+        with patch.object(install, "verify_node_tls") as check, patch.object(install, "check_node_https"):
+            for port in (1234, 2443, 65535):
+                self.node_wizard("node", "--domain", f"BRANCH.example.org:{port}", "--ip", "10.3.0.7",
+                                 "--dry-run", tty=False)
+                cfg = check.call_args.args[0]
+                self.assertEqual(cfg["EVA_PUBLIC_URL"], f"https://branch.example.org:{port}")
+                self.assertEqual(cfg["EVA_TLS_PORT"], str(port))
+            self.node_wizard("node", responses=["1", "relay.example.org:7443", "10.3.0.7",
+                             (self.home / "cert.pem").as_posix(), (self.home / "key.pem").as_posix()])
+        self.assertEqual(install.read_node_env(self.home / "node.env")["EVA_PUBLIC_URL"],
+                         "https://relay.example.org:7443")
+
+    @unittest.skipUnless(shutil.which("openssl") and shutil.which("curl"), "needs OpenSSL and curl")
+    def test_node_certificate_matches_name_key_and_trust(self):
+        cert, key = self.home / "chain.pem", self.home / "key.pem"
+        ensure_self_signed_tls(cert, key, ("relay.example.org",))
+        other = self.home / "other.pem"
+        ensure_self_signed_tls(self.home / "other.crt", other, ("other.example.org",))
+        cfg = install.tls_node_config("10.3.0.7", 18090, "relay.example.org", cert.as_posix(), key.as_posix())
+        with patch.dict(os.environ, SSL_CERT_FILE=str(cert)):
+            install.verify_node_tls(cfg)
+            with self.assertRaisesRegex(ValueError, "验证失败"):
+                install.verify_node_tls(dict(cfg, EVA_TLS_DOMAIN="other.example.org"))
+            with self.assertRaisesRegex(ValueError, "匹配"):
+                install.verify_node_tls(dict(cfg, EVA_TLS_KEY=str(other)))
+        with patch.dict(os.environ, SSL_CERT_FILE=str(self.home / "other.crt")), self.assertRaises(ValueError):
+            install.verify_node_tls(cfg)
+        with patch.object(install, "capture", return_value='{"status":"ok"}') as capture:
+            install.check_node_https(cfg)
+            self.assertIn("relay.example.org:18090:10.3.0.7", capture.call_args.args)
+            self.assertEqual(capture.call_args.args[-1], "https://relay.example.org:18090/health")
+            self.assertNotIn("-k", capture.call_args.args)
+            capture.return_value = "{}"
+            with self.assertRaisesRegex(ValueError, "健康检查"):
+                install.check_node_https(cfg)
 
     def test_node_rejects_mixed_state_or_insecure_endpoints(self):
         for args in [("--private-http", "--ip", "0.0.0.0"), ("--private-http", "--ip", "203.0.113.5"),
@@ -482,6 +593,25 @@ class FullInstall(unittest.TestCase):
                 with self.subTest(url=url):
                     capture.return_value = url
                     self.assertIsNone(install.checkout_channel())
+
+    def test_gitee_checkout_selects_only_its_matching_release_profile(self):
+        checkout = self.home / "source"
+        (checkout / ".git").mkdir(parents=True)
+        (checkout / ".git/config").touch()
+        (checkout / "deploy").mkdir()
+        profile = dict(provider="gitee", repository="team/Project", publicKey=base64.b64encode(bytes(32)).decode())
+        channels = [{**profile, "provider": "github"}, profile]
+        (checkout / "deploy/release-channels.json").write_text(json.dumps(channels))
+        with patch.object(install, "ROOT", checkout), patch.object(install, "capture") as capture:
+            gitee = "git@gitee.com"
+            for url in ("https://gitee.com/team/project.git", f"{gitee}:team/Project.git",
+                        f"ssh://{gitee}/team/Project.git"):
+                capture.return_value = url
+                self.assertEqual(json.loads(install.checkout_channel()), profile)
+            for url in ("http://gitee.com/team/Project", "https://gitee.com/other/Project",
+                        "https://gitee.com.example.org/team/Project", "https://user@gitee.com/team/Project"):
+                capture.return_value = url
+                self.assertIsNone(install.checkout_channel())
 
     def test_checkout_default_is_scoped_and_editable_after_first_install(self):
         flags = ["--ip", "10.0.3.4", "--network", "10.0.3.0/24", "--private-http", "--no-memory"]

@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 
+from . import __version__, node_update
 from .crypto import sha256_hex
 from .remote_relay_store import ApiError, RemoteRelayStore, valid_account_name
 
@@ -58,13 +59,28 @@ def pair(store: RemoteRelayStore, body: dict) -> dict:
         db.executemany("INSERT OR REPLACE INTO relay_settings(key,value) VALUES(?,?)", (
             ("node_id", node_id), ("node_manager_hash", sha256_hex(token)),
         ))
-    return {"node_id": node_id, "management_token": token, "account": data["account"]}
+    return {"node_id": node_id, "management_token": token, "account": data["account"],
+            "node_version": __version__, "node_update": node_update.status()}
+
+
+def _manager_id(db: sqlite3.Connection, auth: str) -> str:
+    if not auth.startswith("Bearer ") or not _SECRET.fullmatch(auth[7:]):
+        raise ApiError("AUTH_REQUIRED", 401)
+    settings = dict(db.execute("SELECT key,value FROM relay_settings WHERE key IN ('node_id','node_manager_hash')"))
+    if not settings.get("node_id") or not hmac.compare_digest(sha256_hex(auth[7:]), settings.get("node_manager_hash", "")):
+        raise ApiError("AUTH_INVALID", 401)
+    return settings["node_id"]
+
+
+def update(store: RemoteRelayStore, auth: str, body: dict) -> dict:
+    # Serialize enqueueing with unpair/rekey. Polls should not take a write lock.
+    with (store.db.connect() if body.get("action") == "status" else store.db.transaction()) as db:
+        node_id = _manager_id(db, auth)
+        return {"node_id": node_id, **node_update.request(body)}
 
 
 def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
     """Apply the Hub's complete Host allowlist, optionally granting one Host enrollment."""
-    if not auth.startswith("Bearer ") or not _SECRET.fullmatch(auth[7:]):
-        raise ApiError("AUTH_REQUIRED", 401)
     allowed = body.get("allowed_device_ids")
     request = body.get("request_device_id")
     force = body.get("force", False)
@@ -76,9 +92,7 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
         raise ApiError("INVALID_MESSAGE")
     disconnected = []
     with store.db.transaction() as db:
-        settings = dict(db.execute("SELECT key,value FROM relay_settings WHERE key IN ('node_id','node_manager_hash')"))
-        if not hmac.compare_digest(sha256_hex(auth[7:]), settings.get("node_manager_hash", "")):
-            raise ApiError("AUTH_INVALID", 401)
+        node_id = _manager_id(db, auth)
         # Include undelivered codes in the reconciliation, even if the Host
         # has never reached the relay. A revoked grant cannot be redeemed later.
         linked = db.execute("""SELECT hub_device_id,device_id FROM relay_devices
@@ -104,6 +118,7 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
             grant = store.issue_register_code(request, conn=db)
     for device_id in disconnected:
         store.on_invalidate(device_id)
-    return {"node_id": settings["node_id"], "register_code": grant.get("code", ""),
+    return {"node_id": node_id, "node_version": __version__, "node_update": node_update.status(),
+            "register_code": grant.get("code", ""),
             "expires_at": grant.get("expires_at", 0), "registered": registered,
             "registered_device_ids": sorted(registered_ids)}

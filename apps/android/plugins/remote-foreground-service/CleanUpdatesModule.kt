@@ -160,7 +160,7 @@ class CleanUpdatesModule(private val context: ReactApplicationContext) : ReactCo
         putString("versionName", value.versionName)
         putDouble("versionCode", value.versionCode.toDouble())
         putString("releaseNotes", when {
-          offer.direct != null -> if (offer.profile?.github == true) "GitHub Release" else "Gitea Release"
+          offer.direct != null -> offer.profile!!.label + " Release"
           offer.profile != null -> "EVA Hub · " + value.releaseNotes
           else -> value.releaseNotes
         })

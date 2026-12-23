@@ -1,4 +1,4 @@
-"""Anonymous stable releases from one configured GitHub or Gitea repository.
+"""Anonymous stable releases from a configured GitHub, Gitee or Gitea repository.
 
 The caller authenticates the manifest and checks its artifact digests before
 installing. Neither release descriptions nor asset URLs select a download host.
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 _MAX_INDEX = 2 << 20
 _MAX_ASSET = 512 << 20
 _GITHUB = "https://github.com"
+_GITEE = "https://gitee.com"
 _GITHUB_CDNS = {
     "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com"
 }
@@ -95,13 +96,17 @@ def _gitea_origin(value: str) -> bool:
         return False
 
 
-def _github_redirect(location: str) -> str:
+def _cdn_redirect(location: str, hosts: set[str], prefix: str) -> str:
     if len(location) <= 8192 and not re.search(r"[^\x21-\x7e]|[\\#]", location):
         url = urlsplit(location)
-        if (url.scheme == "https" and url.netloc in _GITHUB_CDNS
-                and url.path.startswith("/") and not url.path.startswith("//")):
+        if (url.scheme == "https" and url.netloc in hosts
+                and url.path.startswith(prefix) and not url.path.startswith("//")):
             return location
     raise ReleaseError("Untrusted release redirect.")
+
+
+def _gitee_redirect(location: str) -> str:
+    return _cdn_redirect(location, {"foruda.gitee.com"}, "/attach_file/")
 
 
 def _transfer_budget(size: int | None) -> float:
@@ -141,12 +146,12 @@ def _copy(response: urllib3.HTTPResponse, target: BinaryIO, size: int | None, de
 @dataclass(frozen=True)
 class ReleaseAsset:
     size: int
-    github_id: int | None = None
+    asset_id: int | None = None
 
     def __post_init__(self) -> None:
-        if (self.github_id is not None and
-                (type(self.github_id) is not int or not 0 < self.github_id < 2**63)):
-            raise ReleaseError("Invalid GitHub asset ID.")
+        if (self.asset_id is not None and
+                (type(self.asset_id) is not int or not 0 < self.asset_id < 2**63)):
+            raise ReleaseError("Invalid release asset ID.")
 
 
 @dataclass(frozen=True)
@@ -160,12 +165,16 @@ class GitReleases:
             raise ReleaseError("Expected a repository in owner/name format.")
         if self.provider == "github" and self.server in ("", _GITHUB, _GITHUB + "/"):
             return
+        if self.provider == "gitee" and self.server == "":
+            return
         if self.provider == "gitea" and _gitea_origin(self.server):
             return
         raise ReleaseError("Invalid release provider or server origin.")
 
     @property
     def origin(self) -> str:
+        if self.provider == "gitee":
+            return _GITEE
         return _GITHUB if self.provider == "github" else self.server.rstrip("/")
 
     def _get(self, url: str, target: BinaryIO, size: int | None = None) -> None:
@@ -189,9 +198,11 @@ class GitReleases:
                         if response.status == 200:
                             _copy(response, target, size, deadline)
                             return
-                        if (self.provider == "github" and size is not None and hop < 2
+                        if (self.provider in ("github", "gitee") and size is not None and hop < 2
                                 and response.status in (301, 302, 303, 307, 308)):
-                            url = _github_redirect(response.headers.get("Location", ""))
+                            location = response.headers.get("Location", "")
+                            url = (_gitee_redirect(location) if self.provider == "gitee"
+                                   else _cdn_redirect(location, _GITHUB_CDNS, "/"))
                             continue
                         raise ReleaseError(f"Release request failed (HTTP {response.status}).")
         except ReleaseError:
@@ -201,15 +212,59 @@ class GitReleases:
         except (OSError, urllib3.exceptions.HTTPError, ValueError):
             raise ReleaseError("Release request failed.") from None
 
+    def _gitee_assets(self, release_id: int, tag: str) -> dict[str, ReleaseAsset]:
+        # The release index mixes source archives and attachments and omits sizes.
+        # Use the documented attachment listing for the exact release, never HEAD
+        # an untrusted URL or guess an artifact size.
+        if type(release_id) is not int or not 0 < release_id < 2**63:
+            raise ValueError
+        api = f"{_GITEE}/api/v5/repos/{self.repository}/releases/{release_id}/attach_files"
+        # Gitee can canonicalize the casing of owner/repository, but the tag
+        # and file name must still match the release exactly.
+        repository = f"{_GITEE}/{self.repository}".lower()
+        assets: dict[str, ReleaseAsset] = {}
+        ids = set()
+        for page in range(1, 12):
+            body = BytesIO()
+            self._get(f"{api}?page={page}&per_page=100", body)
+            rows = json.loads(body.getvalue(), object_pairs_hook=unique_fields)
+            if not isinstance(rows, list) or len(rows) > 100 or len(assets) + len(rows) > 1024:
+                raise ValueError
+            for entry in rows:
+                name = validate_asset_name(entry["name"])
+                size, asset_id = entry["size"], entry["id"]
+                repo, _, asset = entry["browser_download_url"].partition("/releases/download/")
+                if (not repo.isascii() or repo.lower() != repository or asset != f"{tag}/{name}" or name in assets
+                        or type(size) is not int or not 0 < size <= _MAX_ASSET
+                        or asset_id is None or asset_id in ids):
+                    raise ValueError
+                assets[name] = ReleaseAsset(size, asset_id)
+                ids.add(asset_id)
+            if len(rows) < 100:
+                if not assets:
+                    raise ValueError
+                return assets
+        raise ValueError
+
     def release(self, pinned_tag: str | None = None) -> tuple[str, dict[str, ReleaseAsset]]:
-        api = "https://api.github.com" if self.provider == "github" else self.origin + "/api/v1"
+        api = {"github": "https://api.github.com", "gitee": _GITEE + "/api/v5",
+               "gitea": self.origin + "/api/v1"}[self.provider]
         path = f"/repos/{self.repository}/releases"
         data = BytesIO()
         endpoint = "latest" if pinned_tag is None else f"tags/{validate_tag(pinned_tag)}"
         self._get(f"{api}{path}/{endpoint}", data)
         try:
-            obj = json.loads(data.getvalue())
-            if not isinstance(obj, dict) or obj.get("draft") is not False or obj.get("prerelease") is not False:
+            obj = json.loads(data.getvalue(), object_pairs_hook=unique_fields)
+            if not isinstance(obj, dict) or obj.get("prerelease") is not False:
+                raise ValueError
+            tag = validate_tag(obj["tag_name"])
+            if pinned_tag is not None and tag != pinned_tag:
+                raise ValueError
+            if self.provider == "gitee":
+                if obj.get("draft", False) is not False:
+                    raise ValueError
+                return tag, self._gitee_assets(obj["id"], tag)
+            if obj.get("draft") is not False:
                 raise ValueError
             # Gitea can advertise its canonical hostname even when contacted
             # through another LAN address. Verify repository identity by path.
@@ -219,9 +274,6 @@ class GitReleases:
                     or link.query or link.fragment
                     or (self.provider == "github" and (link.scheme, link.netloc) != ("https", "api.github.com"))
                     or not re.fullmatch(re.escape(prefix) + r"/[0-9]+", link.path, re.IGNORECASE | re.ASCII)):
-                raise ValueError
-            tag = validate_tag(obj["tag_name"])
-            if pinned_tag is not None and tag != pinned_tag:
                 raise ValueError
             entries = obj["assets"]
             if not isinstance(entries, list) or not entries or len(entries) > 1024:
@@ -234,6 +286,8 @@ class GitReleases:
                     raise ValueError
                 assets[name] = ReleaseAsset(size, entry.get("id") if self.provider == "github" else None)
             return tag, assets
+        except ReleaseError:
+            raise
         except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
             raise ReleaseError("Invalid stable release metadata.") from None
 
@@ -243,8 +297,12 @@ class GitReleases:
         validate_asset_name(name)
         if type(size) is not int or not 0 < size <= _MAX_ASSET:
             raise ReleaseError("Invalid release attachment size.")
-        if self.provider == "github" and asset.github_id is not None:
-            url = f"https://api.github.com/repos/{self.repository}/releases/assets/{asset.github_id}"
+        if self.provider == "github" and asset.asset_id is not None:
+            url = f"https://api.github.com/repos/{self.repository}/releases/assets/{asset.asset_id}"
+        elif self.provider == "gitee":
+            if asset.asset_id is None:
+                raise ReleaseError("Missing Gitee attachment ID.")
+            url = f"{_GITEE}/{self.repository}/attach_files/{asset.asset_id}/download/{name}"
         else:
             url = f"{self.origin}/{self.repository}/releases/download/{tag}/{name}"
         if isinstance(dest, BytesIO):

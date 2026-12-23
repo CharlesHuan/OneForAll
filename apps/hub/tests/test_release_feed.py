@@ -204,9 +204,9 @@ class TestReleaseFeed(unittest.TestCase):
                     self.stage(**source)
                 self.assertFalse((self.root / str(self.count)).exists())
 
-    def test_same_binaries_two_sources_and_no_legacy_metadata(self):
+    def test_same_binaries_three_sources_and_no_legacy_metadata(self):
         caches = set()
-        for client in (self.github, self.home):
+        for client in (self.github, self.home, GitReleases("gitee", self.github.repository)):
             self.stage(client, source_url=SOURCE_URL, source_commit=SOURCE_COMMIT)
             feed = self.load()
             caches.add(feed.cache)
@@ -226,7 +226,17 @@ class TestReleaseFeed(unittest.TestCase):
             })
             self.assertEqual(feed.apk_path.read_bytes(), self.apk.read_bytes())
             self.assertEqual((feed.current / "EVA-Hub-Connect.exe").read_bytes(), b"tray")
-        self.assertEqual(len(caches), 2)
+        self.assertEqual(len(caches), 3)
+
+    def test_gitee_hub_release_is_signed_and_bound_to_the_provider(self):
+        self.stage(GitReleases("gitee", self.github.repository), hub_commit=SOURCE_COMMIT)
+        profile = json.loads(self.config.read_bytes())
+        self.assertEqual(fetch_hub_release(profile)["commit"], SOURCE_COMMIT)
+        with self.assertRaisesRegex(ValueError, "Invalid Hub release"):
+            fetch_hub_release({**profile, "provider": "github"})
+        (self.assets / "hub.json.sig").write_bytes(bytes(64))
+        with self.assertRaisesRegex(ValueError, "Untrusted"):
+            fetch_hub_release(profile)
 
     def test_repeated_checks_skip_payloads_and_offline_http_reads_never_contact_remote(self):
         feed = self.first_install()

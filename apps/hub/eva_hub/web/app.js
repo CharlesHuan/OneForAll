@@ -146,6 +146,7 @@ function clearVaultReveal() {
 
 function enterAuthScreen(mode) {
   clearVaultReveal();
+  nodeJobs.clear();
   state.confirmAction = null;
   $('dlg-confirm').close();
   $('dlg-handoff').close();
@@ -964,6 +965,113 @@ $('node-form').onsubmit = async event => {
   finally { $('node-save').disabled = false; }
 };
 
+// Poll only a running check or upgrade. Re-rendering the remote list must
+// neither send another command nor start an extra polling loop.
+const nodeJobs = new Map();
+const nodeBusy = info => ['checking', 'updating'].includes(info.state);
+function nodeUpdateMessage(info) {
+  const step = {
+    queued: '等待节点处理', checking: '检查正式版', verifying: '验证签名', fetching: '获取源码',
+    building: '构建镜像', backup: '备份数据', switching: '重启节点', health: '检查节点健康状态', rollback: '恢复原版本',
+  }[info.stage];
+  if (info.stage === 'expired') return '检查结果已过期，请重新检查。';
+  if (info.stage === 'timeout') return '节点处理超时，请核对节点状态。';
+  if (info.state === 'legacy' || info.state === 'disabled') {
+    const reason = info.state === 'legacy' ? '旧节点未提供更新接口。' : '节点更新器尚未启用。';
+    return reason + '在支持 systemd 的节点上更新源码，核对发布源，再运行一次 sudo bash scripts/install.sh upgrade。';
+  }
+  if (nodeBusy(info)) return (step || (info.state === 'checking' ? '正在检查更新' : '正在升级')) + '…';
+  return ({
+    failed: (step || '更新') + '失败，请检查节点的发布源与服务状态。',
+    rolled_back: '升级失败，已恢复原版本。', succeeded: '升级成功', current: '已是最新版',
+    available: '可升级', idle: '等待检查',
+  })[info.state] || '尚未获取版本';
+}
+
+async function runNodeUpdate(node, action, version) {
+  const id = node.realm_id;
+  const job = nodeJobs.get(id);
+  if (!job || job.running) return;
+  const upgrading = action === 'upgrade' || job.info.state === 'updating';
+  const deadline = Date.now() + (upgrading ? 30 * 60 : 3 * 60) * 1000;
+  job.running = true;
+  job.error = '';
+  if (action !== 'status') job.info = {...job.info, state: upgrading ? 'updating' : 'checking', stage: ''};
+  job.draw();
+  try {
+    while (nodeJobs.get(id) === job && !$('workspace').hidden && !$('view-remote').hidden) {
+      const body = {realm_id: id};
+      if (action === 'upgrade') Object.assign(body, {version, confirm: true});
+      try {
+        const result = await api('/api/admin/remote/nodes/' + action, body);
+        if (nodeJobs.get(id) !== job) return;
+        job.info = result.update;
+        job.error = '';
+        if (!nodeBusy(job.info)) {
+          if (upgrading && job.info.state === 'succeeded') showToast(node.name + ' 升级成功');
+          return;
+        }
+      } catch (error) {
+        if (nodeJobs.get(id) !== job) return;
+        // The node's own container can be unavailable during a switch. Only
+        // re-read status, never submit an upgrade a second time.
+        if (!upgrading || action !== 'status') {
+          job.error = error.message || '节点请求失败，请检查网络。';
+          return;
+        }
+        job.error = '等待节点重新连接…';
+      }
+      if (Date.now() >= deadline) {
+        job.error = '等待超时，请重新获取节点状态。';
+        return;
+      }
+      job.draw();
+      action = 'status';
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      if (document.hidden) break;
+    }
+  } finally {
+    job.running = false;
+    job.draw();
+  }
+}
+
+function nodeUpdatePanel(node) {
+  const panel = el('div', 'node-update');
+  const versions = el('strong');
+  const status = el('p', 'sub');
+  status.setAttribute('role', 'status');
+  const buttons = el('div', 'btn-group');
+  const check = el('button', 'sm', '检查更新');
+  const upgrade = el('button', 'sm primary', '升级');
+  buttons.append(check, upgrade);
+  panel.append(versions, status, buttons);
+  const job = nodeJobs.get(node.realm_id) || {};
+  nodeJobs.set(node.realm_id, job);
+  if (!job.running) job.info = node.update || {};
+  job.draw = () => {
+    const u = job.info;
+    versions.textContent = '当前 ' + (u.version ? 'v' + u.version : '未上报') + ' · 最新 ' + (u.latest ? 'v' + u.latest : '—');
+    status.textContent = job.error || nodeUpdateMessage(u);
+    status.className = 'sub' + (job.error || ['failed', 'rolled_back'].includes(u.state) ? ' node-error' : '');
+    check.textContent = job.running ? (u.state === 'checking' ? '正在检查…' : '处理中…') :
+      (job.error && nodeBusy(u) ? '刷新状态' : '检查更新');
+    check.disabled = !!job.running;
+    upgrade.disabled = !!job.running || !!job.error || !u.can_upgrade;
+  };
+  check.onclick = () => runNodeUpdate(node, nodeBusy(job.info) ? 'status' : 'check');
+  upgrade.onclick = () => {
+    if (upgrade.disabled) return;
+    const {version, latest} = job.info;
+    askConfirm('升级「' + node.name + '」至 v' + latest + '？',
+      '当前版本 v' + version + '。节点将重启，经过该节点的远控会短暂断开。请先结束相关任务。',
+      false, () => runNodeUpdate(node, 'upgrade', latest));
+  };
+  job.draw();
+  if (nodeBusy(job.info) && !job.error && !job.running && !document.hidden) runNodeUpdate(node, 'status');
+  return panel;
+}
+
 function nodeRow(node) {
   const row = el('div', 'remote-route');
   const info = el('div');
@@ -1006,7 +1114,8 @@ function nodeRow(node) {
     }
   });
   actions.append(add, sync, renew, remove);
-  row.append(info, el('p', 'sub', node.synced_at ? '上次同步 ' + new Date(node.synced_at * 1000).toLocaleString() : '等待首次同步'), actions);
+  info.append(el('p', 'sub', node.synced_at ? '上次同步 ' + fmtTime(node.synced_at) : '等待首次同步'));
+  row.append(info, nodeUpdatePanel(node), actions);
   return row;
 }
 
@@ -1025,6 +1134,9 @@ async function loadRemote() {
     renderRelay(relay, routes);
     $('node-panel').hidden = managed && !nodes.length;
     $('node-add').hidden = managed;
+    for (const id of nodeJobs.keys()) {
+      if (!nodes.some(n => n.realm_id === id)) nodeJobs.delete(id);
+    }
     $('node-list').replaceChildren(...nodes.map(nodeRow));
     $('btn-new-route').hidden = managed;
     if (managed) $('btn-relay-route').hidden = true;
@@ -2445,12 +2557,13 @@ function hubNotice(badge, message, level = 'muted') {
   $('hub-update-badge').textContent = badge;
   $('hub-update-state').textContent = message;
 }
+const releaseProviders = new Map([['github', 'GitHub'], ['gitee', 'Gitee'], ['gitea', 'Gitea']]);
 function showHubSetup(info, busy) {
   const setup = info.setup || (info.enabled ? 'ready' : 'unavailable');
   const source = info.source || {};
   const confirm = !busy && !info.enabled && setup === 'confirm' &&
-    ['github', 'gitea'].includes(source.provider) && source.repository &&
-    (source.provider === 'github' || source.server) &&
+    releaseProviders.has(source.provider) && source.repository &&
+    (source.provider !== 'gitea' || source.server) &&
     /^[a-f0-9]{64}$/i.test(source.fingerprint) && /^[a-f0-9]{64}$/i.test(source.digest);
   $('hub-update-setup').hidden = busy || setup !== 'unavailable';
   $('hub-trust-panel').hidden = hubTrust.hidden = !confirm;
@@ -2464,7 +2577,7 @@ function showHubSetup(info, busy) {
   };
   hubTrust.onclick = null;
   if (confirm) {
-    $('hub-trust-provider').textContent = (source.provider === 'github' ? 'GitHub' : 'Gitea') + ' 发布仓库';
+    $('hub-trust-provider').textContent = releaseProviders.get(source.provider) + ' 发布仓库';
     $('hub-trust-repo').textContent = releaseURL(source);
     $('hub-trust-fingerprint').textContent = source.fingerprint;
     // Bind confirmation to exactly the source shown, not a later refresh.
@@ -2503,7 +2616,7 @@ function showHubStatus(info) {
     if (job.state === 'failed' && hubTrustErrors[job.stage]) {
       hubNotice('尚未信任', hubTrustErrors[job.stage], 'danger');
     } else if (info.setup === 'missing') {
-      hubNotice('待配置', '更新器已安装。先配置 GitHub 或 Gitea 发布源，再核对并信任签名。');
+      hubNotice('待配置', '更新器已安装。先配置 GitHub、Gitee 或 Gitea 发布源，再核对并信任签名。');
     } else if (info.setup === 'unsigned') {
       hubNotice('需签名', '当前配置没有验签公钥。请导入带签名验证信息的发布配置。', 'warn');
     } else if (info.setup === 'confirm') {
@@ -2636,9 +2749,10 @@ function releaseRepository(value) {
   let url;
   try { url = new URL(value); } catch { throw new Error(message); }
   const repository = match[1].replace(/\.git$/, '');
-  if (url.hostname === 'github.com') {
-    if (url.origin !== 'https://github.com') throw new Error('GitHub 仓库请使用 https://github.com。');
-    return { provider: 'github', repository };
+  if (url.hostname === 'github.com' || url.hostname === 'gitee.com') {
+    const provider = url.hostname === 'github.com' ? 'github' : 'gitee';
+    if (url.origin !== 'https://' + url.hostname) throw new Error('请使用 https://' + url.hostname + '。');
+    return { provider, repository };
   }
   if (url.port === '0') throw new Error(message);
   if (url.protocol === 'http:' && !/^(\d+\.){3}\d+$|^\[[0-9a-f:]+\]$/.test(url.hostname)) {
@@ -2665,7 +2779,8 @@ function releaseTrust(data) {
 
 function releaseURL(source) {
   if (!source.repository) return '';
-  return (source.server || 'https://github.com').replace(/\/$/, '') + '/' + source.repository;
+  const origin = source.server || (source.provider === 'gitee' ? 'https://gitee.com' : 'https://github.com');
+  return origin.replace(/\/$/, '') + '/' + source.repository;
 }
 
 function readReleaseProfile(data) {
@@ -2836,7 +2951,7 @@ function renderDownloads(result, refreshed) {
   if (!['ready', 'syncing', 'empty', 'failed', 'disabled', 'invalid', 'unconfigured'].includes(phase)) {
     throw new Error('Invalid release state');
   }
-  const source = provider === 'github' ? 'GitHub' : provider === 'gitea' ? 'Gitea' : '';
+  const source = releaseProviders.get(provider);
   const editable = result.editable === true && phase !== 'disabled';
   $('release-source').textContent = [source || '未指定发布源', result.repository, tag ? 'Tag ' + tag : ''].filter(Boolean).join(' · ');
   for (const key of ['client', 'android']) renderPackage(key, result[key], phase);
@@ -2877,7 +2992,7 @@ function renderDownloads(result, refreshed) {
         '发布源配置无效，请检查挂载到容器的 /config/updates.json 和读取权限。') + retained, 'error');
       break;
     case 'unconfigured':
-      downloadMessage((editable ? '点击「从 Git 刷新」配置 GitHub 或 Gitea 发布源，获取双端安装包。' :
+      downloadMessage((editable ? '点击「从 Git 刷新」配置 GitHub、Gitee 或 Gitea 发布源，获取双端安装包。' :
         '发布源由服务器管理，请检查容器中的 /config/updates.json。') + retained, 'warn');
       break;
   }

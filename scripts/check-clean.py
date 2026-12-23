@@ -20,7 +20,9 @@ TOP = ['.gitignore', '.npmrc', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace
        'apps/host/package-lock.json', 'apps/relay/Dockerfile', 'apps/relay/.dockerignore',
        'apps/hub/Dockerfile', 'apps/hub/Dockerfile.dockerignore', 'apps/hub/run.py',
        'apps/hub/requirements.txt', 'deploy/hub.env.example', 'deploy/routes.example.json',
-       'deploy/compose.yaml', 'deploy/Caddyfile', 'deploy/.env.example', 'deploy/release-channels.json']
+       'deploy/compose.yaml', 'deploy/Caddyfile', 'deploy/compose.node-tls.yaml', 'deploy/Caddyfile.node-tls',
+       'deploy/compose.node-updater.yaml',
+       'deploy/.env.example', 'deploy/release-channels.json']
 IGNORE = {'node_modules', 'dist', 'generated', 'build', '.expo', '.cxx', '.gradle', '__pycache__'}
 FORBIDDEN = {'.keystore', '.p12', '.jks', '.pem', '.cer', '.der', '.crt', '.key', '.planet', '.moon',
              '.dpapi', '.aab', '.apk', '.idsig', '.env', '.kdbx', '.rar', '.zip', '.vault', '.map', '.log', '.sqlite', '.db', '.sqlite3', '.pfx', '.pyc', '.tar', '.tgz'}
@@ -163,6 +165,10 @@ def main():
         raise ValueError("Required deployment files are missing")
     for f in files:inspect(f.relative_to(ROOT).as_posix(),f.read_bytes(),True)
     print(f'Source selection: {len(files)} files')
+    versions = [re.findall(r'^__version__ = "([0-9]+[.][0-9]+[.][0-9]+)"$', (ROOT / name).read_text("utf8"), re.M)
+                for name in ("apps/hub/eva_hub/__init__.py", "apps/relay/relay/__init__.py")]
+    if len(versions[0]) != 1 or versions[0] != versions[1]:
+        raise ValueError("Hub and relay must match the version in the shared signed release")
     config=json.loads((ROOT/'apps/android/app.json').read_text(encoding='utf-8'))['expo']
     if config['android']['package']!='app.eva.remote.clean' or config['scheme']!='evaclean' or config['android']['allowBackup']:
         raise ValueError('unexpected Android identity or backup enabled')

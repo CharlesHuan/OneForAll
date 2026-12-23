@@ -226,7 +226,7 @@ class HubRuntime:
             if parse_profile(profile)["provider"] == "disabled":
                 raise ValueError
         except (ValueError, RecursionError):
-            raise ValueError("请检查 GitHub 或 Gitea 仓库、验签公钥或固定版本的清单摘要。") from None
+            raise ValueError("请检查 GitHub、Gitee 或 Gitea 仓库、验签公钥或固定版本的清单摘要。") from None
         self.refresh_releases(profile=profile, ip=ip)
 
     def trust_release_source(self, selection: dict) -> str:

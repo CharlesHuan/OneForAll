@@ -22,11 +22,11 @@ namespace EvaHub.Remote
         const string Source = "/api/releases/source";
         const string Refresh = "/api/releases/manifest?refresh=1";
         readonly string hub, pin, repository, origin, api;
-        readonly bool github;
+        readonly bool github, gitee;
         readonly Map profile;
         readonly Dictionary<string, Map> assets = new Dictionary<string, Map>(StringComparer.Ordinal);
         string tag;
-        internal string Description { get { return (github ? "GitHub" : "Gitea") + " · " + tag; } }
+        internal string Description { get { return (github ? "GitHub" : gitee ? "Gitee" : "Gitea") + " · " + tag; } }
 
         sealed class Offline : Exception { }
         static void Require(bool ok)
@@ -61,7 +61,7 @@ namespace EvaHub.Remote
                 (b[0] == 100 && b[1] >= 64 && b[1] < 128);
         }
 
-        GitRelease(string hub, string pin, Map settings)
+        internal GitRelease(string hub, string pin, Map settings)
         {
             this.hub = hub;
             this.pin = pin;
@@ -74,10 +74,16 @@ namespace EvaHub.Remote
             Require(Regex.IsMatch(repository, @"\A" + Part + "/" + Part + @"\z"));
             string server = settings.Text("server").TrimEnd('/');
             github = settings.Text("provider") == "github";
+            gitee = settings.Text("provider") == "gitee";
             if (github)
             {
                 Require(server == "" || server == "https://github.com");
                 origin = "https://github.com";
+            }
+            else if (gitee)
+            {
+                Require(!settings.ContainsKey("server"));
+                origin = "https://gitee.com";
             }
             else
             {
@@ -88,7 +94,8 @@ namespace EvaHub.Remote
                     url.Port > 0 && (url.Scheme == "https" || (url.Scheme == "http" && PrivateIp(url))));
                 origin = url.GetLeftPart(UriPartial.Authority);
             }
-            api = (github ? "https://api.github.com" : origin + "/api/v1") + "/repos/" + repository + "/releases";
+            api = (github ? "https://api.github.com" : origin + (gitee ? "/api/v5" : "/api/v1")) +
+                "/repos/" + repository + "/releases";
             if (settings.ContainsKey("publicKey"))
                 Require(!settings.ContainsKey("releaseTag") && !settings.ContainsKey("manifestSha256") &&
                         Convert.FromBase64String(settings.Text("publicKey")).Length == 32);
@@ -110,7 +117,21 @@ namespace EvaHub.Remote
                 status == WebExceptionStatus.ReceiveFailure || status == WebExceptionStatus.SendFailure;
         }
 
-        static byte[] Read(string url, string pinned, int limit, int timeout, bool githubAsset = false,
+        internal static string AssetRedirect(string provider, string location)
+        {
+            Uri cdn;
+            Require(Uri.TryCreate(location, UriKind.Absolute, out cdn) &&
+                location.Length <= 8192 && cdn.Scheme == "https" && cdn.IsDefaultPort &&
+                cdn.UserInfo == "" && cdn.Fragment == "" && !cdn.AbsolutePath.StartsWith("//", StringComparison.Ordinal));
+            if (provider == "gitee")
+                Require(cdn.Host == "foruda.gitee.com" && cdn.AbsolutePath.StartsWith("/attach_file/", StringComparison.Ordinal));
+            else
+                Require(provider == "github" && (cdn.Host == "release-assets.githubusercontent.com" ||
+                    cdn.Host == "objects.githubusercontent.com" || cdn.Host == "github-releases.githubusercontent.com"));
+            return cdn.AbsoluteUri;
+        }
+
+        static byte[] Read(string url, string pinned, int limit, int timeout, string assetProvider = null,
                            bool poll = false, Stream destination = null)
         {
             for (int hop = 0; ; hop++)
@@ -122,7 +143,7 @@ namespace EvaHub.Remote
                 request.Timeout = request.ReadWriteTimeout = timeout;
                 request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
                 request.ConnectionGroupName = Guid.NewGuid().ToString("N");
-                if (githubAsset) request.Accept = "application/octet-stream";
+                if (assetProvider != null) request.Accept = "application/octet-stream";
                 if (pinned == null)
                 {
                     // The tray's global certificate callback is reserved for Hub onboarding.
@@ -139,14 +160,11 @@ namespace EvaHub.Remote
                 {
                     using (var response = (HttpWebResponse)request.GetResponse())
                     {
-                        if (githubAsset && hop == 0 && (int)response.StatusCode >= 300 && (int)response.StatusCode < 400)
+                        int code = (int)response.StatusCode;
+                        if (assetProvider != null && hop == 0 &&
+                            (code == 301 || code == 302 || code == 303 || code == 307 || code == 308))
                         {
-                            Uri cdn;
-                            Require(Uri.TryCreate(response.Headers["Location"], UriKind.Absolute, out cdn) &&
-                                cdn.Scheme == "https" && cdn.IsDefaultPort && cdn.UserInfo == "" && cdn.Fragment == "" &&
-                                (cdn.Host == "release-assets.githubusercontent.com" || cdn.Host == "objects.githubusercontent.com"
-                                    || cdn.Host == "github-releases.githubusercontent.com"));
-                            url = cdn.AbsoluteUri;
+                            url = AssetRedirect(assetProvider, response.Headers["Location"]);
                             continue;
                         }
                         if (poll && response.StatusCode == HttpStatusCode.Accepted) return null;
@@ -194,7 +212,7 @@ namespace EvaHub.Remote
             var elapsed = Stopwatch.StartNew();
             while (elapsed.Elapsed.TotalSeconds < 120)
             {
-                var result = Read(address + Refresh, pin, MaxJson, 8000, false, true);
+                var result = Read(address + Refresh, pin, MaxJson, 8000, poll: true);
                 if (result != null)
                 {
                     var data = Parse(result);
@@ -297,14 +315,25 @@ namespace EvaHub.Remote
             catch (FormatException) { throw new InvalidDataException("请核对后台发布源的验签配置。"); }
         }
 
-        void ReadRelease()
+        internal void ReadRelease(Func<string, byte[]> fetch)
         {
             string expected = profile.Text("releaseTag");
-            var release = Parse(Read(api + (expected == "" ? "/latest" : "/tags/" + expected), null, MaxJson, 8000));
+            var release = Parse(fetch(api + (expected == "" ? "/latest" : "/tags/" + expected)));
             tag = release.Text("tag_name");
-            Require(false.Equals(release.Get("draft")) && false.Equals(release.Get("prerelease")) &&
+            Require(((gitee && !release.ContainsKey("draft")) || false.Equals(release.Get("draft"))) &&
+                false.Equals(release.Get("prerelease")) &&
                 ValidTag(tag) && (expected == "" || tag == expected));
             object[] files = release.Items("assets");
+            if (gitee)
+            {
+                // The release's assets include generated source archives and lack sizes.
+                // Only the attachment API supplies exact file lengths and download IDs.
+                long id = release.Number("id");
+                Require(id > 0);
+                byte[] rows = fetch(api + "/" + id + "/attach_files?per_page=100");
+                try { files = Json.ParseArray(Json.Utf8.GetString(rows)); }
+                catch { throw new InvalidDataException("Gitee 返回了无效的发布附件列表。"); }
+            }
             Require(files.Length > 0 && files.Length <= 1024);
             foreach (object value in files)
             {
@@ -312,6 +341,15 @@ namespace EvaHub.Remote
                 string name = item.Text("name");
                 Require(Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,199}\z") &&
                     item.Number("size") > 0 && !assets.ContainsKey(name));
+                if (gitee)
+                {
+                    string prefix = origin + "/" + repository;
+                    string link = item.Text("browser_download_url");
+                    Require(item.Number("id") > 0 && link.StartsWith(origin + "/", StringComparison.Ordinal) &&
+                        link.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        link.Substring(prefix.Length) == "/releases/download/" + tag + "/" + name);
+                    item["gitee_url"] = prefix + "/attach_files/" + item.Number("id") + "/download/" + name;
+                }
                 assets.Add(name, item);
             }
         }
@@ -322,16 +360,17 @@ namespace EvaHub.Remote
             if (!assets.TryGetValue(name, out item)) throw new Offline();
             long size = item.Number("size");
             Require(size <= limit && (!github || item.Number("id") > 0));
-            string url = github ? api + "/assets/" + item.Number("id") :
+            string url = github ? api + "/assets/" + item.Number("id") : gitee ? item.Text("gitee_url") :
                 origin + "/" + repository + "/releases/download/" + tag + "/" + name;
-            byte[] bytes = Read(url, null, (int)size, limit > MaxJson ? 60000 : 10000, github, false, output);
+            byte[] bytes = Read(url, null, (int)size, limit > MaxJson ? 60000 : 10000,
+                github || gitee ? profile.Text("provider") : null, destination: output);
             Require((bytes == null ? output.Position : bytes.Length) == size);
             return bytes;
         }
 
         Map Index(string kind)
         {
-            ReadRelease();
+            ReadRelease(url => Read(url, null, MaxJson, 8000));
             byte[] bytes = Asset("clients.json", 8192);
             if (profile.ContainsKey("publicKey"))
             {

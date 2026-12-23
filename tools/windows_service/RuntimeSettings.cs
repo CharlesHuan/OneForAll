@@ -26,6 +26,12 @@ namespace EvaHub.Remote
             if (result == null) throw new InvalidDataException();
             return result;
         }
+        internal static object[] ParseArray(string text)
+        {
+            var result = Serializer().DeserializeObject(text) as object[];
+            if (result == null) throw new InvalidDataException();
+            return result;
+        }
         internal static Map Read(string path)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
@@ -95,12 +101,14 @@ namespace EvaHub.Remote
     internal sealed class RuntimeSettings
     {
         internal const string Name = "EvaHubRemoteService";
-        internal const string ClientVersion = "2.5.9";
+        internal const string ClientVersion = "2.5.10";
+        // 2.5.7–2.5.9 advertise git_updates but cannot read a Gitee release.
+        internal static readonly Version GiteeSupervisorVersion = new Version(2, 5, 10);
         internal static bool NeedsGitSupervisor(Map status)
         {
             Version installed;
-            return status.Flag("manual_update") && !status.Flag("git_updates") &&
-                Version.TryParse(status.Text("client_version"), out installed) && installed < new Version(2, 5, 7);
+            return status.Flag("manual_update") && Version.TryParse(status.Text("client_version"), out installed) &&
+                installed < GiteeSupervisorVersion;
         }
         internal static readonly string ServiceRoot =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "EVAHub");

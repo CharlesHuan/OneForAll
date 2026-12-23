@@ -1,4 +1,4 @@
-"""Exercise both providers with a loopback origin. No Git credentials or external requests."""
+"""Exercise all release providers with a loopback origin. No credentials or external requests."""
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -106,6 +106,68 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ReleaseError):
                 ReleaseAsset(4, bad)
         self.assertEqual(self.dest.read_bytes(), b"file")
+
+    def test_gitee_uses_the_attachment_listing_and_ignores_generated_archives(self):
+        source = GitReleases("gitee", "Org/Releases")
+        self.assertEqual(source.origin, "https://gitee.com")
+        port = self.serve()
+        tag = self.release["tag_name"]
+        index = {"tag_name": tag, "id": 76, "prerelease": False,
+                 "assets": [{"name": "kit.zip"}, {"name": tag + ".zip"}]}
+        attachment = {"name": "kit.zip", "size": 4, "id": 57,
+                      "browser_download_url": "https://gitee.com" + self.path}
+        listing = [(200, {}, json.dumps(obj).encode()) for obj in (index, [attachment])]
+        self.replies.extend(listing * 2 + [
+            (302, {"Location": "https://foruda.gitee.com/attach_file/13/kit.zip?expires=123"}, b""),
+            (200, {"Content-Length": "4"}, b"file")])
+        with patch("urllib3.PoolManager.connection_from_host", side_effect=lambda *a, **kw:
+                   urllib3.HTTPConnectionPool("127.0.0.1", port)) as connect:
+            current, assets = source.release()
+            self.assertEqual(source.release(tag), (current, assets))
+            self.assertEqual(assets, {"kit.zip": ReleaseAsset(4, 57)})
+            source.download(current, "kit.zip", assets["kit.zip"], self.dest)
+            self.assertEqual([call.args[0] for call in connect.call_args_list],
+                             ["gitee.com"] * 5 + ["foruda.gitee.com"])
+        self.assertEqual(self.dest.read_bytes(), b"file")
+        api = "/api/v5/repos/Org/Releases/releases/"
+        files = api + "76/attach_files?page=1&per_page=100"
+        self.assertEqual([p for p, _ in self.requests],
+                         [api + "latest", files, api + "tags/" + tag, files,
+                          "/Org/Releases/attach_files/57/download/kit.zip", "/attach_file/13/kit.zip?expires=123"])
+        for _, headers in self.requests:
+            self.assertFalse({"authorization", "cookie", "proxy-authorization"} & {k.lower() for k in headers})
+
+    def test_gitee_rejects_foreign_or_ambiguous_attachments_and_unsafe_redirects(self):
+        with self.assertRaises(ReleaseError):
+            GitReleases("gitee", "org/releases", "https://example.org")
+        source = GitReleases("gitee", "org/releases")
+        port = self.serve()
+        tag = self.release["tag_name"]
+        index = {"tag_name": tag, "id": 76, "prerelease": False}
+        url = "https://gitee.com" + self.path
+        entry = {"name": "kit.zip", "size": 4, "id": 57, "browser_download_url": url}
+        with patch("urllib3.PoolManager.connection_from_host", side_effect=lambda *a, **kw:
+                   urllib3.HTTPConnectionPool("127.0.0.1", port)):
+            for change in ({"draft": True}, {"prerelease": True}, {"id": True}, {"id": "42"}):
+                self.replies.append((200, {}, json.dumps({**index, **change}).encode()))
+                with self.assertRaises(ReleaseError):
+                    source.release()
+            for rows in ([], [entry, entry], [{**entry, "size": False}], [{**entry, "id": None}],
+                         [{**entry, "browser_download_url": url.replace("/org/", "/other/")}],
+                         [{**entry, "browser_download_url": url.replace(tag, tag.upper())}],
+                         [{**entry, "browser_download_url": url + "?arg=1"}],
+                         [{**entry, "browser_download_url": url.replace("kit.zip", "Kit.zip")}]):
+                self.replies.extend((200, {}, json.dumps(o).encode()) for o in (index, rows))
+                with self.assertRaises(ReleaseError):
+                    source.release()
+            for location in ("https://foruda.gitee.com.example.org/attach_file/kit.zip",
+                             "https://foruda.gitee.com/login", "http://foruda.gitee.com/attach_file/x",
+                             "https://user@foruda.gitee.com/attach_file/x",
+                             "https://objects.githubusercontent.com/attach_file/x"):
+                self.replies.append((302, {"Location": location}, b""))
+                with self.assertRaises(ReleaseError):
+                    source.download(tag, "kit.zip", ReleaseAsset(4, 57), self.dest)
+                self.assertFalse(self.dest.exists())
 
     def test_rejects_untrusted_origins_and_path_components(self):
         for invalid in ("https://other.example.org", "http://github.com"):

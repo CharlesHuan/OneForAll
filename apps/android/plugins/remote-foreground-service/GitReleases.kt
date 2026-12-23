@@ -4,6 +4,7 @@ import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.bouncycastle.math.ec.rfc8032.Ed25519
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit
 private const val MAX_MANIFEST = 8192
 private const val GITHUB = "https://github.com"
 private const val GITHUB_API = "https://api.github.com"
+private const val GITEE = "https://gitee.com"
 private val cdn = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
 private val tagPattern = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 private val assetPattern = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}")
@@ -44,7 +46,26 @@ internal data class GitProfile(
   val key: String?, val tag: String?, val digest: String?,
 ) {
   val github get() = provider == "github"
-  val api get() = (if (github) GITHUB_API else origin + "/api/v1") + "/repos/" + repository + "/releases"
+  val gitee get() = provider == "gitee"
+  val label get() = when { github -> "GitHub"; gitee -> "Gitee"; else -> "Gitea" }
+  val api get() = when {
+    github -> GITHUB_API
+    gitee -> GITEE + "/api/v5"
+    else -> origin + "/api/v1"
+  } + "/repos/" + repository + "/releases"
+
+  fun assetRedirect(location: String): String = validate {
+    val uri = URI(location)
+    if (location.length > 8192 || uri.scheme != "https" || uri.rawFragment != null ||
+      !uri.rawPath.startsWith("/") || uri.rawPath.startsWith("//")) invalid()
+    when {
+      github -> if (uri.rawAuthority !in cdn) invalid()
+      gitee -> if (uri.rawAuthority != "foruda.gitee.com" || !uri.rawPath.startsWith("/attach_file/") ||
+        uri.normalize().rawPath != uri.rawPath) invalid()
+      else -> invalid()
+    }
+    location
+  }
 
   companion object {
     fun parse(text: String): GitProfile = validate {
@@ -59,6 +80,7 @@ internal data class GitProfile(
       val server = if (row.has("server")) row.text("server") else ""
       val origin = when (provider) {
         "github" -> if (server in setOf("", GITHUB, "$GITHUB/")) GITHUB else invalid()
+        "gitee" -> if (!row.has("server")) GITEE else invalid()
         "gitea" -> {
           if (server.length > 512 || !Regex("https?://(?:[a-zA-Z0-9.-]+|\\[[a-fA-F0-9:]+])(?::[0-9]{1,5})?/?").matches(server)) invalid()
           val trusted = CleanUpdateSource(server)
@@ -106,7 +128,7 @@ internal class GitReleases(
     }.build()
 
   private fun <T> request(
-    source: CleanUpdateSource, url: String, githubAsset: Boolean, size: Long?, apk: Boolean = false,
+    source: CleanUpdateSource, url: String, profile: GitProfile, size: Long?, apk: Boolean = false,
     read: (InputStream) -> T,
   ): T {
     var target = url
@@ -119,12 +141,8 @@ internal class GitReleases(
       call.timeout().timeout(if (apk) 420L else 20L, TimeUnit.SECONDS)
       call.execute().use { response ->
         verify(source)
-        if (hop == 0 && githubAsset && response.code in setOf(301, 302, 303, 307, 308)) {
-          val location = response.header("Location") ?: invalid()
-          val uri = validate { URI(location) }
-          if (location.length > 8192 || uri.scheme != "https" || uri.rawAuthority !in cdn ||
-            !uri.rawPath.startsWith("/") || uri.rawPath.startsWith("//") || uri.rawFragment != null) invalid()
-          target = location
+        if (hop == 0 && size != null && response.code in setOf(301, 302, 303, 307, 308)) {
+          target = profile.assetRedirect(response.header("Location") ?: invalid())
         } else {
           if (response.code != 200 || !response.header("Content-Encoding", "identity").equals("identity", true)) invalid()
           val body = response.body ?: invalid()
@@ -137,8 +155,8 @@ internal class GitReleases(
     invalid()
   }
 
-  private fun bytes(source: CleanUpdateSource, url: String, github: Boolean, size: Long? = null): ByteArray {
-    return request(source, url, github && size != null, size) { input ->
+  private fun bytes(source: CleanUpdateSource, url: String, profile: GitProfile, size: Long? = null): ByteArray {
+    return request(source, url, profile, size) { input ->
       val out = ByteArrayOutputStream()
       val buffer = ByteArray(8192)
       while (true) {
@@ -152,43 +170,63 @@ internal class GitReleases(
     }
   }
 
-  private data class Asset(val url: String, val size: Long)
+  internal data class Asset(val url: String, val size: Long)
 
-  fun check(source: CleanUpdateSource, profile: GitProfile): CleanUpdateOffer {
+  internal fun releaseIndex(profile: GitProfile, fetch: (String) -> ByteArray): Pair<String, Map<String, Asset>> {
     val endpoint = profile.api + (profile.tag?.let { "/tags/$it" } ?: "/latest")
-    val index = bytes(source, endpoint, profile.github)
-    val assets = mutableMapOf<String, Asset>()
-    val tag = validate {
-      val release = JSONObject(index.decodeToString(throwOnInvalidSequence = true))
+    val index = fetch(endpoint)
+    val release = validate { JSONObject(index.decodeToString(throwOnInvalidSequence = true)) }
+    if (release.opt("prerelease") != false ||
+      ((!profile.gitee || release.has("draft")) && release.opt("draft") != false)) invalid()
+    val tag = release.text("tag_name")
+    if (!tagPattern.matches(tag) || profile.tag != null && tag != profile.tag) invalid()
+    val entries = if (profile.gitee) {
+      // The main Gitee index lacks sizes and includes synthetic source archives.
+      val id = release.number("id")
+      if (id < 1) invalid()
+      val rows = fetch(profile.api + "/$id/attach_files?per_page=100")
+      validate { JSONArray(rows.decodeToString(throwOnInvalidSequence = true)) }
+    } else validate {
       val link = URI(release.text("url"))
       // Gitea may advertise a different canonical host. Check the repository path and never dial this URL.
       val path = Regex(Regex.escape(URI(profile.api).rawPath) + "/[0-9]+", RegexOption.IGNORE_CASE)
-      if (release.opt("draft") != false || release.opt("prerelease") != false ||
-        link.host.isNullOrEmpty() || link.scheme !in setOf("http", "https") ||
+      if (link.host.isNullOrEmpty() || link.scheme !in setOf("http", "https") ||
         link.userInfo != null || link.query != null || link.fragment != null || !path.matches(link.rawPath) ||
         profile.github && (link.scheme != "https" || link.rawAuthority != "api.github.com")) invalid()
-      val tag = release.text("tag_name")
-      if (!tagPattern.matches(tag) || profile.tag != null && tag != profile.tag) invalid()
-      val entries = release.getJSONArray("assets")
+      release.getJSONArray("assets")
+    }
+    val assets = mutableMapOf<String, Asset>()
+    validate {
       if (entries.length() !in 1..1024) invalid()
       for (i in 0 until entries.length()) {
         val item = entries.getJSONObject(i)
         val name = item.text("name")
         val size = item.number("size")
         if (!assetPattern.matches(name) || size < 0 || name in assets) invalid()
-        val url = if (profile.github && item.has("id")) {
+        val url = if (profile.gitee) {
+          val id = item.number("id")
+          val prefix = profile.origin + "/" + profile.repository
+          val link = item.text("browser_download_url")
+          if (id < 1 || size == 0L || !link.startsWith(profile.origin + "/") || !link.startsWith(prefix, ignoreCase = true) ||
+            link.substring(prefix.length) != "/releases/download/$tag/$name") invalid()
+          prefix + "/attach_files/$id/download/$name"
+        } else if (profile.github && item.has("id")) {
           val id = item.number("id")
           if (id < 1) invalid()
           profile.api + "/assets/$id"
         } else profile.origin + "/" + profile.repository + "/releases/download/$tag/$name"
         assets[name] = Asset(url, size)
       }
-      tag
     }
+    return tag to assets
+  }
+
+  fun check(source: CleanUpdateSource, profile: GitProfile): CleanUpdateOffer {
+    val (tag, assets) = releaseIndex(profile) { bytes(source, it, profile) }
     fun asset(name: String): ByteArray {
       val item = assets[name] ?: invalid()
       if (item.size !in 1..MAX_MANIFEST.toLong() || name.endsWith(".sig") && item.size != 64L) invalid()
-      return bytes(source, item.url, profile.github, item.size)
+      return bytes(source, item.url, profile, item.size)
     }
     val raw = asset("clients.json")
     if (profile.key != null) {
@@ -216,7 +254,7 @@ internal class GitReleases(
   fun download(offer: CleanUpdateOffer, target: File, progress: (Int) -> Unit) {
     val pkg = offer.direct ?: invalid()
     val size = offer.artifact.sizeBytes
-    request(offer.source, pkg.url, offer.profile!!.github, size, apk = true) { input ->
+    request(offer.source, pkg.url, offer.profile!!, size, apk = true) { input ->
       target.outputStream().use { output ->
         val buffer = ByteArray(64 * 1024)
         var total = 0L

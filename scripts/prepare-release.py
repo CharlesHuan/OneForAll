@@ -175,7 +175,7 @@ def prepare(client: GitReleases, tag: str, apk: Path, kit: Path, sdk: Path,
 
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--provider", choices=("github", "gitea"), required=True)
+    cli.add_argument("--provider", choices=("github", "gitea", "gitee"), required=True)
     cli.add_argument("--repository", required=True, help="owner/repository")
     cli.add_argument("--server", default="", help="Gitea origin")
     cli.add_argument("--tag", required=True)

@@ -70,7 +70,7 @@ class HubUpdaterTests(unittest.TestCase):
         self.assertEqual(args[0], "docker")
         if args[1] == "compose":
             spec = json.loads(opts["input"])
-            self.assertEqual(set(spec["services"]), {"hub"})
+            self.assertEqual(set(spec["services"]), {u.SERVICE})
             self.assertNotIn("docker.sock", str(spec))
             if "ps" in args:
                 return b"c"*64
@@ -86,8 +86,10 @@ class HubUpdaterTests(unittest.TestCase):
         if args[1] == "inspect":
             return json.dumps([{"Image": OLD if self.old else NEW, "State": {"Health": {"Status": "healthy"}},
                 "Config": {"Labels": {"com.docker.compose.project": u.PROJECT,
-                                      "com.docker.compose.service": "hub"}},
+                                      "com.docker.compose.service": u.SERVICE}},
                 "Mounts": [{"Destination": "/config", "Source": "/operator", "Type": "bind", "RW": False},
+                           *[{"Destination": v["target"], "Source": v["source"], "Type": "bind",
+                              "RW": not v["read_only"]} for v in u.mounts()],
                            {"Destination": "/data", "Name": "test_data", "Type": "volume", "RW": True}]}]).encode()
         if args[1:3] == ("image", "tag"):
             if args[-1] == u.LATEST:
@@ -103,7 +105,7 @@ class HubUpdaterTests(unittest.TestCase):
             if args[-1] == u.VERSION:
                 return b"2.7.0" if self.old else b"2.7.1"
             step("health-old" if self.old else "health-new")
-            return b""
+            return b"yes" if args[-1] == "paired" else b""
         self.assertEqual(args[1], "run")
         self.assertIn("--user=10001:10001", args)
         if args[-1] == u.VERIFY:
@@ -113,13 +115,18 @@ class HubUpdaterTests(unittest.TestCase):
             self.assertIn("--read-only", args)
             self.assertEqual(json.loads(opts["input"]), self.conf["profile"])
             self.assertTrue((self.root/u.REQUEST).exists())
-            self.assertEqual(self.status()["state"], "running")
+            if u.SERVICE == "relay":
+                self.assertIn(self.status()["state"], ("checking", "updating"))
+            else:
+                self.assertEqual(self.status()["state"], "running")
             step("verify")
             return json.dumps(JOB).encode()
         self.assertIn("--network=none", args)
         if args[-1] == u.VERSION:
             return b"2.7.1" if self.failure != "wrong-version" else b"2.6.1"
-        if args[-1] == u.SNAPSHOT:
+        if args[-1].endswith("remote_relay,node_update"):
+            step("probe")
+        elif args[-1] == u.SNAPSHOT or args[-2:] == (u.SNAPSHOT, "relay"):
             step("snapshot")
             opts["stdout"].write(b"backup")
         elif args[-1] == u.RESTORE:
@@ -210,6 +217,56 @@ class HubUpdaterTests(unittest.TestCase):
         self.assertEqual(self.operations[-3:], ["restore","start-old","health-old"])
         self.assertFalse((self.root/u.PENDING).exists())
         self.assertEqual(self.status()["state"], "rolled_back")
+
+    def select_node(self):
+        fields = ("SERVICE", "ROOT", "UNIT", "PROJECT", "MAIL", "LATEST", "PREVIOUS", "TRUST",
+                  "CANDIDATE", "VERSION")
+        self.stack.enter_context(patch.multiple(u, **{k: getattr(u, k) for k in fields}))
+        u.use_node()
+        u.ROOT = self.root
+        data = self.conf["spec"]["services"]["hub"]["volumes"][0]
+        self.conf["spec"]["services"] = {"relay": {"image": u.LATEST, "volumes": [data, *u.mounts()]}}
+        (self.root/"node.env").write_bytes(b"EVA_DOMAIN=relay.example.org")
+        self.conf["envDigest"] = u.env_digest(self.root)
+        u.save("settings.json", self.conf)
+
+    def node_action(self, action="check", target=""):
+        u.save(u.REQUEST, {"id": "a"*32, "action": action, "version": target})
+        u.worker()
+        return self.status()["state"]
+
+    def test_node_queries_then_reverifies_and_only_recreates_relay(self):
+        self.select_node()
+        self.assertEqual(self.node_action(), "available")
+        self.assertEqual(self.operations, ["verify"])
+        self.assertEqual(self.node_action("upgrade", JOB["version"]), "succeeded")
+        self.assertEqual(self.operations, ["verify", "verify", "fetch", "build", "probe",
+                                           "stop", "snapshot", "start-new", "health-new"])
+        self.assertTrue((self.root/"backup/node.env").is_file())
+        self.assertFalse((self.root/"backup/hub.env").exists())
+        self.assertEqual(self.node_action(), "current")
+        self.assertFalse((self.root/"offer.json").exists())
+
+    def test_node_no_stale_or_unverified_cutover(self):
+        self.select_node()
+        self.assertEqual(self.node_action("upgrade", JOB["version"]), "failed")
+        self.assertEqual(self.node_action(), "available")
+        self.assertEqual(self.node_action("upgrade", "9.9.9"), "failed")
+        with patch.object(u.time, "time", return_value=1):
+            u.node_request(self.conf, {"id":"a"*32, "action":"upgrade", "version":JOB["version"]})
+        self.assertEqual(self.status()["state"], "failed")
+        self.failure = "verify"
+        self.assertEqual(self.node_action("upgrade", JOB["version"]), "failed")
+        self.assertEqual(self.operations, ["verify", "verify"])
+        self.assertNotIn("stop", self.operations)
+
+    def test_node_rollback_includes_pairing_and_old_data(self):
+        self.select_node()
+        self.assertEqual(self.node_action(), "available")
+        self.failure = "health-new"
+        self.assertEqual(self.node_action("upgrade", JOB["version"]), "rolled_back")
+        self.assertEqual(self.operations[-4:], ["stop", "restore", "start-old", "health-old"])
+        self.assertFalse((self.root/u.PENDING).exists())
 
     def test_archive_roundtrip_and_failed_move_preserve_originals(self):
         folder = self.root/"files"

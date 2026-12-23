@@ -1,0 +1,23 @@
+# Compose v2.24.4+. Replace host publications instead of merging them.
+services:
+  relay:
+    ports: !reset []
+  https:
+    environment:
+      EVA_TLS_DOMAIN: ${EVA_TLS_DOMAIN:?Missing node domain}
+    ports: !override
+      - "${EVA_TLS_IP:?Missing node address}:${EVA_TLS_PORT:?Missing HTTPS port}:443/tcp"
+    volumes:
+      - ./Caddyfile.node-tls:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${EVA_TLS_CERT:?Missing certificate chain}
+        target: /etc/caddy/node/fullchain.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EVA_TLS_KEY:?Missing private key file}
+        target: /etc/caddy/node/privkey.pem
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,8 @@
+{
+    auto_https off
+}
+
+https://{$EVA_TLS_DOMAIN} {
+    tls /etc/caddy/node/fullchain.pem /etc/caddy/node/privkey.pem
+    reverse_proxy relay:8080
+}

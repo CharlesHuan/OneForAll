@@ -191,7 +191,7 @@ try {
     Write-KitJson (Join-Path $stage 'client_manifest.json') ([ordered]@{
         version = $version; built_at = $built; exe_sha256 = Get-KitHash $client
         exe_size = [IO.FileInfo]::new($client).Length; download_path = '/download/EVA-Hub-Connect.exe'
-        changelog = 'Refresh relay routes when their shared device identity changes. Includes Remote Host 2.0.13.'
+        changelog = 'Check and download signed client updates from Gitee, GitHub or Gitea. Includes Remote Host 2.0.13.'
     })
     $meta = Join-Path $stage 'bundle.json'
     Write-KitJson $meta ([ordered]@{ version = $hostVersion; host = 'eva-remote-host.mjs'; service = 'EvaHubRemoteService.exe' })

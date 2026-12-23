@@ -518,7 +518,8 @@ class RemoteRelayServer:
         client = self._client_address(req)
         self._rate("api:" + client, 240)
         if (isinstance(self.config, RelayConfig) and method == "POST"
-                and path in ("/api/v1/node/pair", "/api/v1/node/sync", "/api/v1/devices/register-with-code")):
+                and path in ("/api/v1/node/pair", "/api/v1/node/sync", "/api/v1/node/update",
+                             "/api/v1/devices/register-with-code")):
             # Never accept an account cookie for management. Public TLS can
             # terminate at a reverse proxy on a trusted private network.
             if not self.config.relay_tls and not _private_ip(_ip(req.remote_address)):
@@ -530,6 +531,8 @@ class RemoteRelayServer:
                 return node.pair(self.store, _body(req))
             if path == "/api/v1/node/sync":
                 return node.sync(self.store, req.headers.get("authorization", ""), _body(req))
+            if path == "/api/v1/node/update":
+                return node.update(self.store, req.headers.get("authorization", ""), _body(req))
             with self.store.db.connect() as db:
                 if not self.store.is_managed_node(db):
                     raise ApiError("METHOD_NOT_FOUND", 404)

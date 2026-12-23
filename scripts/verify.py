@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,9 @@ def main() -> None:
     run(sys.executable, "-B", "tests/test_full_install.py")
     run(sys.executable, "-B", "tests/test_hub_updater.py")
     run(sys.executable, "-B", "tests/test_workspace_snapshot.py")
+    if find_spec("requests"):
+        run(sys.executable, "-B", "tests/test_publish.py")
+        run(sys.executable, "-B", "tests/test_release_api.py")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", cwd=RELAY)
     if not args.skip_install:
         cache = ["--offline"] if args.offline else []

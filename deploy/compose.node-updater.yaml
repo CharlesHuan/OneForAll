@@ -1,0 +1,15 @@
+# systemd owns the worker. The paired relay only submits fixed requests.
+services:
+  relay:
+    volumes:
+      - type: bind
+        source: /var/lib/eva-node-updater/inbox
+        target: /run/eva-node-updater/inbox
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/eva-node-updater/outbox
+        target: /run/eva-node-updater/outbox
+        read_only: true
+        bind:
+          create_host_path: false

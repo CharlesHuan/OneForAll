@@ -46,7 +46,7 @@ cd OneForAll
 sudo bash scripts/install.sh
 ```
 
-从本仓库安装会自动带入 [GitHub 发布源](https://github.com/CharlesHuan/OneForAll/releases/latest) 和验签公钥。想安装指定的正式版，也可以在对应发布页下载并核对 [EVA-Install.sh](https://github.com/CharlesHuan/OneForAll/releases/latest/download/EVA-Install.sh)，在源码目录外运行 `bash EVA-Install.sh`。
+从官方 GitHub 或 Gitee 仓库克隆时，安装器会自动选择对应平台的发布源和验签公钥。也可以在[正式发布页](https://github.com/CharlesHuan/OneForAll/releases/latest)下载并核对该版本的 `EVA-Install.sh`，在源码目录外运行 `bash EVA-Install.sh`。
 
 <a id="client-check"></a>
 
@@ -133,7 +133,7 @@ sudo bash scripts/install.sh upgrade
 | 管理后台、统一 MCP 与中继 | [EVA Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
 | 电脑端权限、工作区与文件传输 | [Windows 客户端](tools/windows_client) · [Host](apps/host/README.md#local-policy) |
 | 手机端构建与连接 | [Android](apps/android) · [共享模块](packages) · [构建指南](docs/DEPLOY.md#android-build) |
-| 自建发布源、签名与发布前检查 | [GitHub / Gitea](docs/DEPLOY.md#publish-clients) · [源码导出](docs/DEPLOY.md#export) |
+| 自建发布源、签名与发布前检查 | [GitHub / Gitee / Gitea](docs/DEPLOY.md#publish-clients) · [源码导出](docs/DEPLOY.md#export) |
 
 在 Windows 构建机准备 Git、Python 3.11+、Node.js 24、pnpm 9.15.4 和 npm，从仓库根目录运行测试。
 

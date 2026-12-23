@@ -52,6 +52,70 @@ async function api(path, body) {
         subprocess.run(["node", "-"], input=harness + dialog + checks, encoding="utf-8", check=True, timeout=10)
 
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_node_management_only_polls_active_jobs_and_confirms_upgrade(self):
+        js = (WEB / "app.js").read_text("utf8")
+        panel = js[js.index("const nodeJobs ="):js.index("function nodeRow(")]
+        harness = r"""
+const assert = require("node:assert/strict");
+const $ = () => ({hidden:false}), document = {hidden:false};
+function el(tag, cls, textContent) {
+  return {textContent, children:[], append(...items) { this.children.push(...items); }, setAttribute() {}};
+}
+let approve, title, redraw, toast;
+function askConfirm(question, desc, danger, cb) { title = question; approve = cb; }
+function showToast(message) { toast = message; }
+let ticks = 0;
+function setTimeout(fn) { ticks++; if (redraw) redraw(); fn(); }
+const calls = [], replies = [];
+async function api(path, payload) {
+  calls.push([path.split('/').pop(), payload]);
+  if (!replies.length) throw Error("no reply");
+  const update = replies.shift();
+  if (update instanceof Error) throw update;
+  return {update};
+}
+"""
+        checks = r"""
+(async () => {
+  const node = {realm_id:"branch", name:"Branch", update:{version:"1.0.0", state:"idle"}};
+  let box = nodeUpdatePanel(node);
+  let [check, apply] = box.children[2].children;
+  assert.ok(apply.disabled && !check.disabled);
+  assert.equal(calls.length, 0);
+  const offer = {version:"1.0.0", latest:"1.0.1", state:"available", can_upgrade:true};
+  replies.push({state:"checking"}, offer);
+  redraw = () => {
+    box = nodeUpdatePanel(node);
+    [check, apply] = box.children[2].children;
+    assert.ok(apply.disabled && check.disabled);
+  };
+  await check.onclick();
+  assert.deepEqual(calls.map(c => c[0]), ["check","status"]);
+  assert.ok(!apply.disabled && !check.disabled);
+  assert.match(box.children[0].textContent, /v1\.0\.0.*v1\.0\.1/);
+  apply.onclick();
+  assert.match(title, /Branch.*1\.0\.1/);
+  assert.equal(calls.length, 2);
+  replies.push({state:"updating", stage:"switching"}, Error("restart"),
+               {state:"succeeded", version:"1.0.1", latest:"1.0.1"});
+  await approve();
+  assert.deepEqual(calls.slice(2).map(c => c[0]), ["upgrade","status","status"]);
+  assert.deepEqual(calls[2][1], {realm_id:"branch", confirm:true, version:"1.0.1"});
+  assert.ok(apply.disabled && !check.disabled);
+  assert.match(toast, /升级成功/);
+  assert.equal(ticks, 3);
+  for (const state of ["disabled","legacy","failed","rolled_back"]) {
+    const row = nodeUpdatePanel({...node, update:{state}});
+    assert.ok(row.children[2].children[1].disabled);
+    assert.match(row.children[1].textContent, /升级失败|失败|install\.sh upgrade/);
+  }
+  assert.equal(ticks, 3);
+  assert.equal(calls.length, 5);
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-"], input=harness + panel + checks, encoding="utf8", check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_system_update_requires_a_manual_check_and_confirmation(self):
         self.run_download_dialog(r"""
 const store = new Map(), sessionStorage = {
@@ -277,6 +341,28 @@ function askConfirm(title, desc, danger, cb) { approve = cb; }
 })();
 """
         self.run_download_dialog(checks)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_gitee_profile_manual_import_and_trust(self):
+        self.run_download_dialog(r"""
+(async () => {
+  const publisher = {provider:'gitee',repository:'team/Project'};
+  const profile = {...publisher,publicKey:Buffer.alloc(32).toString('base64')};
+  assert.deepEqual(releaseRepository('https://gitee.com/team/Project/releases/latest/'), publisher);
+  assert.deepEqual(releaseRepository('https://gitee.com/team/Project.git'), publisher);
+  assert.deepEqual(readReleaseProfile(profile),profile);
+  assert.throws(() => releaseRepository('http://gitee.com/team/Project'));
+  assert.throws(() => releaseRepository('https://gitee.com:8443/team/Project'));
+  assert.throws(() => readReleaseProfile({...profile,server:'https://example.org'}));
+  const source = {...publisher,digest:'d'.repeat(64),fingerprint:'a'.repeat(64)};
+  showHubSetup({source,enabled:false,setup:'confirm'},false);
+  assert.ok(!hubTrust.hidden);
+  assert.equal($('hub-trust-repo').textContent, 'https://gitee.com/team/Project');
+  assert.match($('hub-trust-provider').textContent,/Gitee/);
+  renderDownloads({...publisher,state:'empty',editable:true},false);
+  assert.match($('release-source').textContent, /Gitee.*team\/Project/);
+})();
+""")
 
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_configure_source_then_refresh_and_retry(self):

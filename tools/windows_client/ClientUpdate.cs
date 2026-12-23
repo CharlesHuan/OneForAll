@@ -54,6 +54,7 @@ namespace EvaHubConnect
             else
             {
                 string version = local.RemoteVersion;
+                Version publishedClient;
                 plan.EngineLine += String.IsNullOrEmpty(version) ? "本机版本未知" : "v" + version;
                 if (String.IsNullOrEmpty(info.EngineVersion))
                 {
@@ -67,6 +68,13 @@ namespace EvaHubConnect
                 }
                 else if (!local.HasEngineUpdate(info.EngineVersion))
                     plan.EngineLine += version == info.EngineVersion ? "    已是最新" : "    无需更新";
+                else if (local.NeedsGitSupervisor && (!info.Checked ||
+                    !Version.TryParse(info.RemoteVersion, out publishedClient) ||
+                    publishedClient < EvaHub.Remote.RuntimeSettings.GiteeSupervisorVersion))
+                {
+                    plan.EngineLine += "    发布源尚未提供所需的后台服务";
+                    plan.NeedsAttention = true;
+                }
                 else
                 {
                     if (version != info.EngineVersion) plan.EngineLine += "  →  v" + info.EngineVersion;

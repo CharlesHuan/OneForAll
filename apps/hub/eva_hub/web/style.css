@@ -300,6 +300,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--primary);box-shadow:0
 .remote-route:first-child{padding-top:0}
 .remote-route:last-child{padding-bottom:0}
 .remote-route code{display:block;margin-top:4px;color:var(--muted)}
+#node-list .remote-route{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(210px,.8fr)}
+#node-list .remote-route>.btn-group{justify-content:flex-end}
+.node-update .btn-group{margin-top:8px}
+.node-update .node-error{color:var(--danger)}
 #dlg-route .field,#dlg-remote-provision .field{min-width:0}
 #dlg-route textarea{resize:vertical}
 
@@ -601,6 +605,8 @@ dialog::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
   #clock-status{display:none}
   .page-wrap{padding:16px 12px 40px}
   .remote-route,.release-grid{grid-template-columns:minmax(0,1fr)}
+  #node-list .remote-route{grid-template-columns:minmax(0,1fr)}
+  #node-list .remote-route>.btn-group{justify-content:flex-start}
   #dlg-onboard,#dlg-release-config,#dlg-hub-update{padding:18px 16px}
   #dlg-onboard button,#dlg-release-config button,#dlg-hub-update button{min-height:44px}
   #hub-update-trust{flex:1 0 100%}

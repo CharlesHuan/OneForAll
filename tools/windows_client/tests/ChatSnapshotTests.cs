@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using EvaHubConnect;
+using GitRelease = EvaHub.Remote.GitRelease;
 
 // Exercises the real client protocol in memory, without opening a socket or loading a user profile.
 static class ChatSnapshotTests
@@ -233,8 +234,47 @@ static class ChatSnapshotTests
         Check(!cloud.IsCurrentFor(local, "summary", ""));
     }
 
+    static void GiteeRelease()
+    {
+        const string api = "https://gitee.com/api/v5/repos/demo/OneForAll/releases";
+        const string browser = "https://gitee.com/demo/oneforall/releases/download/v1/clients.json";
+        const string cdn = "https://foruda.gitee.com/attach_file/1/clients.json";
+        const string row = "[{\"name\":\"clients.json\",\"id\":123,\"size\":17,\"browser_download_url\":\"" + browser + "\"}]";
+        const string meta = "{\"id\":7,\"tag_name\":\"v1\",\"prerelease\":false,\"assets\":[{\"name\":\"v1.zip\"}]}";
+        var settings = new Dictionary<string, object> {
+            {"provider", "gitee"}, {"repository", "demo/OneForAll"}, {"releaseTag", "v1"}, {"manifestSha256", new string('a', 64)}
+        };
+        Func<string, string, GitRelease> parse = (metadata, attachments) => {
+            var release = new GitRelease("https://hub.invalid", "", settings);
+            release.ReadRelease(url => {
+                if (url == api + "/tags/v1") return Encoding.UTF8.GetBytes(metadata);
+                Check(url == api + "/7/attach_files?per_page=100");
+                return Encoding.UTF8.GetBytes(attachments);
+            });
+            return release;
+        };
+        Check(parse(meta, row).Description == "Gitee · v1");
+        Reject<InvalidDataException>(() => parse(meta.Replace("false", "true"), row));
+        Reject<InvalidDataException>(() => parse(meta.Replace("v1", "v2"), row));
+        Reject<InvalidDataException>(() => parse(meta, row.Replace("17", "0")));
+        Reject<InvalidDataException>(() => parse(meta, row.Replace("123", "-1")));
+        Reject<InvalidDataException>(() => parse(meta, row.Replace("/demo/", "/other/")));
+        Reject<InvalidDataException>(() => parse(meta, row.Replace("/v1/", "/v0/")));
+        Reject<InvalidDataException>(() => parse(meta, row.Replace("gitee.com", "gitee.com.invalid")));
+        Reject<InvalidDataException>(() => parse(meta, row.TrimEnd(']') + "," + row.TrimStart('[')));
+        settings.Add("server", "https://other.invalid");
+        Reject<InvalidDataException>(() => parse(meta, row));
+        Check(GitRelease.AssetRedirect("gitee", cdn) == cdn);
+        foreach (string invalid in new[] { cdn.Replace("https:", "http:"), cdn.Replace(".com/", ".com.invalid/"),
+            cdn.Replace(".com/", ".com:8888/"), cdn.Replace("/attach_file/", "/other/"), cdn + "#fragment" })
+            Reject<InvalidDataException>(() => GitRelease.AssetRedirect("gitee", invalid));
+        Reject<InvalidDataException>(() => GitRelease.AssetRedirect("github", cdn));
+        Reject<InvalidDataException>(() => GitRelease.AssetRedirect("gitea", cdn));
+    }
+
     public static void Run()
     {
+        GiteeRelease();
         string directory = AppDomain.CurrentDomain.BaseDirectory;
         var web = "https://hub.example.invalid:19096";
         var mcp = "https://hub.example.invalid:19095/mcp";
@@ -253,13 +293,22 @@ static class ChatSnapshotTests
             { "remote_version", "2.0.12" }, { "remote_enabled", true }, { "desired_state", "running" },
             { "state", "online" }, { "worker_pid", 1 }, { "can_update", true }, { "active_tasks", 0 }
         };
-        var available = new OtaInfo { Checked = true, EngineVersion = "2.0.12" };
+        var available = new OtaInfo { Checked = true, RemoteVersion = HubCore.ClientVersion, EngineVersion = "2.0.12" };
         Check(OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
         Check(!RemoteStatus.Parse(old).HasEngineUpdate("2.0.11"));
         old["git_updates"] = true;
         old["client_version"] = HubCore.ClientVersion;
         Check(!OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
         Check(RemoteStatus.Parse(old).HasEngineUpdate("2.0.13"));
+        old["remote_version"] = available.EngineVersion = "2.0.13";
+        old["client_version"] = available.RemoteVersion = "2.5.9";
+        Check(!OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
+        available.RemoteVersion = "2.5.10";
+        Check(OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
+        old["client_version"] = "2.5.10";
+        Check(!OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
+        old["client_version"] = "2.5.11";
+        Check(!OtaPlan.Create(available, RemoteStatus.Parse(old)).InstallEngine);
         ChatPagesTests.Run();
         InterruptedUpload();
         InvalidReceipts();

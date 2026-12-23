@@ -46,7 +46,7 @@ cd OneForAll
 sudo bash scripts/install.sh
 ```
 
-The installer picks up the [GitHub release feed](https://github.com/CharlesHuan/OneForAll/releases/latest) and verification key from this checkout. To install a particular release, download and verify its [EVA-Install.sh](https://github.com/CharlesHuan/OneForAll/releases/latest/download/EVA-Install.sh) and run `bash EVA-Install.sh` outside the source directory.
+When you clone from the official GitHub or Gitee repository, the installer selects the matching feed and verification key. You can also download and verify `EVA-Install.sh` from the [release page](https://github.com/CharlesHuan/OneForAll/releases/latest) for your chosen version and run `bash EVA-Install.sh` outside the source directory.
 
 <a id="client-check"></a>
 
@@ -133,7 +133,7 @@ When moving between repositories, check the source and trust settings first. Imp
 | Web console, unified MCP endpoint and relay | [EVA Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
 | PC permissions, workspaces and file transfers | [Windows client](tools/windows_client) · [Host](apps/host/README.md#local-policy) |
 | Android builds and connectivity | [Android](apps/android) · [Shared packages](packages) · [Build guide](docs/DEPLOY.md#android-build) |
-| Custom feeds, signing and release checks | [GitHub / Gitea](docs/DEPLOY.md#publish-clients) · [Source export](docs/DEPLOY.md#export) |
+| Custom feeds, signing and release checks | [GitHub / Gitee / Gitea](docs/DEPLOY.md#publish-clients) · [Source export](docs/DEPLOY.md#export) |
 
 On a Windows build machine with Git, Python 3.11+, Node.js 24, pnpm 9.15.4 and npm, run the following from the repository root.
 

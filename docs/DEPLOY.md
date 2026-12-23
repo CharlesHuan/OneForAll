@@ -59,7 +59,7 @@ sudo bash scripts/install.sh
 
 首次安装从本地 Git 配置读取 `origin`。使用 GitHub 的 HTTPS 或 SSH 地址克隆 `CharlesHuan/OneForAll`，会自动带入同一仓库的发布源和公钥，向导会显示仓库地址供核对。首次启动后自动缓存两端安装包。使用未登记的分叉或源码压缩包时可稍后导入 [updates.json](https://github.com/CharlesHuan/OneForAll/releases/latest/download/updates.json)。可用 `--no-updates` 跳过默认导入，或用 `--updates /path/to/updates.json` 指定已核验文件。
 
-维护者可在 `deploy/release-channels.json` 登记默认渠道。GitHub 同仓库发布时直接使用含 `provider`、`repository`（所有者/仓库名）和 `publicKey` 的发布配置。使用独立发布仓库时，`origins` 填源码仓库 HTTP(S) 地址的 SHA-256 列表，计算前去掉末尾的斜杠和 `.git`，协议与主机转小写，保留端口和仓库路径。此时 `repository` 只填同一站点和所有者下的发布仓库名，`provider` 支持 `gitea` 或 `github`。地址摘要只用于匹配。验签使用独立核对的 Ed25519 发布公钥 `publicKey`。
+维护者可在 `deploy/release-channels.json` 登记默认渠道。GitHub 或 Gitee 同仓库发布时直接使用含 `provider`、`repository`（所有者/仓库名）和 `publicKey` 的发布配置。通过 HTTPS 或 SSH 从登记的仓库克隆后，安装器会选择相应渠道。使用独立发布仓库时，`origins` 填源码仓库 HTTP(S) 地址的 SHA-256 列表，计算前去掉末尾的斜杠和 `.git`，协议与主机转小写，保留端口和仓库路径。此时 `repository` 只填同一站点和所有者下的发布仓库名，`provider` 支持 `gitea`、`github` 或 `gitee`。地址摘要只用于匹配。验签使用独立核对的 Ed25519 发布公钥 `publicKey`。
 
 自动匹配的配置通过只读挂载的 `updates.default.json` 在初始化时填入后台，后续可在后台修改。已存在的后台配置和外部 `updates.json` 优先。升级不会重新导入默认值。不要把登录信息写进远程地址或发布配置。
 
@@ -394,7 +394,7 @@ PY
 | Android | 已配对设备通过主中继的 `/updates/source.json` 获取配置，直接检查 Git 的签名清单并下载 APK。校验包名、版本、摘要和应用签名后由系统确认安装。无法联网时可通过中继的 `/updates/android.json?refresh=1` 和 `/updates/eva-remote.apk` 获取 |
 | 禁用 | 将外部发布配置设为 `{"provider":"disabled"}`，再执行相应的升级命令。不会卸载设备上的软件 |
 
-客户端发布仓库可选 GitHub 或 Gitea，允许 Hub 和可直连的设备匿名读取。首次接入应独立核对 Hub 身份，优先使用 HTTPS，私网 HTTP 仅限隔离或已加密的网络。GitHub 需允许访问其 API 和附件下载域名。请限制内网 Gitea 的访问范围。设备认证仅用于 Hub，不得在 Git 地址中附加登录信息。签名或摘要不符时停止更新。两个仓库不会互相回退。手工改动外部配置文件后，请按[原部署方式重新载入](#full-upgrade)。
+客户端发布仓库可选 GitHub、Gitee 或 Gitea，允许 Hub 和可直连的设备匿名读取。首次接入应独立核对 Hub 身份，优先使用 HTTPS，私网 HTTP 仅限隔离或已加密的网络。放行所选平台的 API 和附件下载域名，Gitee 还需要访问 `foruda.gitee.com`。请限制内网 Gitea 的访问范围。设备认证仅用于 Hub，不得在 Git 地址中附加登录信息。签名或摘要不符时停止更新。平台间不会自动切换。旧客户端请先通过原渠道升级到支持 Gitee 的版本。手工改动外部配置文件后，请按[原部署方式重新载入](#full-upgrade)。
 
 缓存保存在 Hub 数据卷，正常重启直接复用。管理端 APK 下载要求当前登录会话。Windows 客户端和组件由管理端允许的网络读取，务必限制访问范围。反向代理转发中继时须保留设备认证头，并为 APK 留足下载时间。请勿将控制台和 MCP 代理到公网。独立轻量中继不分发客户端。
 
@@ -404,6 +404,34 @@ PY
 ### 维护者发布一对客户端
 
 每个发布渠道都提供客户端安装包、清单和 `updates.json`。需要提供 Linux 短脚本时，另指定可供部署者克隆的源码地址和完整提交号。源码库可保持私有，客户端发布仓库要允许 Hub 匿名读取。
+
+#### 内网开发与三端发布
+
+日常开发只向私有 Gitea 的 `origin/main` 推送。下列流程适用于维护者在 Windows 上发布已有 GitHub 正式版的项目。普通部署者和使用单个渠道的维护者可以跳过。
+
+1. 将本地 `main` 跟踪到 `origin/main`，用 `git config --local remote.pushDefault origin` 指定日常推送目标。另设 `github` 远程指向公开主仓库。三个仓库的地址都不要附加登录信息。
+2. 用 `git config --local ofa.配置名 值` 设置下表各项。核对 `deploy/release-channels.json` 中两个公开仓库的路径和验签公钥。为每个平台单独配置 Git Credential Manager，确认它有写入对应仓库和发布附件的权限。
+3. 准备下文中的两端构建环境、原有 Android 签名身份和项目依赖，在同一个 Python 环境中执行 `python -m pip install -r apps/hub/requirements.txt requests keyring`。首次使用 Gitee 可运行 `python -B scripts/gitee_login.py`，在本机窗口输入具有 `user_info` 和 `projects` 权限的私人令牌。仅在需要新建公开空仓库时运行 `python -B scripts/publish.py --init-gitee`。
+
+| 本机 Git 配置 | 用途 |
+| --- | --- |
+| `ofa.giteaReleases`、`ofa.giteeRepository` | 各自的 `所有者/仓库名`，Gitea 的安装包仓库与内网源码仓库分开 |
+| `ofa.storage` | 仓库外的构建产物目录，保留同版本重试所需文件 |
+| `ofa.nodeVersion`、`ofa.nodeLicense` | `node -p process.versions.node` 的输出和对应的仓库外 LICENSE 路径 |
+| `ofa.signingKey`、`ofa.signingCredential` | 仓库外加密 PEM 文件路径和操作系统凭据管理器中的条目名。不要将口令写进 Git 配置 |
+
+```powershell
+# 默认只做只读预检
+python -B scripts/publish.py --check
+# 仅在确认正式发布时执行，替换为与 Android 应用相同的版本
+python -B scripts/publish.py --publish v1.2.3 --notes '本次公开发布说明'
+```
+
+正式发布会检查三个渠道的授权，确认本地与内网主分支一致，运行测试并构建一次。公开提交仅包含通过导出检查的文件，延续 GitHub 公开历史。Gitea 源码库保留日常分支并新增相同的正式版标签。两端安装包共用，各渠道单独生成和签署清单。
+
+源码先推送，随后上传附件。GitHub 和 Gitea 使用草稿，Gitee 使用可见的预发布。附件全部核验通过后才逐个平台转为正式版。跨平台操作无法一起回滚，中断后保留构建目录，用相同命令重试。遇到同名标签或附件内容冲突会停止。此流程不会替设备安装更新。
+
+#### 手动构建与单渠道打包
 
 用同一次源码构建 Windows x64 和 [Android ARM64](#android-build)。更换手机版本时递增 `versionCode` 并沿用 Android 应用签名。更改 Windows 组件时递增对应组件版本。准备 Python 3.11+、`apps/hub/requirements.txt` 依赖、Java 和 Android SDK Build Tools 36.0.0。
 
@@ -532,13 +560,46 @@ python3 scripts/deploy.py status
 4. 主 Hub 会为节点分配独立注册域。若同一节点还有其他入口，点「添加同节点线路」并确认沿用**该节点的注册域**。已批准且开启远控的电脑需要 **2.0.13 或更高版本**的远控引擎。更新后在 Windows 点「刷新状态与同步配置」，确认主线路和节点线路就绪。
 5. 新手机可用「手机扫码连接」带入线路。先在手机主线路核对并信任电脑指纹，再在「服务器与线路」选中独立节点并登录。若尚未导入，先把节点作为独立服务器添加。同一节点的其他地址放在同一注册域，设置优先级并开启自动切换。分别测试主线路和节点线路，核对连接的是同一台电脑。主 Hub 不可达时，已授权并保持在线的节点仍可提供远控，存档、凭据和新的授权变更需等主 Hub 恢复。节点断网时，撤销指令也要等到节点重新连通才能生效。
 
+**从主 Hub 升级节点**
+
+主 Hub 和子节点从 **2.9.0** 起支持此功能。在「远控管理 → 轻量中继节点」查看各节点的运行版本。点目标行的「检查更新」，有新版时点「升级」并确认目标版本。检查结果有效期为 10 分钟。升级期间该节点会短暂断线，请避开正在使用的远控会话。其他节点和主 Hub 继续运行。
+
+已有旧节点需要先在该节点的原 Git 源码目录执行一次下列命令。使用自定义配置目录的部署请沿用原来的 `--home`。
+
+```bash
+git pull --ff-only
+sudo bash scripts/install.sh upgrade
+```
+
+在使用 systemd 的 Linux 上，以 sudo 从官方 GitHub 或 Gitee 仓库新装节点时，向导会带入签名发布源。其他仓库可在上述升级命令后加 `--updates /path/to/updates.json`，指定已核实的签名发布配置。主机的 root 需要有原 Git 仓库的只读权限。使用 `--no-updates` 可关闭远程升级。不支持 systemd 的机器仍可在本机手动升级。
+
+节点只在收到操作请求时检查正式版。升级会重新验签、核对源码提交并构建镜像，随后备份节点数据和配置。健康或配对检查失败时会尝试恢复原镜像和数据。远程升级只替换中继容器，沿用原线路、端口及配对，不改动源码工作区和 HTTPS 代理。
+
 | 入口 | 新装示例 |
 |---|---|
 | 内置 Caddy 自动 HTTPS | `sudo bash scripts/install.sh node --domain relay.example.org`。需有可达的 DNS、80 和 443 端口 |
+| 自备证书与自定义 HTTPS 端口 | `bash scripts/install.sh node --ip 10.10.1.20 --domain relay.example.org:8443`。交互安装选 1 直接填带端口的域名，或选 4 分项填写 |
 | 已有 HTTPS 反向代理 | `sudo bash scripts/install.sh node --proxy-url https://remote.example.org:8443`。默认上游为宿主机 `127.0.0.1:18090` |
 | 仅隔离测试网或加密专网 | `sudo bash scripts/install.sh node --private-http --ip 10.10.1.20`。禁止将该 HTTP 端口映射到公网 |
 
-提供 HTTPS 的同时如需另一个隔离私网入口，可追加 `--private-http --ip 10.10.1.20`，上游监听会从回环地址改为该私网地址。已有代理也要将上游改为相应地址。用 `--port 18089` 可改宿主机的上游端口，外部 HTTPS 端口保持不变。所有新装示例均可加 `--dry-run` 仅做预检。
+只有自动 HTTPS 和已有反向代理模式可以追加 `--private-http --ip 10.10.1.20`，为隔离私网另开 HTTP 入口。已有代理也要将上游改为相应地址。`--port 18089` 调整的是宿主机的 HTTP 上游端口。所有新装示例均可加 `--dry-run` 仅做预检。
+
+#### 自定义节点的 HTTPS 端口
+
+节点安装向导、`--domain` 和新版 Hub 的「配对节点」都接受 `relay.example.org`、`relay.example.org:8443` 和 `https://relay.example.org:8443`。省略协议时默认使用 HTTPS。仅填域名时新安装仍使用自动 HTTPS。带非标准端口时使用自备证书。已有 HTTPS 反向代理可选第 2 项或使用 `--proxy-url relay.example.org:8443`，由现有代理管理证书。
+
+端口可选 1–65535 范围内的可用 TCP 端口。以下以 18090 为例。将路由器的 TCP 18090 转发到节点私网 IP 的 TCP 18090。自备证书模式只发布这个 HTTPS 端口，Caddy 与中继通过 Docker 内部网络通信。宿主机无需另开 80 或 443。切换成功前请先关闭指向原明文 HTTP 端口的公网转发。
+
+1. 准备 Docker Compose v2.24.4 或更新版本、OpenSSL 和 curl。取得覆盖节点域名且受系统信任的证书，只有高端口可用时可用 DNS 验证签发。将完整证书链和配套的无口令 PEM 私钥分别放在 `config/tls/fullchain.pem` 和 `config/tls/privkey.pem`。限制私钥读取权限。也可用 `--tls-cert`、`--tls-key` 同时指定两份已有文件的绝对路径。Caddy 只读挂载文件，配置中仅保存路径。
+2. 已安装的节点先备份配置和数据卷，更新源码。若已配对且要更换入口，先按下文解除原配对。尚未配对、配对码过期都无需解除。用原用户在原目录执行以下命令。已有域名和监听地址可沿用，缺失时向导会询问。
+
+```bash
+bash scripts/install.sh upgrade --domain relay.example.org:18090 --dry-run
+bash scripts/install.sh upgrade --domain relay.example.org:18090
+```
+
+3. 保留原域名只改端口时，可以把上述 `--domain relay.example.org:18090` 换成 `--https-port 18090`。预检会验证证书、私钥和 Docker 端口映射。确认后会重建节点，取消旧的 HTTP 和自动 HTTPS 映射，沿用原账号及卷。切换后向导会直接验证本机 HTTPS。此时再启用路由器转发，从主 Hub 所在网络打开 `https://relay.example.org:18090/health`，将示例域名替换为实际域名。确认返回 `{"status":"ok"}` 后，在子节点运行 `bash scripts/install.sh pair`，主 Hub 配对地址填 `https://relay.example.org:18090`。手机和电脑也用带端口的域名。局域网无法回流时，可让内网 DNS 将同一域名解析到节点私网 IP。
+4. 自备证书需自行续期。更新原路径的文件后执行 `bash scripts/install.sh upgrade`，向导会重新校验并让 Caddy 加载新文件。日常维护用向导，以免遗漏专用 Compose 覆盖文件。
 
 向导默认使用 `config/node.env`、Compose 项目 `eva-remote-node` 和数据卷 `eva-remote-node_relay_data`。不要与 `hub.env` 放在同一目录。使用 `--home` 指定外部目录时，后续操作都要沿用。查看和升级分别使用 `sudo bash scripts/install.sh status` 和 `sudo bash scripts/install.sh upgrade`，升级前请备份原配置和卷并更新源码。手动部署的独立中继按其原有流程维护，向导不会接管。
 

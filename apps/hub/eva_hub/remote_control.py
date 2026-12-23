@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 from cryptography import x509
 from cryptography.exceptions import InvalidTag
 
-from .config import HubConfig
+from .config import HubConfig, node_address
 from .crypto import VaultCipher, sha256_hex
 from .db import Database
 from .release_feed import ReleaseFeed
@@ -67,6 +67,9 @@ def _flag(value: Any, field: str) -> bool:
 
 def _endpoint(value: Any) -> str:
     endpoint = _text(value, "endpoint", 2048, required=True)
+    if "://" not in endpoint:
+        host, port = node_address(endpoint)
+        return "https://" + host + (f":{port}" if port and port != 443 else "")
     try:
         url = urlsplit(endpoint)
         if (url.scheme in ("http", "https") and url.hostname and url.username is None

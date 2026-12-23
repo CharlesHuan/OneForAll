@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from eva_hub.config import HubConfig
+from eva_hub import relay_nodes
 from eva_hub.crypto import sha256_hex
 from eva_hub.devices import DeviceManager, HEARTBEAT_TTL_SECONDS, list_audit
 from eva_hub.server import EvaHubServer
@@ -145,7 +146,7 @@ class TestRemoteControl(unittest.TestCase):
         self.toggle(True)
         self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
         manager.upsert_route(name="main", endpoint="https://primary.example.org")
-        endpoint = "https://branch.example.org"
+        endpoint = "https://branch.example.org:8443"
         host_id = "ad85c872-95d5-4b80-84cf-916fe63bd722"
         descriptor = {"deviceId": host_id, "role": "host", "identityKey": "a" * 42 + "A",
                       "platform": "win32", "name": "Office"}
@@ -154,8 +155,16 @@ class TestRemoteControl(unittest.TestCase):
         manager.report_heartbeat(self.device, {"installed": True, "remote_version": "2.0.13"})
         reply = {"node_id": "733ed599-4922-4344-a2e0-6962ffb4a581", "account": "mobile",
                  "management_token": secrets.token_urlsafe(32)}
-        with patch.object(manager.nodes, "_schedule") as schedule, patch("eva_hub.relay_nodes._post", return_value=reply):
-            realm = manager.nodes.pair({"endpoint": endpoint, "name": "branch", "code": secrets.token_urlsafe(32)})
+        with patch.object(manager.nodes, "_schedule") as schedule, patch("eva_hub.relay_nodes._post", return_value=reply) as post:
+            for bad in ("branch.example.org:0", "branch.example.org:65536", "user@branch.example.org:8443",
+                        "branch.example.org:8443/api", "branch.example.org:8443#fragment"):
+                with self.assertRaises(ValueError):
+                    manager.nodes.pair({"endpoint": bad, "name": "branch", "code": secrets.token_urlsafe(32)})
+            post.assert_not_called()
+            realm = manager.nodes.pair({"endpoint": "Branch.example.org:8443/", "name": "branch",
+                                        "code": secrets.token_urlsafe(32)})
+            self.assertEqual(post.call_args.args[0], endpoint)
+            self.assertEqual(manager.nodes.list()[0]["endpoint"], endpoint)
             args = {"realm_id": realm}
             with patch.object(manager.nodes, "_send", return_value={"registered_device_ids": [self.device["id"]],
                                                                    "registered": True}):
@@ -178,6 +187,59 @@ class TestRemoteControl(unittest.TestCase):
             self.assertFalse(manager.nodes.list())
             self.assertEqual(len(manager.list_routes()), 1)
 
+    def test_node_updates_require_admin_and_match_checked_identity_and_version(self):
+        manager = self.hub.remote
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        manager.upsert_route(name="primary", endpoint="https://relay.example.org")
+        endpoint = "https://branch.example.org:8443"
+        node_id = "733ed599-4922-4344-a2e0-6962ffb4a581"
+        token = secrets.token_urlsafe(32)
+        status = dict(version="1.0.0", state="idle", latest="", enabled=True, stage="")
+        pair = dict(node_id=node_id, management_token=token, account="mobile",
+                    node_version="1.0.0", node_update=status)
+        with patch.object(manager.nodes, "_schedule"), patch("eva_hub.relay_nodes._post", return_value=pair) as post:
+            realm = manager.nodes.pair({"endpoint": endpoint, "name": "branch", "code": secrets.token_urlsafe(32)})
+            post.reset_mock()
+            args = {"realm_id": realm}
+            listed = self.web_post("overview")["nodes"]
+            self.assertEqual(listed[0]["update"]["version"], "1.0.0")
+            self.assertNotIn("management_token", json.dumps(listed))
+            self.request(self.web, "/api/admin/remote/nodes/check", args, self.ui, 401)
+            self.web_post("nodes/check", {**args, "endpoint": "https://other.example.org"}, 400)
+            self.web_post("nodes/upgrade", {**args, "version": "1.0.1", "confirm": True}, 400)
+            post.assert_not_called()
+            post.return_value = dict(status, node_id=node_id, state="checking", stage="queued")
+            self.assertEqual(self.web_post("nodes/check", args)["update"]["state"], "checking")
+            self.assertEqual(post.call_args.args[:4], (endpoint, "", "update", {"action": "check"}))
+            self.assertTrue(secrets.compare_digest(post.call_args.args[4], token))
+            available = dict(status, node_id=node_id, state="available", stage="ready", latest="1.0.1")
+            for bad in (dict(available, node_id="other"), dict(available, latest="bad"), dict(available, stage="<x>")):
+                post.return_value = bad
+                self.web_post("nodes/status", args, 400)
+            post.return_value = dict(available, debug=token)
+            info = self.web_post("nodes/status", args)["update"]
+            self.assertTrue(info["can_upgrade"])
+            self.assertNotIn("debug", info)
+            self.assertEqual(self.web_post("overview")["nodes"][0]["update"], info)
+            post.reset_mock()
+            approved = dict(args, version="1.0.1", confirm=True)
+            for extra in ({"confirm": 1}, {"version": "1.0.2"}, {"tag": "n/a"}, {"url": "other"}):
+                self.web_post("nodes/upgrade", {**approved, **extra}, 400)
+            post.assert_not_called()
+            post.return_value = dict(available, state="updating", stage="backup")
+            self.assertFalse(self.web_post("nodes/upgrade", approved)["update"]["can_upgrade"])
+            self.assertEqual(post.call_args.args[:4],
+                             (endpoint, "", "update", {"action": "upgrade", "version": "1.0.1"}))
+            self.web_post("nodes/upgrade", approved, 400)
+            self.assertEqual(post.call_count, 1)
+            post.return_value = dict(available, state="succeeded", stage="done", version="1.0.1")
+            self.assertEqual(self.web_post("nodes/status", args)["update"]["version"], "1.0.1")
+            post.side_effect = [relay_nodes._UpdateConflict, dict(available, state="disabled", enabled=False)]
+            self.assertEqual(self.web_post("nodes/check", args)["update"]["state"], "disabled")
+            self.assertEqual(post.call_args.args[3], {"action": "status"})
+            post.side_effect = relay_nodes._LegacyNode
+            self.assertEqual(self.web_post("nodes/check", args)["update"], {"state": "legacy"})
+
     def test_guided_https_proxy_keeps_single_route(self):
         url = "https://relay.example.org"
         cfg = replace(self.hub.config, private_ips=("10.1.1.2", "10.10.1.2"),
@@ -185,6 +247,58 @@ class TestRemoteControl(unittest.TestCase):
         self.hub.remote.seed_guided_routes(cfg)
         route, = self.hub.remote.list_routes()
         self.assertEqual((route["id"], route["endpoint"], route["allow_http"]), ("primary", url, False))
+
+    def test_node_admin_to_loopback_relay_and_worker_mailbox(self):
+        from relay import node_update
+        from relay.config import RelayConfig
+        from relay.db import Database
+        from relay.node import create_pair_code
+        from relay.remote_relay import RemoteRelayServer, initialize_relay_store
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = RelayConfig(data_dir=root / "node", relay_bind_host="127.0.0.1", relay_port=0)
+        db = Database(cfg.data_dir)
+        db.initialize()
+        store = initialize_relay_store(db, cfg)
+        store.set_account("mobile", secrets.token_urlsafe(25))
+        self.enterContext(patch.object(node_update, "ROOT", root))
+        relay = RemoteRelayServer(cfg, store)
+        self.addCleanup(relay.stop)
+        port = relay.start(0)
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        self.hub.remote.upsert_route(name="Main", endpoint="https://main.example.org")
+        pair = self.web_post("nodes/pair", {"endpoint": f"http://127.0.0.1:{port}", "name": "Branch",
+                                            "code": create_pair_code(store)})
+        args = {"realm_id": pair["realm_id"]}
+        info = self.web_post("nodes/check", args)["update"]
+        self.assertEqual((info["version"], info["state"]), (node_update.__version__, "disabled"))
+        (root / "inbox").mkdir()
+        (root / "outbox").mkdir()
+        (root / "outbox/ready.json").write_text('{"enabled":true}')
+        request = root / "inbox/request.json"
+        status = root / "outbox/status.json"
+        self.assertEqual(self.web_post("nodes/check", args)["update"]["state"], "checking")
+        job = json.loads(request.read_bytes())
+        self.assertEqual(job["action"], "check")
+        request.unlink()
+        latest = "999.1.2"
+        status.write_text(json.dumps(dict(id=job["id"], state="available", stage="ready", latest=latest)))
+        self.assertTrue(self.web_post("nodes/status", args)["update"]["can_upgrade"])
+        self.assertEqual(self.web_post("nodes/upgrade", {**args, "version": latest, "confirm": True})
+                         ["update"]["state"], "updating")
+        queued = json.loads(request.read_bytes())
+        self.assertEqual((queued["action"], queued["version"]), ("upgrade", latest))
+        status.write_text(json.dumps(dict(id=queued["id"], state="rolled_back", stage="health", latest=latest)))
+        request.unlink()
+        self.assertEqual(self.web_post("nodes/status", args)["update"]["state"], "rolled_back")
+
+    def test_route_domain_supports_optional_https_port(self):
+        self.hub.remote.upsert_route(name="A", endpoint="relay.example.org:7443")
+        self.hub.remote.upsert_route(name="B", endpoint="branch.example.org")
+        self.hub.remote.upsert_route(name="C", endpoint="https://relay.example.org:9443")
+        self.assertEqual({r["name"]: r["endpoint"] for r in self.hub.remote.list_routes()},
+                         {"A": "https://relay.example.org:7443", "B": "https://branch.example.org",
+                          "C": "https://relay.example.org:9443"})
 
     def test_default_disabled_and_auth_boundaries(self) -> None:
         self.assertIs(self.device["scopes"]["remote_control"], False)

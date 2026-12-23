@@ -1,4 +1,4 @@
-"""Operator-installed, on-demand Linux worker for one EVA Hub Compose service.
+"""Operator-installed, on-demand Linux worker for one Hub or relay Compose service.
 
 The systemd job executes a root-owned copy in isolated Python mode. Nothing
 from the checkout or the running Hub is imported into this process. Only
@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path("/var/lib/eva-hub-updater")
+SERVICE = "hub"
 UNIT = "eva-hub-updater"
 UNITS = Path("/etc/systemd/system")
 PROJECT = "eva-remote-hub"
@@ -51,6 +52,16 @@ from eva_hub.hub_update import confirmed_profile
 print(json.dumps(confirmed_profile(Path(sys.argv[1]), sys.argv[2])))
 """
 VERSION = "import sys;sys.path.insert(0,'/opt/eva');import eva_hub;print(eva_hub.__version__)"
+
+
+def use_node() -> None:
+    """A dedicated systemd unit selects the node worker. A request can never select the project."""
+    global SERVICE, ROOT, UNIT, PROJECT, MAIL, LATEST, PREVIOUS, TRUST, CANDIDATE, VERSION
+    SERVICE, UNIT, PROJECT = "relay", "eva-node-updater", "eva-remote-node"
+    ROOT, MAIL = Path("/var/lib/eva-node-updater"), "/run/eva-node-updater"
+    LATEST, PREVIOUS = PROJECT + "-relay:latest", PROJECT + "-relay:previous"
+    TRUST, CANDIDATE = PROJECT + "-relay:updater", PROJECT + "-relay:candidate"
+    VERSION = "import sys;sys.path.insert(0,'/opt/remote');import relay;print(relay.__version__)"
 
 
 def command(*args: str, timeout: int = 90, **kwargs) -> bytes:
@@ -166,17 +177,21 @@ def fetch_context(origin: str, job: dict, directory: Path) -> bytes:
     commit = command(*git, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
     if commit != job["commit"]:
         raise ValueError("Git tag mismatch")
+    if SERVICE == "relay":
+        return command(*git, "archive", "--format=tar", commit + ":apps/relay", "Dockerfile", ".dockerignore", "relay")
     return command(*git, "archive", "--format=tar", commit + ":apps", "hub/Dockerfile",
                    "hub/Dockerfile.dockerignore", "hub/requirements.txt", "hub/run.py",
                    "hub/eva_hub", "relay/relay")
 
 
 def build(conf: dict, job: dict, archive: bytes) -> str:
-    index = urlsplit(conf["pip"])
-    if index.scheme not in ("http", "https") or index.username is not None or index.query or index.fragment:
-        raise ValueError("Unexpected package source")
-    command("docker", "build", "-f", "hub/Dockerfile", "--build-arg",
-            "EVA_PIP_INDEX_URL=" + conf["pip"], "-t", CANDIDATE, "-",
+    args = []
+    if SERVICE == "hub":
+        index = urlsplit(conf["pip"])
+        if index.scheme not in ("http", "https") or index.username is not None or index.query or index.fragment:
+            raise ValueError("Unexpected package source")
+        args = ["-f", "hub/Dockerfile", "--build-arg", "EVA_PIP_INDEX_URL=" + conf["pip"]]
+    command("docker", "build", *args, "-t", CANDIDATE, "-",
             input=archive, timeout=1500, stdout=subprocess.DEVNULL)
     image = command("docker", "image", "inspect", "--format", "{{.Id}}", CANDIDATE).decode().strip()
     if not re.fullmatch(IMAGE, image):
@@ -195,28 +210,29 @@ def compose(spec: dict, *args: str, timeout: int = 180) -> bytes:
 
 
 def running(spec: dict) -> tuple[str, str]:
-    cid = compose(spec, "ps", "-q", "hub").decode().strip()
+    cid = compose(spec, "ps", "-q", SERVICE).decode().strip()
     if not re.fullmatch("[0-9a-f]{12,64}", cid):
         raise ValueError("请先启动当前的 Hub 容器。")
     item = json.loads(command("docker", "inspect", cid))[0]
     if (item["State"]["Health"]["Status"] != "healthy"
             or item["Config"]["Labels"]["com.docker.compose.project"] != PROJECT
-            or item["Config"]["Labels"]["com.docker.compose.service"] != "hub"
+            or item["Config"]["Labels"]["com.docker.compose.service"] != SERVICE
             or not re.fullmatch(IMAGE, item["Image"])):
         raise ValueError("Hub 运行状态不正确。")
     mounted = {m["Destination"]: m for m in item["Mounts"]}
-    bindings = spec["services"]["hub"]["volumes"]
-    if not {"/data", "/config"} <= {v["target"] for v in bindings}:
+    bindings = spec["services"][SERVICE]["volumes"]
+    required = {"/data", "/config"} if SERVICE == "hub" else {"/data", MAIL + "/inbox", MAIL + "/outbox"}
+    if not required <= {v["target"] for v in bindings}:
         raise ValueError("缺少必要挂载。")
     for binding in bindings:
         target = binding["target"]
-        if target not in ("/config", "/data"):
+        if target not in required:
             continue
         actual = mounted[target]
         expected = (spec["volumes"][binding["source"]]["name"]
                     if binding["type"] == "volume" else binding["source"])
         if ((actual.get("Name") or actual["Source"]) != expected
-                or actual["Type"] != binding["type"] or actual["RW"] != (target == "/data")):
+                or actual["Type"] != binding["type"] or actual["RW"] != (target in ("/data", MAIL + "/inbox"))):
             raise ValueError("Hub 挂载已改变，请重新核实并启用更新器。")
         if (target == "/data" and binding["type"] == "bind"
                 and (not os.path.isabs(expected) or "," in expected or len(Path(expected).parts) < 3
@@ -229,11 +245,15 @@ def running(spec: dict) -> tuple[str, str]:
 def start(spec: dict, image: str, expected: str) -> None:
     command("docker", "image", "tag", image, LATEST)
     compose(spec, "up", "--no-deps", "--pull", "never", "--no-build", "--force-recreate",
-            "--wait", "--wait-timeout", "120", "-d", "hub")
+            "--wait", "--wait-timeout", "120", "-d", SERVICE)
     cid, actual = running(spec)
     if actual != image or command("docker", "exec", cid, "python", "-I", "-B", "-c", VERSION).decode().strip() != expected:
         raise ValueError("Hub version verification failed")
-    command("docker", "exec", cid, "python", "-B", "run.py", "health")
+    if SERVICE == "hub":
+        command("docker", "exec", cid, "python", "-B", "run.py", "health")
+    else:
+        if command("docker", "exec", cid, "python", "-m", "relay", "paired").strip() != b"yes":
+            raise ValueError("Node pairing missing")
 
 
 # Archive/restore only inside an unprivileged, offline helper. Never unpack a
@@ -244,7 +264,7 @@ def regular(entry):
         raise ValueError('Only regular data is supported')
     return entry
 with tarfile.open(fileobj=sys.stdout.buffer,mode='w|',dereference=False) as tar:
-    for name in ('config','data'):
+    for name in (('data',) if sys.argv[1:] == ['relay'] else ('config','data')):
         tar.add('/'+name,arcname=name,filter=regular)
 # Rollback stages a complete copy next to the live data before moving it.
 if shutil.disk_usage('/data').free < tar.offset + (64 << 20):
@@ -281,14 +301,15 @@ def backup(conf: dict, cid: str, old: str) -> None:
         folder = Path(tmp)
         with (folder / "hub.tar").open("xb") as output:
             command("docker", "run", *SANDBOX, "--network=none", "--volumes-from", cid + ":ro",
-                    old, "-I", "-B", "-c", SNAPSHOT, stdout=output, timeout=1800)
+                    old, "-I", "-B", "-c", SNAPSHOT, *(["relay"] if SERVICE == "relay" else []),
+                    stdout=output, timeout=1800)
             output.flush()
             os.fsync(output.fileno())
         if not (folder / "hub.tar").stat().st_size or shutil.disk_usage(ROOT).free < (64 << 20):
             raise OSError("Insufficient backup space")
         # The operator's configuration is mounted read-only and never rewritten.
         # Retain the Compose environment and effective settings as well.
-        for file in ("hub.env", "Caddyfile"):
+        for file in (("node.env",) if SERVICE == "relay" else ("hub.env", "Caddyfile")):
             source = Path(conf["home"]) / file
             if source.exists():
                 if source.is_symlink() or not source.is_file():
@@ -310,8 +331,8 @@ def backup(conf: dict, cid: str, old: str) -> None:
 
 def restore(conf: dict, old: str) -> None:
     spec = conf["spec"]
-    compose(spec, "stop", "hub")
-    binding, = [item for item in spec["services"]["hub"]["volumes"] if item["target"] == "/data"]
+    compose(spec, "stop", SERVICE)
+    binding, = [item for item in spec["services"][SERVICE]["volumes"] if item["target"] == "/data"]
     if binding["type"] == "volume":
         mount = "type=volume,src=" + spec["volumes"][binding["source"]]["name"]
     else:
@@ -325,6 +346,10 @@ def restore(conf: dict, old: str) -> None:
 
 
 def report(job: dict, stage: str, state: str = "running") -> None:
+    if SERVICE == "relay":
+        save("outbox/status.json", {"id": job["id"], "latest": job.get("version", ""), "stage": stage,
+                                    "state": "updating" if state == "running" else state})
+        return
     save("outbox/status.json", {"id": job["id"], "version": job.get("version", ""), "stage": stage,
                                 "state": state, "updatedAt": int(time.time())})
 
@@ -408,19 +433,23 @@ def update(conf: dict, job: dict) -> None:
         if "envDigest" in conf and env_digest(Path(conf["home"])) != conf["envDigest"]:
             raise ValueError("Deployment changed")
         candidate = json.loads(json.dumps(spec))
-        hub = candidate["services"]["hub"]
+        hub = candidate["services"][SERVICE]
         hub["image"] = CANDIDATE
         for volume in hub["volumes"]:
             volume["read_only"] = True
-        for check in ("check-setup", "check-data"):
-            compose(candidate, "run", "--rm", "--no-deps", "-T", "hub", check)
+        if SERVICE == "hub":
+            for check in ("check-setup", "check-data"):
+                compose(candidate, "run", "--rm", "--no-deps", "-T", "hub", check)
+        else:
+            command("docker", "run", *SANDBOX, "--network=none", image, "-I", "-B", "-c",
+                    "import sys;sys.path.insert(0,'/opt/remote');from relay import remote_relay,node_update")
         if running(spec) != (cid, old):
             raise ValueError("Installation changed")
         stage = "backup"
         report(job, stage)
         tx = {"job": job, "old": old, "version": current, "restore": False, "stage": stage}
         save(PENDING, tx)
-        compose(spec, "stop", "hub")
+        compose(spec, "stop", SERVICE)
         backup(conf, cid, old)
         stage = "switching"
         report(job, stage)
@@ -439,6 +468,45 @@ def update(conf: dict, job: dict) -> None:
     (ROOT / PENDING).unlink()
     sync_directory(ROOT)
     report(job, "done", "succeeded")
+
+
+def node_request(conf: dict, request: dict) -> None:
+    # Only these two operations cross the container boundary. Git, tag and image
+    # selection stay on the host, including across a reboot or a changed release.
+    if (not isinstance(request, dict) or set(request) != {"id", "action", "version"}
+            or not all(isinstance(x, str) for x in request.values())
+            or not re.fullmatch("[0-9a-f]{32}", request["id"])
+            or request["action"] not in ("check", "upgrade")):
+        raise ValueError("Invalid node request")
+    offer = ROOT / "offer.json"
+    stage = "checking" if request["action"] == "check" else "verifying"
+    try:
+        if stage == "checking":
+            if request["version"]:
+                raise ValueError("Unexpected target")
+            offer.unlink(missing_ok=True)
+            report(request, stage, "checking")
+            cid, _ = running(conf["spec"])
+            current = command("docker", "exec", cid, "python", "-I", "-B", "-c", VERSION).decode().strip()
+            signed = signed_release(conf, conf["profile"])
+            job = {k: signed[k] for k in ("tag", "commit", "version")}
+            validate_request(dict(job, id=request["id"]))
+            newer = version(job["version"]) > version(current)
+            if newer:
+                save("offer.json", {"job": job, "expires": time.time() + 600})
+            report(dict(job, id=request["id"]), "ready" if newer else "done", "available" if newer else "current")
+            return
+        checked = json.loads(offer.read_bytes())
+        job = dict(checked["job"], id=request["id"])
+        validate_request(job)
+        if request["version"] != job["version"] or not 0 < checked["expires"] - time.time() <= 600:
+            raise ValueError("Expired update offer")
+        offer.unlink()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        report(request, stage, "failed")
+        return
+    # Shared upgrade path fetches and verifies the signature again before building.
+    update(conf, job)
 
 
 def worker() -> None:
@@ -462,6 +530,10 @@ def worker() -> None:
             if not stat.S_ISREG(entry.st_mode) or not 0 < entry.st_size <= 1024:
                 return
             job = json.loads(handle.read(1025))
+        if SERVICE == "relay":
+            if (ROOT / "outbox/ready.json").is_file() and 0 <= time.time() - entry.st_mtime < 1800:
+                node_request(conf, job)
+            return
         if isinstance(job, dict) and job.get("action") == "trust":
             trust_source(conf, job)
             return
@@ -500,15 +572,15 @@ def install_units() -> None:
     if not re.fullmatch(r"/(?:usr/)?(?:local/)?bin/python3(?:\.[0-9]+)?", interpreter):
         raise ValueError("请使用系统 Python 3.10 或更高版本。")
     service = f"""[Unit]
-Description=EVA Hub signed upgrade or recovery
+Description=EVA {SERVICE} signed upgrade or recovery
 After=docker.service
 Requires=docker.service
-StartLimitIntervalSec=300
-StartLimitBurst=3
+StartLimitIntervalSec={300 if SERVICE == 'hub' else 60}
+StartLimitBurst={3 if SERVICE == 'hub' else 20}
 
 [Service]
 Type=oneshot
-ExecStart={interpreter} -I -B {ROOT}/worker.py
+ExecStart={interpreter} -I -B {ROOT}/worker.py{'' if SERVICE == 'hub' else ' --node'}
 WorkingDirectory={ROOT}
 UMask=0077
 TimeoutStartSec=2h
@@ -521,7 +593,7 @@ StandardOutput=null
 StandardError=null
 """
     path = f"""[Unit]
-Description=EVA Hub upgrade requests
+Description=EVA {SERVICE} upgrade requests
 [Path]
 PathExists={ROOT}/{REQUEST}
 PathExists={ROOT}/{PENDING}
@@ -536,7 +608,7 @@ WantedBy=multi-user.target
 
 
 def env_digest(home: Path) -> str:
-    path = home / "hub.env"
+    path = home / ("node.env" if SERVICE == "relay" else "hub.env")
     if path.is_symlink() or not path.is_file():
         raise ValueError("部署配置路径无效。")
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -551,6 +623,105 @@ def select_profile(source: Path) -> dict:
     if not profile.get("publicKey"):
         raise ValueError("需要独立核对含发布公钥的 updates.json。")
     return profile
+
+
+def node_verifier(apps: Path) -> str:
+    """Build a small verifier once, without installing Hub dependencies in the relay."""
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        context = Path(tmp)
+        for name in ("__init__.py", "git_releases.py", "release_kit.py", "hub_update.py"):
+            shutil.copyfile(apps / "hub/eva_hub" / name, context / name)
+        deps = [s for s in (apps / "hub/requirements.txt").read_text("utf-8").splitlines()
+                if s.startswith(("cryptography>", "urllib3>"))]
+        if len(deps) != 2:
+            raise ValueError("Missing release verifier requirements")
+        (context / "requirements.txt").write_text("\n".join(deps) + "\n", encoding="utf8")
+        (context / "Dockerfile").write_text("""FROM python:3.12-slim
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --disable-pip-version-check --no-cache-dir --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r /tmp/requirements.txt
+COPY *.py /opt/eva/eva_hub/
+RUN chmod 755 /opt/eva/eva_hub && chmod 644 /opt/eva/eva_hub/*.py
+USER 10001:10001
+""", encoding="utf8")
+        command("docker", "build", "-t", TRUST, str(context), timeout=600, stdout=subprocess.DEVNULL)
+    image = command("docker", "image", "inspect", "--format", "{{.Id}}", TRUST).decode().strip()
+    if not re.fullmatch(IMAGE, image):
+        raise ValueError("Invalid verifier")
+    command("docker", "run", *SANDBOX, "--network=none", image, "-I", "-B", "-c",
+            "import sys,urllib3;sys.path.insert(0,'/opt/eva');from eva_hub.hub_update import fetch_hub_release")
+    return image
+
+
+def prepare_node(home: Path, checkout: Path, profile: dict | None, *, disable=False, automatic=False) -> dict | None:
+    """Only the local installer can pin a source and supply a Compose definition."""
+    use_node()
+    if ROOT.is_symlink() or (ROOT.exists() and (ROOT.stat().st_uid or ROOT.stat().st_mode & 0o077)):
+        raise ValueError("节点更新器目录需由 root 独占。")
+    path = ROOT / "settings.json"
+    old = json.loads(path.read_bytes()) if path.exists() else {}
+    if old and old["home"] != str(home):
+        raise ValueError("节点更新器已关联其他配置目录。")
+    if (ROOT / REQUEST).exists() or (ROOT / PENDING).exists() or (
+            (UNITS / (UNIT + ".path")).exists() and
+            command("systemctl", "show", UNIT + ".service", "-p", "ActiveState", "--value").strip()
+            not in (b"inactive", b"failed")):
+        raise ValueError("请先等待节点更新或恢复任务完成。")
+    if disable:
+        ROOT.mkdir(mode=0o700, exist_ok=True)
+        (ROOT / "outbox/ready.json").unlink(missing_ok=True)
+        atomic(ROOT / "disabled", b"disabled\n")
+        if (UNITS / (UNIT + ".path")).exists():
+            command("systemctl", "disable", "--now", UNIT + ".path")
+        return None
+    if (ROOT / "disabled").exists() and not profile:
+        return None
+    if old and not (ROOT / "disabled").exists():
+        if profile and profile != old["profile"]:
+            raise ValueError("节点发布源已固定。如需更换，先用 upgrade --no-updates 停用，再指定 --updates。")
+        profile = old["profile"]
+    if not profile or not profile.get("publicKey"):
+        return None
+    origin = source_url(command("git", "config", "--file", str(checkout / ".git/config"),
+                                "--get", "remote.origin.url").decode().strip())
+    if old and old["origin"] != origin and not (ROOT / "disabled").exists():
+        raise ValueError("节点 Git 地址已更改，请先核对原仓库。")
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    try:
+        verifier = node_verifier(checkout / "apps")
+    except subprocess.SubprocessError:
+        if old or not automatic:
+            raise
+        print("构建签名验证镜像失败，本次仅启动中继。网络恢复后可用 sudo bash scripts/install.sh upgrade 重试。")
+        return None
+    (ROOT / "outbox/ready.json").unlink(missing_ok=True)
+    if (UNITS / (UNIT + ".path")).exists():
+        command("systemctl", "stop", UNIT + ".path")
+    prepare_mailbox()
+    return dict(profile=profile, origin=origin, home=str(home), verifier=verifier)
+
+
+def activate_node(conf: dict, rendered: dict) -> None:
+    # Freeze only the existing relay. An update never recreates the proxy or
+    # reevaluates the checkout's environment, scripts, ports or volumes.
+    relay = rendered["services"]["relay"]
+    relay.pop("build", None)
+    relay["image"] = LATEST
+    spec = {"services": {"relay": relay}, "volumes": {"relay_data": rendered["volumes"]["relay_data"]},
+            "networks": {"default": rendered["networks"]["default"]}}
+    if (spec["volumes"]["relay_data"]["name"] != PROJECT + "_relay_data"
+            or len(relay["volumes"]) != 3 or relay.get("privileged") or relay.get("devices")
+            or relay.get("cap_add") or not relay.get("read_only")):
+        raise ValueError("中继容器配置已变更，无法启用节点更新器。")
+    cid, _ = running(spec)
+    command("docker", "exec", cid, "python", "-I", "-B", "-c",
+            "import os; assert os.access('/run/eva-node-updater/inbox',os.W_OK) "
+            "and os.access('/run/eva-node-updater/outbox',os.R_OK)")
+    for name in ("offer.json", "outbox/status.json"):
+        (ROOT / name).unlink(missing_ok=True)
+    save("settings.json", dict(conf, spec=spec, envDigest=env_digest(Path(conf["home"]))))
+    install_units()
+    (ROOT / "disabled").unlink(missing_ok=True)
+    save("outbox/ready.json", {"enabled": True})
 
 
 def manage(home: Path, enable: bool, source: Path | None, confirm, *,
@@ -627,7 +798,8 @@ def manage(home: Path, enable: bool, source: Path | None, confirm, *,
         print("固定源码仓库", origin)
         if profile:
             fingerprint = hashlib.sha256(base64.b64decode(profile["publicKey"], validate=True)).hexdigest()
-            print("固定签名来源", profile.get("server") or "https://github.com", profile["repository"])
+            hosted = {"github": "https://github.com", "gitee": "https://gitee.com"}
+            print("固定签名来源", profile.get("server") or hosted[profile["provider"]], profile["repository"])
             print("请独立核对发布公钥 SHA-256 指纹", fingerprint)
         if not confirm("确认以上设置并启用按需更新器？将重建 Hub 容器。", False):
             return
@@ -669,6 +841,8 @@ def manage(home: Path, enable: bool, source: Path | None, confirm, *,
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--node"]:
+            use_node()
         worker()
     except Exception:  # noqa: BLE001 - suppress sensitive subprocess diagnostics
         # Do not emit arbitrary subprocess details, environment values or file contents.
