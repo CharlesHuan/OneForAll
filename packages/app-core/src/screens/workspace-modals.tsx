@@ -2,12 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Keyboard,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
-  View,
 } from 'react-native'
 import {
   ArrowDown,
@@ -25,13 +22,13 @@ import {
   Star,
   Trash2,
   X,
-  type LucideIcon,
-} from 'lucide-react-native'
+  type PixelIcon,
+} from '../ui/icons'
 import { deviceVersionSubtitle, platformIcon } from '../lib/device-display'
 import { canManageWorkspace, isAbsoluteHostPath } from '../lib/workspace-key'
 import { useAppStore } from '../state/store'
 import type { AgentBackend, DirectoryListing, WorkspaceView } from '../types'
-import { BlurHeaderFrame, Button, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
+import { HeaderFrame, Button, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
 import { radius, spacing, type } from '../ui/theme'
 import { monoFontFamily } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
@@ -39,6 +36,7 @@ import { useResponsiveLayout } from '../ui/responsive'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { SheetModal } from '../ui/sheet'
 import { strings } from '../locales/i18n'
+import { Pressable, TextInput, View } from '../ui/pixel'
 
 const DIRECTORY_SHEET_COMPACT_RATIO = 0.92
 const DIRECTORY_SHEET_RATIO = 0.75
@@ -258,7 +256,7 @@ export function CreateWorkspaceModal({
     setBrowseOpen(true)
   }
 
-  const backendItems: Array<{ value: AgentBackend; label: string; detail: string; icon: LucideIcon }> = [
+  const backendItems: Array<{ value: AgentBackend; label: string; detail: string; icon: PixelIcon }> = [
     { value: 'harness', label: strings.workspaces.dsh, detail: strings.devices.harness, icon: FolderOpen },
     ...(codexAvailable ? [{ value: 'codex' as const, label: strings.workspaces.codex, detail: 'OpenAI Codex', icon: Code2 }] : []),
     ...(claudeAvailable ? [{ value: 'claude' as const, label: strings.workspaces.claude, detail: 'Anthropic Claude', icon: Sparkles }] : []),
@@ -292,13 +290,13 @@ export function CreateWorkspaceModal({
   const HostIcon = selectedDevice ? platformIcon(selectedDevice.platform) : FolderOpen
   const hostOnline = connectionPhase === 'connected'
   const hostConnecting = connectionPhase === 'connecting' || connectionPhase === 'reconnecting'
-  const hostStatusDot = hostOnline ? colors.onlineDot : hostConnecting ? colors.warning : colors.disabled
+  const hostStatusDot = hostOnline ? colors.onlineDot : hostConnecting ? colors.primary : colors.disabled
   const hostStatusLabel = hostOnline ? strings.status.online : hostConnecting ? strings.status.waiting : strings.status.offline
 
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={dismissModal} statusBarTranslucent>
       <View style={styles.flex}>
-        <BlurHeaderFrame
+        <HeaderFrame
           header={
             <TopBar
               title={strings.workspaces.create}
@@ -335,7 +333,7 @@ export function CreateWorkspaceModal({
               <GroupCard>
                 <View style={styles.createPathRow}>
                   <View style={styles.createPathIcon}>
-                    <FolderOpen size={21} color={colors.primary} strokeWidth={1.8} />
+                    <FolderOpen size={21} color={colors.ink} strokeWidth={1.8} />
                   </View>
                   <View style={styles.createPathBody}>
                     <TextInput
@@ -411,7 +409,7 @@ export function CreateWorkspaceModal({
               </View>
             </View>
           </Screen>
-        </BlurHeaderFrame>
+        </HeaderFrame>
         <DirectoryBrowserModal
           allowCreate={backend === 'harness'}
           visible={browseOpen}
@@ -574,7 +572,7 @@ export function DirectoryBrowserModal({
         </View>
         <GroupCard style={styles.browserPathCard}>
           <View style={styles.browserPath}>
-            <FolderOpen size={18} color={colors.primary} strokeWidth={1.8} />
+            <FolderOpen size={18} color={colors.ink} strokeWidth={1.8} />
             <TextInput
               accessibilityLabel={strings.workspaces.deviceDirectory}
               style={styles.browserPathText}
@@ -659,7 +657,7 @@ function createStyles(colors: ThemeColors) {
     backdrop: { flex: 1, backgroundColor: colors.modalBackdrop, justifyContent: 'flex-end' },
     createContentColumn: { width: '100%', alignSelf: 'center' },
     createStatusInline: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    createStatusDot: { width: 7, height: 7, borderRadius: 4 },
+    createStatusDot: { width: 7, height: 7, borderRadius: 1 },
     createStatusText: { ...type.caption, color: colors.muted },
     createPathRow: { minHeight: 58, paddingLeft: spacing.md, flexDirection: 'row', alignItems: 'center' },
     createPathIcon: { width: 28, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center' },

@@ -21,6 +21,8 @@ export function resolveColorScheme(
 }
 
 export interface ThemeColors {
+  /** Title bar of a page. */
+  bar: string
   /** Page canvas behind cards and grouped lists. */
   background: string
   /** Opaque sheets, inputs and the composer. */
@@ -40,12 +42,29 @@ export interface ThemeColors {
   ink: string
   muted: string
   subtle: string
+  /** Text and icons that stand out: links, the chosen item. */
   primary: string
   primaryPressed: string
+  /** Fill behind a chosen item. */
   primarySoft: string
+  /** Fill of the main button, of a switch that is on and of progress bars; text on it is `onPrimary`. */
+  brand: string
+  brandPressed: string
+  /** Lower edge and frame of the main button. */
+  brandEdge: string
+  brandFrame: string
+  /** Line that marks a chosen item, strong enough on every surface. */
+  brandLine: string
+  /** Neutral button: fill, pressed fill, lower edge; `frame` is the line around controls. */
+  button: string
+  buttonPressed: string
+  buttonEdge: string
+  frame: string
+  /** Edge on which the hamster sits. */
+  shelf: string
   accent: string
   accentSoft: string
-  /** High-contrast fill for the main floating call to action (black in light, white in dark). */
+  /** High-contrast fill for notices that appear above everything else. */
   inverse: string
   onInverse: string
   onlineDot: string
@@ -70,7 +89,7 @@ export interface ThemeColors {
   /** Elevated code block body surface and header fill. */
   codeSurface?: string
   codeHeader?: string
-  /** Foreground text/icon color drawn on top of `primary`. */
+  /** Foreground text/icon color drawn on top of `brand`. */
   onPrimary?: string
   /** Foreground text/icon color drawn on top of `success`. */
   onSuccess?: string
@@ -357,6 +376,7 @@ export function isDarkHex(hex: string): boolean {
 const builtThemeCache = new Map<string, ThemeColors>()
 
 export const LIGHT_NEUTRAL_SURFACE = {
+  bar: '#F4F4F5',
   background: '#FFFFFF',
   surface: '#FFFFFF',
   card: '#FFFFFF',
@@ -374,6 +394,11 @@ export const LIGHT_NEUTRAL_SURFACE = {
   border: '#D4D4D8',
   separator: '#E5E5EA',
   disabled: '#8E8E93',
+  button: '#FFFFFF',
+  buttonPressed: '#E8E8E8',
+  buttonEdge: '#DCDCDC',
+  frame: '#8A8A8A',
+  shelf: '#8A8A8A',
   inverse: '#0D0D0D',
   onInverse: '#FFFFFF',
   white: '#FFFFFF',
@@ -384,6 +409,7 @@ export const LIGHT_NEUTRAL_SURFACE = {
 } as const
 
 export const DARK_NEUTRAL_SURFACE = {
+  bar: '#000000',
   background: '#000000',
   surface: '#171717',
   card: '#171717',
@@ -401,6 +427,11 @@ export const DARK_NEUTRAL_SURFACE = {
   border: '#3A3A3C',
   separator: '#2C2C2E',
   disabled: '#737373',
+  button: '#343436',
+  buttonPressed: '#424245',
+  buttonEdge: '#28282A',
+  frame: '#6E6E70',
+  shelf: '#6A6A6C',
   inverse: '#F5F5F5',
   onInverse: '#000000',
   white: '#FFFFFF',
@@ -496,6 +527,11 @@ export function buildThemeFromPalette(
     ...neutral,
     ...highlight,
     ...semantic,
+    brand: highlight.primary,
+    brandPressed: highlight.primaryPressed,
+    brandEdge: highlight.primaryPressed,
+    brandFrame: highlight.primaryPressed,
+    brandLine: highlight.primary,
   }
 
   builtThemeCache.set(cacheKey, built)
@@ -524,7 +560,7 @@ export function getUserBubblePalettes(colors: ThemeColors): UserBubblePalettes {
   if (cached !== undefined) return cached
   const solidText = colors.onPrimary ?? colors.white
   const softSurfaceStrong = isDarkHex(colors.background)
-    ? hexToRgba(colors.shadow, 0.28)
+    ? hexToRgba('#000000', 0.28)
     : hexToRgba(colors.ink, 0.08)
   const palettes: UserBubblePalettes = {
     bubble: { ...colors, ink: colors.onInverse, muted: colors.onInverse, subtle: colors.onInverse, surfaceStrong: colors.inverse },
@@ -674,7 +710,7 @@ export const TYPOGRAPHY_PRESETS: Readonly<Record<ChatFontScale, TypographyPreset
     checkboxSize: 15,
     bubblePaddingH: 13,
     bubblePaddingV: 9,
-    bubbleRadius: 17,
+    bubbleRadius: 4,
     h1Size: 21,
     h1LineHeight: 27,
     h2Size: 18,
@@ -709,7 +745,7 @@ export const TYPOGRAPHY_PRESETS: Readonly<Record<ChatFontScale, TypographyPreset
     checkboxSize: 16,
     bubblePaddingH: 15,
     bubblePaddingV: 10,
-    bubbleRadius: 18,
+    bubbleRadius: 4,
     h1Size: 24,
     h1LineHeight: 31,
     h2Size: 21,
@@ -744,7 +780,7 @@ export const TYPOGRAPHY_PRESETS: Readonly<Record<ChatFontScale, TypographyPreset
     checkboxSize: 18,
     bubblePaddingH: 16,
     bubblePaddingV: 11,
-    bubbleRadius: 19,
+    bubbleRadius: 4,
     h1Size: 27,
     h1LineHeight: 34,
     h2Size: 24,
@@ -779,7 +815,7 @@ export const TYPOGRAPHY_PRESETS: Readonly<Record<ChatFontScale, TypographyPreset
     checkboxSize: 20,
     bubblePaddingH: 18,
     bubblePaddingV: 13,
-    bubbleRadius: 20,
+    bubbleRadius: 4,
     h1Size: 30,
     h1LineHeight: 38,
     h2Size: 26,
@@ -820,28 +856,27 @@ export const spacing = {
   xxxl: 40,
 } as const
 
+/** Corners are nearly square; the stepped ones are drawn by `PixelFrame`. */
 export const radius = {
-  sm: 8,
-  md: 12,
-  lg: 16,
-  /** Grouped lists, cards and sheets. */
-  xl: 22,
-  /** The composer and other large floating surfaces. */
-  xxl: 28,
-  pill: 999,
+  sm: 2,
+  md: 3,
+  lg: 4,
+  xl: 4,
+  xxl: 4,
+  pill: 4,
 } as const
 
-/** Soft lift for floating controls (header chips, cards, composer). */
+/** Order of floating controls (header chips, cards, composer); both looks use a transparent shadow, so nothing is blurred. */
 export function floatingShadow(colors: { shadow: string }, strength: 'low' | 'high' = 'low') {
   return strength === 'high'
     ? { shadowColor: colors.shadow, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.14, shadowRadius: 20, elevation: 8 }
     : { shadowColor: colors.shadow, shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.06, shadowRadius: 4, elevation: 1 }
 }
 
-/** Soft brand glow for prominent floating call-to-action pills (e.g. create session). */
-export function brandGlowShadow(colors: { primary: string; shadow: string }) {
+/** Order of the prominent floating button (create session). */
+export function brandGlowShadow(colors: { shadow: string }) {
   return {
-    shadowColor: colors.primary,
+    shadowColor: colors.shadow,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.35,
     shadowRadius: 14,

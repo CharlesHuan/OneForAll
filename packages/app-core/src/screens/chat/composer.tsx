@@ -1,6 +1,6 @@
-import { ArrowUp, CircleStop, Plus, X, Zap } from 'lucide-react-native'
+import { ArrowUp, CircleStop, ExpandCorner, Plus, X, Zap } from '../../ui/icons'
 import { useMemo, useState, type ReactNode, type RefObject } from 'react'
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native'
+import { Text, TextInput } from 'react-native'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession } from '../../types'
 import { MentionPopover, splitDraftSegments, type MentionGroup } from '../../ui/mention-popover'
@@ -8,10 +8,10 @@ import { formatQuoteDraftSnippet } from '../../ui/quote-helpers'
 import { QuoteMarkIcon } from '../../ui/quote-preview'
 import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
-import { ExpandCornerIcon } from '../../ui/composer-expand-icons'
 import { triggerLightHaptic } from '../../ui/haptics'
 import { nextStackedOverflowLength, shouldShowExpandCorner, shouldUseStackedComposer } from './composer-gate'
 import { createStyles } from './styles'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
 
 type BackendChatTextKeys = Record<
   'generating' | 'messageLabel' | 'placeholder' | 'policyHint',
@@ -246,8 +246,8 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
                   style={({ pressed }) => [styles.stopButton, pressed && !stopping && styles.stopPressed, stopping && styles.sendDisabled]}
                 >
                   {stopping
-                    ? <ActivityIndicator size="small" color={colors.onInverse} />
-                    : <CircleStop size={18} color={colors.onInverse} />}
+                    ? <ActivityIndicator size="small" color={colors.danger} />
+                    : <CircleStop size={18} color={colors.danger} />}
                 </Pressable>
                 : <>
                   {/* With text in the composer the primary action is the send
@@ -268,8 +268,8 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
                       style={({ pressed }) => [styles.stopButtonSmall, pressed && !stopping && styles.stopPressed, stopping && styles.sendDisabled]}
                     >
                       {stopping
-                        ? <ActivityIndicator size="small" color={colors.onInverse} />
-                        : <CircleStop size={16} color={colors.onInverse} />}
+                        ? <ActivityIndicator size="small" color={colors.danger} />
+                        : <CircleStop size={16} color={colors.danger} />}
                     </Pressable>
                   )}
                   <Pressable
@@ -282,8 +282,8 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
                     style={({ pressed }) => [styles.sendButton, pressed && styles.sendPressed, !sending && sendDisabled && styles.sendDisabled]}
                   >
                     {sending
-                      ? <ActivityIndicator size="small" color={colors.onInverse ?? colors.white} />
-                      : <ArrowUp size={18} color={sendDisabled ? colors.subtle : (colors.onInverse ?? colors.white)} strokeWidth={2.4} />}
+                      ? <ActivityIndicator size="small" color={colors.onPrimary ?? colors.white} />
+                      : <ArrowUp size={18} color={sendDisabled ? colors.subtle : (colors.onPrimary ?? colors.white)} strokeWidth={2.4} />}
                   </Pressable>
                 </>}
             </View>
@@ -296,7 +296,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
               hitSlop={6}
               style={({ pressed }) => [styles.composerExpandCorner, pressed && styles.plusPressed]}
             >
-              <ExpandCornerIcon size={15} color={colors.muted} />
+              <ExpandCorner size={15} color={colors.muted} />
             </Pressable>
           )}
         </View>

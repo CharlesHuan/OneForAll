@@ -1,14 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Modal,
-  Pressable,
   ScrollView,
   RefreshControl,
   StyleSheet,
   Text,
   TextInput,
-  View,
 } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
@@ -34,7 +31,7 @@ import {
   Trash2,
   Users,
   X,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import { isVisibleSession } from '../lib/session-visibility'
 import { strings as s } from '../locales/i18n'
 import { browseScope } from '../services/browse-memory'
@@ -66,6 +63,8 @@ import { BotAvatar, BotAvatarWithBadge, RoomAvatar } from './bot/avatar'
 import { BotEditor, type BotPerform } from './bot/editor'
 import { BotFloatingPopover, useBotModalsGate, type BotPopoverAction } from './bot/popover-menu'
 import { BotProfilePage } from './bot/profile-page'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 /** Load once on entry or reconnection; roster refreshes are otherwise explicit. */
 export function useBotTeamLoad(enabled: boolean): void {
@@ -511,7 +510,7 @@ export function BotSidebarSection({
         {state !== undefined && state.bots.length === 0 && state.rooms.length === 0 && (
           <View style={styles.emptyWrap}>
             <EmptyState
-              icon={Bot}
+              pose="heart"
               title={s.bots.empty}
               body={s.bots.emptyHint}
               action={
@@ -1135,7 +1134,7 @@ function createStyles(colors: ThemeColors) {
       gap: 4,
       height: 38,
       paddingHorizontal: 13,
-      borderRadius: 19,
+      borderRadius: 3,
       flexShrink: 0,
     },
     filterPillText: {
@@ -1150,7 +1149,7 @@ function createStyles(colors: ThemeColors) {
       gap: 6,
       height: 38,
       paddingHorizontal: 12,
-      borderRadius: 19,
+      borderRadius: 3,
       minWidth: 0,
     },
     topSearchInput: {
@@ -1163,16 +1162,13 @@ function createStyles(colors: ThemeColors) {
     plusCircleBtn: {
       width: 38,
       height: 38,
-      borderRadius: 19,
+      borderRadius: 3,
       flexShrink: 0,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: '#000',
-      shadowOpacity: 0.08,
-      shadowRadius: 8,
-      shadowOffset: { width: 0, height: 2 },
+      shadowColor: 'transparent',
       elevation: 2,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     scroll: {
@@ -1191,7 +1187,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 10,
       paddingVertical: 11,
       minHeight: 72,
-      borderRadius: 18,
+      borderRadius: 3,
     },
     rowSelected: {
       backgroundColor: colors.primarySoft,
@@ -1202,7 +1198,7 @@ function createStyles(colors: ThemeColors) {
     groupAvatarBox: {
       width: 50,
       height: 50,
-      borderRadius: 18,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       position: 'relative',
@@ -1273,15 +1269,12 @@ function createStyles(colors: ThemeColors) {
     dockGridBtn: {
       width: 44,
       height: 44,
-      borderRadius: 15,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 10,
-      shadowOffset: { width: 0, height: 3 },
+      shadowColor: 'transparent',
       elevation: 2,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     dockSearchCapsule: {
@@ -1291,13 +1284,10 @@ function createStyles(colors: ThemeColors) {
       gap: 8,
       height: 44,
       paddingHorizontal: 14,
-      borderRadius: 22,
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 10,
-      shadowOffset: { width: 0, height: 3 },
+      borderRadius: 3,
+      shadowColor: 'transparent',
       elevation: 2,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     dockSearchInput: {
@@ -1340,9 +1330,9 @@ function createStyles(colors: ThemeColors) {
     unifiedInboxCard: {
       marginHorizontal: 6,
       marginBottom: 6,
-      borderRadius: 16,
+      borderRadius: 3,
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       overflow: 'hidden',
     },
@@ -1375,7 +1365,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.warning,
     },
     unifiedInboxList: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     unifiedInboxRow: {
@@ -1388,7 +1378,7 @@ function createStyles(colors: ThemeColors) {
     unifiedInboxKindBadge: {
       paddingHorizontal: 7,
       paddingVertical: 2,
-      borderRadius: 6,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     unifiedInboxKindText: {
@@ -1409,7 +1399,7 @@ function createStyles(colors: ThemeColors) {
     emptyWrap: { paddingVertical: spacing.lg, paddingHorizontal: 8 },
     sectionBlock: { gap: 4, marginTop: 4, paddingHorizontal: 6 },
     rowDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     pressedFade: { opacity: 0.72 },
@@ -1511,7 +1501,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 8,
       borderRadius: radius.lg,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     installCodeText: {

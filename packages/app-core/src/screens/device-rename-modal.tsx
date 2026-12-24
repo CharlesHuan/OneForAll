@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { X } from 'lucide-react-native'
+import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text } from 'react-native'
+import { X } from '../ui/icons'
 import { MAX_DEVICE_NAME_LENGTH } from '@dsh-remote/protocol'
 import { strings } from '../locales/i18n'
 import { useAppStore } from '../state/store'
@@ -10,6 +10,8 @@ import { useResponsiveLayout } from '../ui/responsive'
 import { radius, spacing, type, type ThemeColors } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { Pressable, TextInput, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export function DeviceRenameModal({ device, onClose }: { device: RemoteDevice; onClose: () => void }) {
   const [name, setName] = useState(device.name)
@@ -89,12 +91,12 @@ export function DeviceRenameModal({ device, onClose }: { device: RemoteDevice; o
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     backdrop: { flex: 1, justifyContent: 'center', padding: spacing.xl, backgroundColor: colors.modalBackdrop },
-    sheet: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, gap: spacing.sm, zIndex: 1, elevation: 1 },
+    sheet: { backgroundColor: colors.surface, borderWidth: UNIT, borderColor: colors.frame, borderRadius: radius.lg, padding: spacing.lg, gap: spacing.sm, zIndex: 1, elevation: 1 },
     sheetScroll: { flexGrow: 0, flexShrink: 1 },
     sheetScrollContent: { gap: spacing.sm },
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs },
     title: { ...type.heading, flex: 1, color: colors.ink },
-    input: { ...type.body, color: colors.ink, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, minHeight: 48 },
+    input: { ...type.body, color: colors.ink, borderWidth: UNIT, borderColor: colors.frame, borderRadius: radius.md, padding: spacing.sm, minHeight: 48 },
     hint: { ...type.small, color: colors.muted },
     error: { ...type.small, color: colors.danger },
   })

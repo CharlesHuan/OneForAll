@@ -3,22 +3,18 @@ import { AttentionInboxPill, attentionStatusVisual } from './attention-inbox-she
 import { useAttentionStore } from '../state/attention-store'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import {
-  ActivityIndicator,
   Animated,
   Easing,
   Keyboard,
   KeyboardAvoidingView,
   PanResponder,
   Platform,
-  TextInput,
   SectionList,
   RefreshControl,
   ScrollView,
   Modal,
-  Pressable,
   StyleSheet,
   Text,
-  View,
 } from 'react-native'
 import { Alert } from '../ui/alert'
 import * as Haptics from 'expo-haptics'
@@ -42,16 +38,15 @@ import {
   Sliders,
   Star,
   X,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAppStore } from '../state/store'
 import { selectCustomAcpBackends } from '../state/store-state'
 import { dispatchSessionCatalogCommand } from '../state/session-catalog-commands'
 import type { AgentBackend, RemoteSession, WorkspaceView } from '../types'
 import { strings } from '../locales/i18n'
-import { AppBrandMark } from '../ui/app-brand-mark'
-import { EvaPilotSyncCard } from '../ui/eva-chrome'
-import { getEvaThemeSlice } from '../ui/eva-theme'
+import { Hamster, HamsterPeek } from '../ui/hamster'
+import { WordMark } from '../ui/word-mark'
 import { useEvaSyncDisplay } from '../state/eva-sync-quota'
 import { ErrorBanner, GroupCard, GroupRow, IconButton, SectionTitle } from '../ui/components'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
@@ -94,6 +89,8 @@ import { createModalActionQueue } from './chat/modal-action-queue'
 import { usePickerListMaxHeight } from './chat/modal'
 import { SessionContextMenuModal } from './session-context-menu-modal'
 import { CreateWorkspaceModal, RenameWorkspaceModal, WorkspaceActionsModal } from './workspace-modals'
+import { ActivityIndicator, PixelBattery, PixelFrame, Pressable, TextInput, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const SESSION_PAGE_SIZE = 20
 const EMPTY_SECTIONS: DrawerSection[] = []
@@ -219,7 +216,6 @@ interface SessionListRowProps {
   isFirstInList: boolean
   isLastInCard: boolean
   attentionStatus?: AttentionStatus
-  scheme: Parameters<typeof attentionStatusVisual>[2]
   isPinned: boolean
   isArchived: boolean
   depth: number
@@ -250,7 +246,6 @@ const SessionListRow = memo(function SessionListRow({
   isFirstInList,
   isLastInCard,
   attentionStatus,
-  scheme,
   isPinned,
   isArchived,
   depth,
@@ -269,7 +264,7 @@ const SessionListRow = memo(function SessionListRow({
   onTouchCancel,
   onMorePress,
 }: SessionListRowProps) {
-  const status = attentionStatus && attentionStatusVisual(attentionStatus, colors, scheme)
+  const status = attentionStatus && attentionStatusVisual(attentionStatus, colors)
   const handoffLabel = handoffSourceLabel !== undefined
     ? (handoffSourceLabel.length > 0 ? strings.handoff.badgeFrom(handoffSourceLabel) : strings.handoff.title)
     : undefined
@@ -388,7 +383,7 @@ const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
     >
       <View style={styles.workspaceRowLeft}>
         {expanded
-          ? <FolderOpen size={18} color={colors.primary} strokeWidth={1.8} />
+          ? <FolderOpen size={18} color={colors.ink} strokeWidth={1.8} />
           : <Folder size={18} color={colors.muted} strokeWidth={1.8} />}
         <Text style={styles.workspaceRowTitle} numberOfLines={1}>
           {title}
@@ -885,10 +880,10 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const toolbarRef = useRef<View>(null)
   const containerRef = useRef<View>(null)
 
-  const theme = useTheme()
-  const { colors, scheme } = theme
-  const { evaIdentity, evaColors } = getEvaThemeSlice(theme)
-  const { syncText, syncPercent, refresh: refreshSyncQuota } = useEvaSyncDisplay(backend)
+  const { colors } = useTheme()
+  const insets = useSafeAreaInsets()
+  const quota = useEvaSyncDisplay(backend)
+  const quotaLabel = quota.kind === 'balance' ? strings.quota.balance : strings.quota.weekly
   const styles = useThemedStyles(createStyles)
 
   useEffect(() => {
@@ -1655,7 +1650,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           isFirstInList={isFirstInList}
           isLastInCard={isLastInCard}
           attentionStatus={attentionStatusBySession.get(item.sessionId) ?? (isRunning ? 'running' : undefined)}
-          scheme={scheme}
           isPinned={isPinned}
           isArchived={isArchived}
           depth={depth}
@@ -1678,7 +1672,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     },
     [
       attentionStatusBySession,
-      scheme,
       selectedSessionId,
       groupBy,
       lifecycles,
@@ -1714,6 +1707,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         },
       ]}
     >
+      <PixelFrame fill={colors.surface} line={colors.frame} />
       <Text style={styles.modalSectionLabel}>{strings.sessions.groupBy}</Text>
       <Pressable style={styles.modalItem} onPress={() => { updateGroupBy('workspace'); closeConfig() }}>
         <Text style={styles.modalItemText}>{strings.sessions.groupByWorkspace}</Text>
@@ -1758,14 +1752,15 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     </Animated.View>
   )
 
+  const hostConnecting = connectionPhase === 'connecting' || connectionPhase === 'reconnecting'
   const hostStatusDotColor = connectionPhase === 'connected'
     ? colors.onlineDot
-    : connectionPhase === 'connecting' || connectionPhase === 'reconnecting'
-      ? colors.warning
+    : hostConnecting
+      ? colors.primary
       : colors.disabled
   const hostStatusLabel = connectionPhase === 'connected'
     ? strings.status.online
-    : connectionPhase === 'connecting' || connectionPhase === 'reconnecting'
+    : hostConnecting
       ? strings.status.waiting
       : strings.status.offline
   const FooterHostIcon = platform === 'win32' ? Monitor : platform === 'linux' ? Server : Laptop
@@ -1808,29 +1803,24 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
   const content = (
     <View ref={containerRef} style={styles.container} collapsable={false}>
-      <View style={[styles.container, fullWidthCentered && styles.centeredColumn]}>
-      {/* 品牌顶部区 */}
-      <View style={styles.brandHeader}>
-        <View style={styles.brandGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${evaIdentity.appTitle} · ${strings.settings.about}`}
-            disabled={onOpenAbout === undefined}
-            onPress={() => {
-              Keyboard.dismiss()
-              onOpenAbout?.()
-            }}
-            hitSlop={{ top: 6, left: 6, right: 6 }}
-            style={({ pressed }) => [styles.brandLeft, pressed && styles.pressedFade]}
-          >
-            <AppBrandMark size={26} />
-            <Text style={styles.brandTitle} numberOfLines={1}>{evaIdentity.appTitle}</Text>
-            <View style={[styles.evaUnitPill, { backgroundColor: evaColors.primarySoft, borderColor: evaColors.evaArmorBorder }]}>
-              <Text style={[styles.evaUnitPillText, { color: evaColors.evaTelemetryInk }]}>{evaIdentity.unitNumber}</Text>
-            </View>
-          </Pressable>
-        </View>
-        <View style={styles.brandRight}>
+      {/* 顶栏：延伸到状态栏后面，抽屉本身已经留出了状态栏的高度 */}
+      <View style={[styles.appBar, { marginTop: -insets.top, paddingTop: insets.top }]}>
+      <View style={[styles.appBarRow, fullWidthCentered && styles.centeredColumn]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${strings.app.name} · ${strings.settings.about}`}
+          disabled={onOpenAbout === undefined}
+          onPress={() => {
+            Keyboard.dismiss()
+            onOpenAbout?.()
+          }}
+          hitSlop={{ top: 6, left: 6, right: 6 }}
+          style={({ pressed }) => [styles.appBarName, pressed && styles.pressedFade]}
+        >
+          <HamsterPeek />
+          <View style={styles.appBarWord}><WordMark /></View>
+        </Pressable>
+        <View style={styles.appBarActions}>
           {onOpenSettings !== undefined && (
             <Pressable
               accessibilityRole="button"
@@ -1849,17 +1839,36 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           )}
         </View>
       </View>
+      </View>
 
-      <EvaPilotSyncCard
-        identity={evaIdentity}
-        statusLine={connected ? `${deviceName ?? strings.devices.title} · ${hostStatusLabel}` : hostStatusLabel}
-        online={connected}
-        syncText={syncText}
-        syncPercent={syncPercent}
-        theme={evaColors}
-        onPress={onOpenSettings}
-        onSyncPress={refreshSyncQuota}
-      />
+      <View style={[styles.container, fullWidthCentered && styles.centeredColumn]}>
+      {/* 当前电脑：名称、状态和剩余额度，仓鼠坐在下边线上 */}
+      <View style={styles.hostHero}>
+        <View style={styles.hostHeroCopy}>
+          <Text style={styles.hostHeroName} numberOfLines={1} accessibilityRole="header">{deviceName ?? strings.devices.title}</Text>
+          <View style={styles.hostHeroStatus}>
+            <View style={[styles.hostFooterDot, { backgroundColor: hostStatusDotColor }]} />
+            <Text style={styles.hostFooterStatusText} numberOfLines={1}>{hostStatusLabel}</Text>
+          </View>
+          {quota.available && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${quotaLabel} ${quota.syncText}`}
+              accessibilityHint={strings.quota.refresh}
+              onPress={quota.refresh}
+              hitSlop={8}
+              style={({ pressed }) => [styles.hostHeroQuota, pressed && styles.pressedFade]}
+            >
+              <View style={styles.hostHeroQuotaLine}>
+                <Text style={styles.hostFooterStatusText} numberOfLines={1}>{quotaLabel}</Text>
+                <Text style={styles.hostHeroQuotaText} numberOfLines={1}>{quota.syncText}</Text>
+              </View>
+              <PixelBattery percent={quota.syncPercent} colors={colors} />
+            </Pressable>
+          )}
+        </View>
+        <Hamster pose={connected ? 'laptop' : hostConnecting ? 'find' : 'sleep'} pixel={1} edge={false} />
+      </View>
 
       {errorBannerVisible && error !== undefined && (
         <ErrorBanner
@@ -1943,6 +1952,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
             transform: [{ translateY: searchMotion.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }],
           }]}
         >
+          <PixelFrame fill={colors.surface} line={colors.frame} />
           <Search size={16} color={colors.muted} />
           <TextInput
             value={searchQuery}
@@ -2792,21 +2802,14 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
               maxWidth: drawerWidth,
               transform: [{ translateX }],
             },
-            // Capped overlay drawer floats above the dimmed conversation with
-            // rounded trailing corners and a soft right-side shadow; keep
-            // overflow unclipped on this shell so iOS preserves the shadow.
-            // Dark mode lifts the floating surface to `colors.surface` so the
-            // drawer edge stays distinct against the dark scrim without a border.
+            // Next to the dimmed conversation the drawer ends with a line.
             cappedDrawer && styles.drawerCapped,
-            cappedDrawer && scheme === 'dark' && styles.drawerCappedDark,
-            cappedDrawer && !open && styles.drawerHiddenShadow,
           ]}
         >
           <View
             style={[
               styles.drawerClip,
               { paddingTop: insets.top, paddingBottom: insets.bottom },
-              cappedDrawer && styles.drawerClipCapped,
             ]}
           >
             {body}
@@ -2827,42 +2830,42 @@ const createStyles = (colors: ThemeColors) =>
     overlayCappedDark: { backgroundColor: 'rgba(0, 0, 0, 0.68)' },
     drawer: { flex: 1, width: '100%', maxWidth: '100%', backgroundColor: colors.background, overflow: 'hidden' },
     overlayDrawerShell: { flex: 1, width: '100%', maxWidth: '100%', backgroundColor: colors.background },
-    drawerCapped: {
-      borderTopRightRadius: radius.xl,
-      borderBottomRightRadius: radius.xl,
-      shadowColor: colors.shadow,
-      shadowOffset: { width: 4, height: 0 },
-      shadowOpacity: 0.14,
-      shadowRadius: 16,
-      elevation: 8,
-    },
-    drawerCappedDark: { backgroundColor: colors.surface },
-    drawerHiddenShadow: { elevation: 0, shadowOpacity: 0 },
+    drawerCapped: { borderRightWidth: UNIT, borderRightColor: colors.frame },
     drawerClip: { flex: 1, overflow: 'hidden' },
-    drawerClipCapped: { borderTopRightRadius: radius.xl, borderBottomRightRadius: radius.xl },
-    inlineDrawer: { width: '100%', maxWidth: '100%', borderRadius: 0, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.separator },
+    inlineDrawer: { width: '100%', maxWidth: '100%', borderRadius: 0, borderRightWidth: UNIT, borderRightColor: colors.separator },
     container: { flex: 1 },
     centeredColumn: { width: '100%', maxWidth: DRAWER_FULL_CONTENT_MAX_WIDTH, alignSelf: 'center' },
 
-    brandHeader: {
+    appBar: { backgroundColor: colors.bar, borderBottomWidth: UNIT, borderBottomColor: colors.border },
+    appBarRow: {
       flexDirection: 'row',
-      alignItems: 'center',
+      alignItems: 'flex-end',
       justifyContent: 'space-between',
-      minHeight: 60,
+      minHeight: 48,
       paddingLeft: spacing.lg,
-      paddingRight: spacing.md,
-      paddingTop: spacing.md,
-      paddingBottom: spacing.md,
+      paddingRight: spacing.sm,
     },
-    brandGroup: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, marginRight: spacing.sm },
-    brandLeft: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, marginRight: spacing.sm, gap: 8 },
-    brandTitle: { ...type.heading, fontSize: 20, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2, color: colors.ink, flexShrink: 1 },
-    evaUnitPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
-    evaUnitPillText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4, ...tabularNumsStyle },
-    brandRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    drawerErrorBanner: { marginHorizontal: spacing.md, marginBottom: spacing.xs },
+    appBarName: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
+    appBarWord: { paddingBottom: 8 },
+    appBarActions: { flexDirection: 'row', alignItems: 'center', alignSelf: 'center', gap: spacing.xs },
+    hostHero: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: spacing.md,
+      marginHorizontal: spacing.lg,
+      paddingTop: spacing.sm,
+      borderBottomWidth: UNIT,
+      borderBottomColor: colors.shelf,
+    },
+    hostHeroCopy: { flex: 1, minWidth: 0, alignSelf: 'center', gap: 3, paddingBottom: spacing.xs },
+    hostHeroName: { ...type.heading, fontSize: 18, lineHeight: 24, fontWeight: '700', color: colors.ink },
+    hostHeroStatus: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    hostHeroQuota: { marginTop: 3, gap: 3 },
+    hostHeroQuotaLine: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm },
+    hostHeroQuotaText: { ...type.caption, fontSize: 12.5, fontWeight: '700', color: colors.ink, ...tabularNumsStyle },
+    drawerErrorBanner: { marginHorizontal: spacing.md, marginTop: spacing.sm, marginBottom: spacing.xs },
     iconBtn: { width: 34, height: 34, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-    iconBtnRound: { width: 36, height: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
+    iconBtnRound: { width: 36, height: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: UNIT, borderColor: colors.separator, ...floatingShadow(colors) },
 
     favoritesWrap: {
       paddingHorizontal: spacing.md,
@@ -2917,8 +2920,6 @@ const createStyles = (colors: ThemeColors) =>
       marginBottom: spacing.xs,
       paddingHorizontal: spacing.md,
       height: 42,
-      borderRadius: radius.pill,
-      backgroundColor: colors.surfaceStrong,
     },
     searchInput: { flex: 1, ...type.body, fontSize: 15, color: colors.ink, paddingVertical: 0 },
 
@@ -2930,7 +2931,7 @@ const createStyles = (colors: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
       backgroundColor: 'transparent',
       paddingHorizontal: spacing.md,
@@ -2950,7 +2951,7 @@ const createStyles = (colors: ThemeColors) =>
       height: 36,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightWidth: UNIT,
       borderRightColor: colors.separator,
     },
     hostFooterInfo: {
@@ -2965,7 +2966,7 @@ const createStyles = (colors: ThemeColors) =>
     hostFooterNameRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0, flexShrink: 1 },
     hostFooterName: { ...type.bodyStrong, fontSize: 13.5, lineHeight: 18, color: colors.ink, flexShrink: 1 },
     hostFooterStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
-    hostFooterDot: { width: 6, height: 6, borderRadius: 3 },
+    hostFooterDot: { width: 6, height: 6, borderRadius: 1 },
     hostFooterStatusText: { ...type.caption, fontSize: 12, color: colors.muted },
     footerSettingsBtn: {
       width: 36,
@@ -3027,7 +3028,7 @@ const createStyles = (colors: ThemeColors) =>
       marginHorizontal: spacing.md,
       backgroundColor: colors.card,
       borderTopColor: colors.separator,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       overflow: 'hidden',
     },
     sessionRowCardTop: {
@@ -3047,19 +3048,19 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceStrong,
       borderRadius: radius.lg,
       borderWidth: 1,
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
       opacity: 0.9,
     },
     dropTargetAbove: {
       borderTopWidth: 2,
-      borderTopColor: colors.primary,
+      borderTopColor: colors.brandLine,
     },
     dropTargetBelow: {
       borderBottomWidth: 2,
-      borderBottomColor: colors.primary,
+      borderBottomColor: colors.brandLine,
     },
-    statusIndicatorSlot: { width: 14, alignItems: 'flex-start', justifyContent: 'center' },
-    runningDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success },
+    statusIndicatorSlot: { width: 18, alignItems: 'flex-start', justifyContent: 'center' },
+    runningDot: { width: 7, height: 7, borderRadius: 1, backgroundColor: colors.success },
     sessionText: { ...type.body, fontSize: 15, color: colors.ink, flex: 1, marginRight: spacing.xs },
     sessionTextSelected: { fontWeight: '600', color: colors.primary },
     handoffBadgeSlot: { marginRight: spacing.xs, flexShrink: 0 },
@@ -3073,7 +3074,7 @@ const createStyles = (colors: ThemeColors) =>
       marginHorizontal: spacing.md,
       backgroundColor: colors.card,
       borderTopColor: colors.separator,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderBottomLeftRadius: radius.xl,
       borderBottomRightRadius: radius.xl,
       ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : {}),
@@ -3091,12 +3092,7 @@ const createStyles = (colors: ThemeColors) =>
     configPopover: {
       position: 'absolute',
       width: 220,
-      backgroundColor: colors.surface,
-      borderRadius: radius.xl,
       padding: spacing.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-      ...floatingShadow(colors, 'high'),
       zIndex: 1000,
     },
     modalSectionLabel: { ...type.caption, color: colors.muted, marginBottom: 4, fontWeight: '600' },
@@ -3108,7 +3104,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingHorizontal: 4,
     },
     modalItemText: { ...type.small, color: colors.ink },
-    modalDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginVertical: 6 },
+    modalDivider: { height: UNIT, backgroundColor: colors.separator, marginVertical: 6 },
 
     archivedText: { color: colors.muted, fontStyle: 'italic' },
     pinIndicator: { marginLeft: 4, marginRight: 2, alignItems: 'center', justifyContent: 'center' },
@@ -3117,7 +3113,7 @@ const createStyles = (colors: ThemeColors) =>
       minHeight: 44,
       paddingHorizontal: 8,
       marginLeft: 2,
-      borderRadius: 22,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -3135,7 +3131,7 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
       borderRadius: radius.xl,
       padding: spacing.lg,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       ...floatingShadow(colors, 'high'),
     },
@@ -3180,7 +3176,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingVertical: 10,
       paddingHorizontal: spacing.lg,
       borderRadius: radius.pill,
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
     },
     renameConfirmText: {
       ...type.small,
@@ -3246,7 +3242,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingVertical: spacing.md,
     },
     harnessOptionDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     harnessOptionInfo: {

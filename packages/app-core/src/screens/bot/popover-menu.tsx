@@ -1,13 +1,14 @@
 import { strings } from '../../locales/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
-import type { LucideIcon } from 'lucide-react-native'
+import { Animated, Easing, Modal, Platform, StyleSheet, Text } from 'react-native'
+import type { PixelIcon } from '../../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
-import { hexToRgba } from '../../ui/theme'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createModalActionQueue } from '../chat/modal-action-queue'
+import { MovingView, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 /** Keep BotModalsHost alive briefly after store modals close so popover action delays, ConfirmDialog fade/onDismiss, and BotProfilePage slide-out + iOS native dismiss can finish cleanly. */
 export const BOT_MODALS_LINGER_MS = 500
@@ -87,7 +88,7 @@ const NATIVE_DISMISS_FALLBACK_MS = 180
 export interface BotPopoverAction {
   key: string
   label: string
-  icon?: LucideIcon
+  icon?: PixelIcon
   danger?: boolean
   selected?: boolean
   disabled?: boolean
@@ -116,7 +117,7 @@ export function BotFloatingPopover({
   bottomOffset?: number
 }) {
   const insets = useSafeAreaInsets()
-  const { colors, scheme } = useTheme()
+  const { colors } = useTheme()
   const reduceMotion = useReduceMotion()
   const styles = useThemedStyles(createPopoverStyles)
   const anim = useRef(new Animated.Value(0)).current
@@ -252,10 +253,9 @@ export function BotFloatingPopover({
             accessibilityRole="button"
             accessibilityLabel={strings.common.close}
           />
-          <Animated.View
+          <MovingView
             style={[
               styles.card,
-              scheme === 'light' ? styles.cardLight : styles.cardDark,
               positionStyle,
               { opacity: anim, transform: [{ scale }] },
             ]}
@@ -287,7 +287,7 @@ export function BotFloatingPopover({
                 </Pressable>
               )
             })}
-          </Animated.View>
+          </MovingView>
         </View>
       )}
     </Modal>
@@ -303,24 +303,12 @@ const createPopoverStyles = (colors: ThemeColors) =>
       position: 'absolute',
       minWidth: 224,
       maxWidth: 276,
-      borderRadius: 24,
+      borderRadius: 3,
+      backgroundColor: colors.surface,
+      borderWidth: UNIT,
+      borderColor: colors.frame,
       paddingVertical: 8,
       paddingHorizontal: 6,
-      shadowColor: '#000',
-      shadowOpacity: 0.14,
-      shadowRadius: 24,
-      shadowOffset: { width: 0, height: 10 },
-      elevation: 12,
-    },
-    cardLight: {
-      backgroundColor: hexToRgba(colors.surface, 0.96),
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-    },
-    cardDark: {
-      backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
     },
     row: {
       flexDirection: 'row',
@@ -329,7 +317,7 @@ const createPopoverStyles = (colors: ThemeColors) =>
       minHeight: 46,
       paddingHorizontal: 14,
       paddingVertical: 8,
-      borderRadius: 16,
+      borderRadius: 3,
     },
     rowSelected: {
       backgroundColor: colors.primarySoft,

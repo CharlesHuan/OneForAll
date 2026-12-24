@@ -3,6 +3,7 @@ import { compactType, DEFAULT_CHAT_APPEARANCE, radius, resolveChatMetrics } from
 import type { ChatAppearance, ThemeColors } from './theme'
 import { monoFontFamily } from './platform-style'
 import type { Token } from 'markdown-it'
+import { UNIT } from './pixel-grid'
 
 export interface MarkdownNode {
   key: number
@@ -209,7 +210,7 @@ export function createMarkdownStyles(
     link: { color: colors.primary, fontWeight: '500' },
     linkExternal: { color: colors.primary, fontWeight: '500' },
     linkExternalIcon: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-    citationBadge: { backgroundColor: colors.surfaceStrong, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1, marginHorizontal: 2 },
+    citationBadge: { backgroundColor: colors.surfaceStrong, borderRadius: 1, paddingHorizontal: 5, paddingVertical: 1, marginHorizontal: 2 },
     citationText: { fontSize: 11, fontWeight: '600', color: colors.primary },
     blockedLink: { color: colors.muted, textDecorationLine: 'line-through' },
     inlineCode: {
@@ -221,14 +222,14 @@ export function createMarkdownStyles(
       backgroundColor: colors.surfaceStrong,
       paddingHorizontal: 5,
       paddingVertical: 1.5,
-      borderRadius: 5,
+      borderRadius: 1,
       includeFontPadding: false,
     },
-    mentionCode: { color: colors.primary, backgroundColor: colors.primarySoft, borderRadius: 5, paddingHorizontal: 5 },
+    mentionCode: { color: colors.primary, backgroundColor: colors.primarySoft, borderRadius: 1, paddingHorizontal: 5 },
     imageAlt: { color: colors.muted, fontStyle: 'italic' },
     codeBlock: {
       alignSelf: 'stretch',
-      borderRadius: 16,
+      borderRadius: 3,
       backgroundColor: colors.codeSurface ?? colors.surface,
       paddingHorizontal: 16,
       paddingVertical: 14,
@@ -237,20 +238,20 @@ export function createMarkdownStyles(
     code: { fontFamily: monoFontFamily, fontSize: m.codeFontSize, lineHeight: m.codeLineHeight, letterSpacing: m.codeLetterSpacing, color: colors.ink, includeFontPadding: false },
     blockquote: {
       borderLeftWidth: 3,
-      borderLeftColor: colors.primary,
+      borderLeftColor: colors.brandLine,
       backgroundColor: colors.toolSurface ?? colors.surfaceStrong,
       paddingHorizontal: 12,
       paddingVertical: Math.max(8, Math.round(m.paragraphGap * 0.85)),
-      borderRadius: 6,
+      borderRadius: 3,
       marginBottom: m.paragraphGap,
     },
     blockquoteContent: {
       marginBottom: -m.paragraphGap,
     },
-    blockquotePreview: { backgroundColor: colors.surfaceStrong, borderColor: 'transparent', borderLeftWidth: 3, borderLeftColor: colors.primary, borderRadius: 6, marginVertical: m.listGap },
+    blockquotePreview: { backgroundColor: colors.surfaceStrong, borderColor: 'transparent', borderLeftWidth: 3, borderLeftColor: colors.brandLine, borderRadius: 3, marginVertical: m.listGap },
     calloutCard: { borderRadius: radius.md, borderWidth: 1, padding: 10, marginVertical: m.paragraphGap, alignSelf: 'stretch' },
     calloutHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
-    calloutIconWrap: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+    calloutIconWrap: { width: 18, height: 18, borderRadius: 3, alignItems: 'center', justifyContent: 'center' },
     calloutTitle: { ...t.smallStrong, fontSize: m.calloutBodyFontSize, lineHeight: Math.round(m.calloutBodyFontSize * 1.35), fontWeight: '600' },
     calloutBody: { ...t.body, fontSize: m.calloutBodyFontSize, lineHeight: m.calloutBodyLineHeight, letterSpacing: m.letterSpacing },
     calloutBodyContainer: { marginTop: 4, marginBottom: -m.paragraphGap },
@@ -264,12 +265,12 @@ export function createMarkdownStyles(
     listContent: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     checkboxChecked: { width: m.checkboxSize, height: m.checkboxSize, borderRadius: Math.max(4, Math.round(m.checkboxSize * 0.25)), alignItems: 'center', justifyContent: 'center' as const, marginRight: 8, marginTop: Math.max(2, Math.round((m.bodyLineHeight - m.checkboxSize) / 2)) },
     checkboxUnchecked: { width: m.checkboxSize, height: m.checkboxSize, borderRadius: Math.max(4, Math.round(m.checkboxSize * 0.25)), borderWidth: 1.5, marginRight: 8, marginTop: Math.max(2, Math.round((m.bodyLineHeight - m.checkboxSize) / 2)) },
-    rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginTop: m.headingTopGap, marginBottom: m.paragraphGap },
+    rule: { height: UNIT, backgroundColor: colors.separator, marginTop: m.headingTopGap, marginBottom: m.paragraphGap },
     tableContainer: { alignSelf: 'stretch', marginVertical: m.paragraphGap },
     tableScrollContent: { minWidth: '100%' },
-    table: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.sm, overflow: 'hidden', minWidth: '100%' },
+    table: { borderWidth: UNIT, borderColor: colors.border, borderRadius: radius.sm, overflow: 'hidden', minWidth: '100%' },
     tableRow: { flexDirection: 'row', minWidth: '100%' },
-    tableCell: { minWidth: 80, paddingHorizontal: 9, paddingVertical: 7, borderRightWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, justifyContent: 'center' },
+    tableCell: { minWidth: 80, paddingHorizontal: 9, paddingVertical: 7, borderRightWidth: UNIT, borderBottomWidth: UNIT, borderColor: colors.border, justifyContent: 'center' },
     tableHeader: { backgroundColor: colors.surfaceStrong },
     tableHeaderText: { ...t.smallStrong, fontSize: m.tableFontSize, lineHeight: m.tableLineHeight, letterSpacing: m.letterSpacing, fontWeight: '600', color: colors.ink },
     tableText: { ...t.small, fontSize: m.tableFontSize, lineHeight: m.tableLineHeight, letterSpacing: m.letterSpacing, color: colors.ink },

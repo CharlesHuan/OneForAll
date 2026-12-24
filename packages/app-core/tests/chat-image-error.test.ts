@@ -258,6 +258,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }))
 
+vi.mock('../src/ui/pixel', async () => (await import('./mock-pixel')).pixelMock)
 vi.mock('../src/ui/theme-context', () => ({
   useTheme: () => ({
     colors: {

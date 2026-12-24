@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ScrollView, StyleSheet, Text } from 'react-native'
 import { WebView } from 'react-native-webview'
-import { CirclePlus } from 'lucide-react-native'
+import { CirclePlus } from '../ui/icons'
 import { requireSessionTools } from '../state/store'
 import { createNativeRpcId } from '../services/rpc-id'
 import { TerminalAttachment } from '../services/terminal-attachment'
 import type { TerminalInfo } from '../services/session-tools'
 import { terminalHtml } from '../generated/terminal-html'
 import { strings as t } from '../locales/i18n'
-import { BlurHeaderFrame, IconButton, TopBar } from '../ui/components'
+import { HeaderFrame, IconButton, TopBar } from '../ui/components'
 import { androidRipple, continuousRadius } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { hexToRgba, radius, spacing, type } from '../ui/theme'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { sessionToolsError } from './session-tools-error'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const SOURCE = { html: terminalHtml, baseUrl: 'about:blank' }
 
@@ -209,7 +211,7 @@ export function TerminalPanel({ sessionId, onClose, headerAccessory }: { session
     else if (!writable) status = info.state === 'running' ? t.tools.controlDenied : t.tools.exited
   }
   const statusBusy = pending || (error === undefined && active !== undefined && info === undefined)
-  return <BlurHeaderFrame inset header={<View><TopBar
+  return <HeaderFrame inset header={<View><TopBar
     title={t.tools.terminal}
     onBack={onClose}
     action={<IconButton label={t.tools.newTerminal} icon={CirclePlus} tint={colors.primary} onPress={() => void create()} disabled={busy || !ready} />}
@@ -278,7 +280,7 @@ export function TerminalPanel({ sessionId, onClose, headerAccessory }: { session
         <TerminalChip key={label} label={label} variant="key" disabled={!writable} onPress={() => input(data)} />
       ))}
     </ScrollView>
-  </BlurHeaderFrame>
+  </HeaderFrame>
 }
 /** A tab labelled with its working directory says nothing on a phone-width strip; the shell name does. */
 function terminalLabel(item: TerminalInfo): string {
@@ -311,8 +313,8 @@ function createStyles(colors: ThemeColors) {
     },
     statusText: { ...type.caption, color: colors.ink, flexShrink: 1 },
     controls: { flexGrow: 0, backgroundColor: colors.background },
-    controlsTop: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
-    controlsBottom: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator },
+    controlsTop: { borderBottomWidth: UNIT, borderBottomColor: colors.separator },
+    controlsBottom: { borderTopWidth: UNIT, borderTopColor: colors.separator },
     row: { gap: 6, paddingHorizontal: spacing.sm, paddingVertical: 6, alignItems: 'center' },
     chip: {
       height: 34,
@@ -323,12 +325,12 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    chipPrimary: { backgroundColor: colors.primary },
+    chipPrimary: { backgroundColor: colors.brand },
     chipQuiet: { backgroundColor: colors.surfaceStrong },
     chipDanger: { backgroundColor: colors.dangerSoft },
     chipKey: {
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     chipPressed: { opacity: 0.72 },

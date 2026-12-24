@@ -7,10 +7,6 @@ export interface AttentionBackendIdentity {
   label: string
   /** Single-character notification/emblem glyph. */
   shortBadge: string
-  /** Restrained brand accent dot/glyph tint in light mode. */
-  accentLight: string
-  /** Restrained brand accent dot/glyph tint in dark mode. */
-  accentDark: string
 }
 
 export interface AttentionBackendFilterOption extends AttentionBackendIdentity {
@@ -22,71 +18,51 @@ const KNOWN_BACKENDS: Readonly<Record<string, AttentionBackendIdentity>> = {
     key: 'harness',
     label: 'DeepSeek Harness',
     shortBadge: 'D',
-    accentLight: '#3B5BDB',
-    accentDark: '#7B95FF',
   },
   codex: {
     key: 'codex',
     label: 'Codex',
     shortBadge: 'X',
-    accentLight: '#0F766E',
-    accentDark: '#34D399',
   },
   antigravity: {
     key: 'antigravity',
     label: 'Antigravity',
     shortBadge: 'A',
-    accentLight: '#6366F1',
-    accentDark: '#818CF8',
   },
   hermes: {
     key: 'hermes',
     label: 'Hermes',
     shortBadge: 'H',
-    accentLight: '#B45309',
-    accentDark: '#FBBF24',
   },
   kimi: {
     key: 'kimi',
     label: 'Kimi',
     shortBadge: 'K',
-    accentLight: '#1D4ED8',
-    accentDark: '#60A5FA',
   },
   cursor: {
     key: 'cursor',
     label: 'Cursor',
     shortBadge: 'U',
-    accentLight: '#0284C7',
-    accentDark: '#38BDF8',
   },
   claude: {
     key: 'claude',
     label: 'Claude',
     shortBadge: 'C',
-    accentLight: '#C2410C',
-    accentDark: '#FB923C',
   },
   opencode: {
     key: 'opencode',
     label: 'OpenCode',
     shortBadge: 'O',
-    accentLight: '#0D9488',
-    accentDark: '#2DD4BF',
   },
   pi: {
     key: 'pi',
     label: 'Pi',
     shortBadge: 'P',
-    accentLight: '#9D174D',
-    accentDark: '#F472B6',
   },
   'ds-bot': {
     key: 'ds-bot',
     label: 'DS-Bot',
     shortBadge: 'B',
-    accentLight: '#475569',
-    accentDark: '#94A3B8',
   },
 }
 
@@ -118,8 +94,8 @@ function formatCustomAdapterLabel(raw: string): string {
 }
 
 /**
- * Resolves a single canonical brand identity (label, short glyph, accent colors,
- * and filter key) across DeepSeek Harness, Codex, Antigravity, Hermes, Kimi, Cursor,
+ * Resolves a single canonical brand identity (label, short glyph and filter key)
+ * across DeepSeek Harness, Codex, Antigravity, Hermes, Kimi, Cursor,
  * Claude, OpenCode, Pi, DS-Bot, and custom ACP adapters.
  */
 export function resolveAttentionBackendIdentity(
@@ -139,8 +115,6 @@ export function resolveAttentionBackendIdentity(
       key: 'acp',
       label: 'ACP',
       shortBadge: 'A',
-      accentLight: '#475569',
-      accentDark: '#94A3B8',
     }
   }
 
@@ -150,8 +124,6 @@ export function resolveAttentionBackendIdentity(
     key: `acp:${normalized}`,
     label,
     shortBadge: glyphMatch ? glyphMatch[0].toUpperCase() : 'A',
-    accentLight: '#475569',
-    accentDark: '#94A3B8',
   }
 }
 

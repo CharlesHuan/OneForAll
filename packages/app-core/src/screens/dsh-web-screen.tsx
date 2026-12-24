@@ -1,6 +1,6 @@
 import { strings } from '../locales/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Modal, Platform, StyleSheet, Text, View } from 'react-native'
+import { Modal, Platform, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import WebView from 'react-native-webview'
 import { dshWebGrantSchema, type DshWebGrant } from '@dsh-remote/protocol'
@@ -8,6 +8,7 @@ import { useAppStore } from '../state/store'
 import { ErrorBanner, TopBar } from '../ui/components'
 import { spacing } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
+import { ActivityIndicator } from '../ui/pixel'
 
 type LanWebSession = DshWebGrant & { close(): Promise<void> }
 
@@ -173,7 +174,7 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
     : strings.dshWeb.connecting
   return (
     <Modal visible onRequestClose={onClose} animationType="slide">
-      <SafeAreaView style={[styles.fill, { backgroundColor: colors.background }]}>
+      <SafeAreaView edges={['right', 'bottom', 'left']} style={[styles.fill, { backgroundColor: colors.background }]}>
         <TopBar title={title} onBack={onClose} />
         {failed ? <ErrorBanner
           message={chinese ? '无法打开 DSH Web，请重试。' : 'Could not open DSH Web. Please try again.'}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
-import { ArrowRightLeft } from 'lucide-react-native'
+import { Modal, Platform, StyleSheet, Text } from 'react-native'
+import { ArrowRightLeft } from '../ui/icons'
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
 import type { RemoteSession } from '../types'
@@ -8,6 +8,8 @@ import { OfficialMenuIcons } from '../ui/official-menu-icons'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 type MenuPhase = 'unmounted' | 'open' | 'dismissing'
 
@@ -296,7 +298,7 @@ const createStyles = (colors: ThemeColors) =>
       maxWidth: 280,
       backgroundColor: colors.surface,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       paddingVertical: spacing.xs,
       ...floatingShadow(colors, 'high'),
@@ -304,7 +306,7 @@ const createStyles = (colors: ThemeColors) =>
     menuHeader: {
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
       marginBottom: spacing.xxs,
     },

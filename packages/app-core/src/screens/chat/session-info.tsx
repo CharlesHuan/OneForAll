@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ArrowRightLeft, ChevronDown, ChevronUp, Folder, Wifi, X } from 'lucide-react-native'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ArrowRightLeft, ChevronDown, ChevronUp, Folder, Wifi, X } from '../../ui/icons'
+import { ScrollView, StyleSheet, Text } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { harnessDisplayName, type SessionHandoffOrigin } from '../../lib/handoff-preview'
 import { strings } from '../../locales/i18n'
@@ -15,6 +15,8 @@ import { DeviceConnectionInfo } from '../device-screens'
 import { usePickerListMaxHeight } from './modal'
 import { SheetModal } from '../../ui/sheet'
 import { sessionTitle } from './presentation'
+import { View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export function SessionInfo({
   visible,
@@ -157,7 +159,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   summaryMeta: { ...type.small, color: colors.muted },
   summaryPath: { ...type.caption, fontFamily: monoFontFamily, color: colors.subtle },
   networkDetails: {
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: UNIT,
     borderTopColor: colors.separator,
     paddingHorizontal: spacing.md,
     paddingBottom: spacing.sm,

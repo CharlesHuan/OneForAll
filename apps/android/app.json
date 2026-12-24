@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "EVA 纯净版",
+    "name": "OneForAll",
     "slug": "eva-remote-clean",
     "scheme": "evaclean",
     "version": "0.6.9-clean.9",
     "orientation": "default",
-    "icon": "../../docs/oneforall.png",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.eva.remote.clean",
@@ -21,8 +21,8 @@
         "android.permission.SYSTEM_ALERT_WINDOW"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#251747",
-        "foregroundImage": "../../docs/oneforall.png"
+        "backgroundColor": "#252526",
+        "foregroundImage": "./assets/icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "allowBackup": false
@@ -33,13 +33,13 @@
       [
         "expo-splash-screen",
         {
-          "image": "../../docs/oneforall.png",
-          "imageWidth": 168,
+          "image": "./assets/splash.png",
+          "imageWidth": 160,
           "resizeMode": "contain",
-          "backgroundColor": "#FFFFFF",
+          "backgroundColor": "#F3F3F3",
           "dark": {
-            "image": "../../docs/oneforall.png",
-            "backgroundColor": "#000000"
+            "image": "./assets/splash.png",
+            "backgroundColor": "#1E1E1E"
           }
         }
       ],

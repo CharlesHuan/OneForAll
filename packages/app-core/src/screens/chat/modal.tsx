@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native'
+import { Animated, Easing, StyleSheet } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings as zhCN } from '../../locales/i18n'
 import { easingCurve, resolveMotion } from '../../ui/motion'
@@ -8,6 +8,7 @@ import { spacing } from '../../ui/theme'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createStyles } from './styles'
+import { MovingView, Pressable, View } from '../../ui/pixel'
 
 /**
  * Keep the dismiss target behind the sheet instead of nesting Pressables.
@@ -80,7 +81,7 @@ export function ModalSurface({ onClose, children }: { onClose: () => void; child
         pointerEvents="box-only"
         style={StyleSheet.absoluteFill}
       />
-      <Animated.View
+      <MovingView
         style={[
           asDialog ? styles.modalDialogSheet : styles.modalSheet,
           {
@@ -109,7 +110,7 @@ export function ModalSurface({ onClose, children }: { onClose: () => void; child
         pointerEvents="box-none"
       >
         {children}
-      </Animated.View>
+      </MovingView>
     </View>
   )
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { X } from 'lucide-react-native'
+import { StyleSheet, Text } from 'react-native'
+import { X } from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import { object, text, type BotObject } from '../../services/bot-catalog'
 import { Button } from '../../ui/components'
@@ -8,6 +8,8 @@ import { radius, spacing, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createBotStyles } from './styles'
+import { Pressable, TextInput, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export { BotViewCard } from './view-card'
 
@@ -149,22 +151,19 @@ const createCardStyles = (colors: ThemeColors) =>
       paddingHorizontal: 20,
       paddingTop: 18,
       paddingBottom: 16,
-      borderRadius: 24,
+      borderRadius: 3,
       gap: 14,
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 16,
-      shadowOffset: { width: 0, height: 4 },
+      shadowColor: 'transparent',
       elevation: 3,
     },
     questionCardLight: {
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     questionCardDark: {
       backgroundColor: colors.cardOpaque,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     headerRow: {
@@ -196,7 +195,7 @@ const createCardStyles = (colors: ThemeColors) =>
     closeBtn: {
       width: 28,
       height: 28,
-      borderRadius: 14,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       marginTop: -2,
@@ -212,7 +211,7 @@ const createCardStyles = (colors: ThemeColors) =>
       paddingVertical: 9,
       paddingHorizontal: 6,
       marginHorizontal: -6,
-      borderRadius: 14,
+      borderRadius: 3,
     },
     optionRowPressed: {
       backgroundColor: colors.grouped,
@@ -220,7 +219,7 @@ const createCardStyles = (colors: ThemeColors) =>
     letterBadge: {
       width: 26,
       height: 26,
-      borderRadius: 8,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -274,7 +273,7 @@ const createCardStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.md,
       paddingVertical: 10,
       borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       backgroundColor: colors.card,
     },

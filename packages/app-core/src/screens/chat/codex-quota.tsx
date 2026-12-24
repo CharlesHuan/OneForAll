@@ -1,16 +1,15 @@
-import { RefreshCw } from 'lucide-react-native'
+import { RefreshCw } from '../../ui/icons'
 import { useEffect, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text } from 'react-native'
 import { getActiveLanguage, strings } from '../../locales/i18n'
 import type { CodexRateLimitWindow } from '../../services/codex'
 import { useEvaSyncQuotaStore } from '../../state/eva-sync-quota'
 import { readCodexRateLimits, useAppStore } from '../../state/store'
 import { IconButton } from '../../ui/components'
-import { EvaQuotaBatteryGauge } from '../../ui/eva-chrome'
-import { getEvaThemeSlice } from '../../ui/eva-theme'
-import { useTheme } from '../../ui/theme-context'
+import { QuotaGauge } from '../../ui/quota-gauge'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createStyles } from './styles'
+import { View } from '../../ui/pixel'
 
 type QuotaState = 'loading' | 'unavailable' | 'hostUpdate' | CodexRateLimitWindow[]
 
@@ -22,7 +21,6 @@ function formatDuration(minutes: number, locale: string): string {
 }
 
 export function CodexQuota() {
-  const { evaIdentity, evaColors } = getEvaThemeSlice(useTheme())
   const deviceId = useAppStore(state => state.selectedDevice?.deviceId)
   const styles = useThemedStyles(createStyles)
   const [state, setState] = useState<QuotaState>('loading')
@@ -48,7 +46,7 @@ export function CodexQuota() {
   return (
     <View style={[styles.modelGroupBlock, quotaStyles.section]}>
       <View style={quotaStyles.header}>
-        <Text style={styles.modelGroupTitle}>{`${labels.title} · ${evaIdentity.unitCode}`}</Text>
+        <Text style={styles.modelGroupTitle}>{labels.title}</Text>
         <IconButton label={strings.common.refresh} icon={RefreshCw} disabled={state === 'loading'} onPress={() => {
           setState('loading')
           setRevision(current => current + 1)
@@ -60,12 +58,10 @@ export function CodexQuota() {
         </Text>
       ) : state.map((window, index) => (
         <View key={`${window.windowDurationMins}:${index}`} style={quotaStyles.window}>
-          <EvaQuotaBatteryGauge
+          <QuotaGauge
             title={formatDuration(window.windowDurationMins, locale)}
-            remainingPercent={window.remainingPercent}
-            subCode={`${evaIdentity.unitCode} // ${evaIdentity.pilotName}`}
-            resetLabel={window.resetsAt !== undefined ? labels.resetsAt(date.format(window.resetsAt * 1000)) : undefined}
-            theme={evaColors}
+            percent={window.remainingPercent}
+            note={window.resetsAt !== undefined ? labels.resetsAt(date.format(window.resetsAt * 1000)) : undefined}
           />
         </View>
       ))}
@@ -74,7 +70,7 @@ export function CodexQuota() {
 }
 
 const quotaStyles = StyleSheet.create({
-  section: { gap: 8, paddingHorizontal: 8 },
+  section: { gap: 8 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   window: { marginBottom: 4 },
 })

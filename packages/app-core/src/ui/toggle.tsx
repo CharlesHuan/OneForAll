@@ -1,14 +1,16 @@
 import { useEffect, useRef } from 'react'
 import { Animated, Easing, Platform, Pressable, StyleSheet, Switch, View } from 'react-native'
 import { triggerLightHaptic } from './haptics'
-import { useTheme, type ThemeColors } from './theme-context'
+import { PixelFrame } from './pixel'
+import { UNIT } from './pixel-grid'
+import { useTheme } from './theme-context'
 import { useReduceMotion } from './use-reduce-motion'
 import { useThemedStyles } from './use-themed-styles'
 
-const TRACK_WIDTH = 50
-const TRACK_HEIGHT = 28
-const INSET = 3
-const THUMB_SIZE = 22
+const TRACK_WIDTH = UNIT * 23
+const TRACK_HEIGHT = UNIT * 13
+const INSET = UNIT * 2
+const THUMB_SIZE = UNIT * 9
 const TRAVEL = TRACK_WIDTH - INSET * 2 - THUMB_SIZE
 
 interface ToggleProps {
@@ -29,7 +31,7 @@ export function Toggle({ value, onValueChange, disabled = false, accessibilityLa
         onValueChange={onValueChange}
         disabled={disabled}
         accessibilityLabel={accessibilityLabel}
-        trackColor={{ false: colors.disabled, true: colors.primary }}
+        trackColor={{ false: colors.disabled, true: colors.brand }}
         ios_backgroundColor={colors.disabled}
       />
     )
@@ -50,6 +52,7 @@ function AndroidToggle({ value, onValueChange, disabled = false, accessibilityLa
   disabled?: boolean
   accessibilityLabel?: string
 }) {
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const reduceMotion = useReduceMotion()
   const progress = useRef(new Animated.Value(value ? 1 : 0)).current
@@ -87,38 +90,29 @@ function AndroidToggle({ value, onValueChange, disabled = false, accessibilityLa
       style={disabled ? styles.disabled : undefined}
     >
       <View style={styles.track}>
-        <Animated.View style={[StyleSheet.absoluteFill, styles.trackActive, { opacity: progress }]} />
-        <Animated.View style={[styles.thumb, { transform: [{ translateX }] }]} />
+        <PixelFrame fill={colors.surfaceStrong} line={colors.frame} />
+        <Animated.View style={[StyleSheet.absoluteFill, { opacity: progress }]}>
+          <PixelFrame fill={colors.brand} line={colors.brandFrame} />
+        </Animated.View>
+        <Animated.View style={[styles.thumb, { transform: [{ translateX }] }]}>
+          <PixelFrame fill={value ? colors.onPrimary : colors.ink} />
+        </Animated.View>
       </View>
     </Pressable>
   )
 }
 
-function createStyles(colors: ThemeColors) {
+function createStyles() {
   return StyleSheet.create({
     track: {
       width: TRACK_WIDTH,
       height: TRACK_HEIGHT,
-      borderRadius: TRACK_HEIGHT / 2,
       padding: INSET,
       justifyContent: 'center',
-      backgroundColor: colors.disabled,
-      overflow: 'hidden',
-    },
-    trackActive: {
-      borderRadius: TRACK_HEIGHT / 2,
-      backgroundColor: colors.primary,
     },
     thumb: {
       width: THUMB_SIZE,
       height: THUMB_SIZE,
-      borderRadius: THUMB_SIZE / 2,
-      backgroundColor: colors.white,
-      shadowColor: colors.shadow,
-      shadowOffset: { width: 0, height: 1 },
-      shadowOpacity: 0.14,
-      shadowRadius: 2,
-      elevation: 1,
     },
     disabled: { opacity: 0.5 },
   })

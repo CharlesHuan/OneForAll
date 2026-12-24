@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { StyleSheet, Text } from 'react-native'
 import { strings as s } from '../../locales/i18n'
 import { object, text, type BotEntry, type BotObject, type BotState } from '../../services/bot-catalog'
 import { Button } from '../../ui/components'
@@ -7,6 +7,8 @@ import { radius, spacing, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import type { BotPerform } from './editor'
+import { Pressable, TextInput, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 function reviewReasonText(raw: unknown): string {
   if (typeof raw === 'string') return raw
@@ -194,7 +196,7 @@ export function BotSecretRequestCard({
                     key={mode}
                     disabled={disabled}
                     onPress={() => setScopeMode(mode)}
-                    style={[styles.pill, active && { backgroundColor: colors.primary }]}
+                    style={[styles.pill, active && { backgroundColor: colors.brand }]}
                   >
                     <Text style={[styles.pillText, active && { color: colors.onPrimary ?? colors.white }]}>{label}</Text>
                   </Pressable>
@@ -484,8 +486,8 @@ const createInteractiveStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     card: {
       padding: 16,
-      borderRadius: 20,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderRadius: 3,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       backgroundColor: colors.surface,
       gap: 8,
@@ -528,7 +530,7 @@ const createInteractiveStyles = (colors: ThemeColors) =>
     },
     codeBox: {
       padding: 10,
-      borderRadius: 12,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     codeText: {
@@ -542,7 +544,7 @@ const createInteractiveStyles = (colors: ThemeColors) =>
       color: colors.ink,
       backgroundColor: colors.grouped,
       borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderRadius: radius.md,
       paddingHorizontal: 12,
       paddingVertical: 10,

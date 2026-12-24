@@ -1,18 +1,11 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
 } from 'react-native'
-import Svg, { Circle, Path, Rect } from 'react-native-svg'
-import { ChevronDown, ChevronUp, RefreshCw, Square, Terminal, X } from 'lucide-react-native'
+import { ChevronDown, ChevronUp, RefreshCw, Square, Terminal, X } from '../../ui/icons'
 import type { RemoteGatewayStream } from '@dsh-remote/client-core'
 import { IconJobOutline } from '../../ui/dsh-icons'
 import { strings } from '../../locales/i18n'
@@ -22,6 +15,9 @@ import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import type { BackgroundJob } from '../../services/session-tools'
 import { requireSessionTools } from '../../state/store'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
+import { StatusMark, type StatusMarkState } from '../../ui/status-mark'
 
 export type JobStatusKind = 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
 
@@ -68,129 +64,16 @@ export function jobStatusLabel(
   }
 }
 
-/**
- * Status glyph matching DeepSeek Harness visual semantics:
- * - running: blue animated rotating spinner (same as checklist in_progress)
- * - stopping: amber/orange pulse spinner
- * - completed: green circular badge with checkmark
- * - killed: muted circular badge with stop square
- * - failed: red circular badge with exclamation / cross
- */
-export const JobStatusGlyph = memo(function JobStatusGlyph({
-  status,
-  colors,
-  size = 16,
-}: {
+const JOB_MARKS: Partial<Record<string, StatusMarkState>> = { running: 'busy', stopping: 'waiting', completed: 'done', killed: 'stopped' }
+
+/** State of a job; anything unknown counts as failed. */
+export const JobStatusGlyph = memo(function JobStatusGlyph({ status, colors, size }: {
   status: JobStatusKind | string
   colors: ThemeColors
   size?: number
 }) {
-  const spinAnim = useRef(new Animated.Value(0)).current
-
-  useEffect(() => {
-    if (status !== 'running' && status !== 'stopping') return
-    const animation = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
-        duration: status === 'stopping' ? 2000 : 1500,
-        easing: Easing.linear,
-        useNativeDriver: Platform.OS !== 'web',
-        isInteraction: false,
-      }),
-    )
-    animation.start()
-    return () => animation.stop()
-  }, [status, spinAnim])
-
-  if (status === 'completed') {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID="job-glyph-completed">
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="7" fill={colors.success} />
-          <Path
-            d="M4.5 8.2L6.8 10.5L11.5 5.5"
-            stroke={colors.onSuccess ?? colors.white ?? '#FFFFFF'}
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </Svg>
-      </View>
-    )
-  }
-
-  if (status === 'running') {
-    const spin = spinAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0deg', '360deg'],
-    })
-    return (
-      <Animated.View
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: spin }] }}
-        testID="job-glyph-running"
-      >
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="6" stroke={colors.primary} strokeWidth={1.8} opacity={0.25} />
-          <Circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke={colors.primary}
-            strokeWidth={1.8}
-            strokeDasharray="10 30"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </Animated.View>
-    )
-  }
-
-  if (status === 'stopping') {
-    const spin = spinAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0deg', '360deg'],
-    })
-    return (
-      <Animated.View
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: spin }] }}
-        testID="job-glyph-stopping"
-      >
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="6" stroke={colors.warning ?? '#F59E0B'} strokeWidth={1.8} opacity={0.3} />
-          <Circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke={colors.warning ?? '#F59E0B'}
-            strokeWidth={1.8}
-            strokeDasharray="8 24"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </Animated.View>
-    )
-  }
-
-  if (status === 'killed') {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID="job-glyph-killed">
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="7" fill={colors.muted} />
-          <Rect x="5" y="5" width="6" height="6" rx="1" fill={colors.background} />
-        </Svg>
-      </View>
-    )
-  }
-
-  // failed or other
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID="job-glyph-failed">
-      <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-        <Circle cx="8" cy="8" r="7" fill={colors.danger ?? '#EF4444'} />
-        <Path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" stroke={colors.onDanger ?? colors.white ?? '#FFFFFF'} strokeWidth={1.6} strokeLinecap="round" />
-      </Svg>
-    </View>
-  )
+  const mark = JOB_MARKS[status]
+  return <StatusMark state={mark ?? 'failed'} colors={colors} size={size} testID={`job-glyph-${mark ? status : 'failed'}`} />
 })
 
 /**
@@ -395,7 +278,7 @@ export const BackgroundJobItem = memo(function BackgroundJobItem({
               testID={`${testID}-kill-btn`}
             >
               {isStopping ? (
-                <ActivityIndicator size={12} color={colors.warning ?? '#F59E0B'} />
+                <ActivityIndicator size={12} color={colors.muted} />
               ) : (
                 <Square size={12} color={colors.danger ?? '#EF4444'} fill={colors.danger ?? '#EF4444'} />
               )}
@@ -685,7 +568,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.xs,
     },
     divider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
       marginHorizontal: spacing.sm,
       marginBottom: spacing.xs,
@@ -695,7 +578,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     jobItem: {
       paddingVertical: spacing.xs,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
     },
     jobItemMainRow: {
@@ -807,7 +690,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     logLostNotice: {
       ...typography.caption,
-      color: colors.warning ?? '#F59E0B',
+      color: colors.muted,
       fontSize: 11,
     },
     logLoadingRow: {

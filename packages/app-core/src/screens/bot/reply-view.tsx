@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import * as Clipboard from 'expo-clipboard'
-import { Check, Copy, Download, FileText } from 'lucide-react-native'
-import { StyleSheet, Text, View, Pressable } from 'react-native'
+import { Check, Copy, Download, FileText } from '../../ui/icons'
+import { StyleSheet, Text } from 'react-native'
 import { strings as s } from '../../locales/i18n'
 import { text, type BotObject } from '../../services/bot-catalog'
 import { NativeMarkdown } from '../../ui/markdown'
@@ -14,6 +14,8 @@ import type { BotEntry } from '../../services/bot-catalog'
 import { BotAvatar } from './avatar'
 import { botMessageClock } from './clock'
 import { createBotStyles } from './styles'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 function formatRelayEvent(reply: BotObject, speakerName: string): { isEvent: boolean; isError?: boolean; body: string } {
   const kind = text(reply.kind)
@@ -251,7 +253,7 @@ const createReplyStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.sm,
       paddingVertical: 8,
       borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       backgroundColor: colors.surface,
     },

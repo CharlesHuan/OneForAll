@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { ArrowDownToLine, ChevronRight, Layers, Send, X } from 'lucide-react-native'
+import { Modal, ScrollView, StyleSheet, Text } from 'react-native'
+import { ArrowDownToLine, ChevronRight, Layers, Send, X } from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import { object, objects, text, type BotObject, type BotRemoteClient } from '../../services/bot-catalog'
 import { Button, IconButton } from '../../ui/components'
@@ -12,6 +12,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ModalSurface } from '../chat/modal'
 import type { BotPerform } from './editor'
 import { createBotStyles } from './styles'
+import { ActivityIndicator, Pressable, TextInput, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 const ACTIVE_TASK_STATUSES = new Set(['running', 'active', 'waiting_work', 'waiting_approval'])
 
@@ -85,7 +87,7 @@ export function BotTaskBar({
             accessibilityLabel={label}
             style={({ pressed }) => [localStyles.taskChip, pressed && { opacity: 0.72 }]}
           >
-            <View style={[localStyles.statusDot, { backgroundColor: running ? colors.primary : colors.muted }]} />
+            <View style={[localStyles.statusDot, { backgroundColor: running ? colors.brand : colors.muted }]} />
             <Layers size={13} color={colors.muted} />
             <Text numberOfLines={1} style={localStyles.taskText}>{label}</Text>
           </Pressable>
@@ -267,8 +269,8 @@ const createTaskStyles = (colors: ThemeColors) =>
       paddingVertical: 5,
       borderRadius: radius.pill,
       backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.primary,
+      borderWidth: UNIT,
+      borderColor: colors.brandLine,
     },
     bgChipText: {
       ...type.caption,
@@ -286,13 +288,13 @@ const createTaskStyles = (colors: ThemeColors) =>
       paddingVertical: 5,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     statusDot: {
       width: 6,
       height: 6,
-      borderRadius: 3,
+      borderRadius: 1,
     },
     scrollHint: {
       position: 'absolute',

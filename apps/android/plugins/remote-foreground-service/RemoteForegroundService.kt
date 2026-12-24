@@ -324,13 +324,10 @@ class RemoteForegroundService : Service() {
       val timed = !task.isWaitingInput && task.startedAtMs in 1..System.currentTimeMillis()
       val status = task.phase.ifBlank { baseStatus }
       val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-      val statusColor = if (task.isWaitingInput) {
-        Color.parseColor(if (night) "#F5C45E" else "#B45309")
-      } else {
-        Color.parseColor(if (night) "#6F89FF" else "#3A56E6")
-      }
+      // Blue waits for the user, what runs by itself is grey.
+      val quietColor = Color.parseColor(if (night) "#B4B4B6" else "#505050")
+      val statusColor = if (task.isWaitingInput) Color.parseColor(if (night) "#62B5FF" else "#005FB8") else quietColor
       val dotRes = if (task.isWaitingInput) R.drawable.dot_live_task_waiting else R.drawable.dot_live_task_running
-      val badgeColor = Color.parseColor(if (night) "#6F89FF" else "#4D6BFE")
       val titleColor = if (night) Color.WHITE else Color.parseColor("#1F1F1F")
       val timeColor = if (night) Color.parseColor("#99FFFFFF") else Color.parseColor("#99000000")
 
@@ -372,7 +369,7 @@ class RemoteForegroundService : Service() {
             setTextViewText(R.id.live_task_time, formatRelativeTime(task.updatedAtMs))
             setTextColor(R.id.live_task_time, timeColor)
             setTextViewText(R.id.live_task_badge, task.badge.ifBlank { "D" })
-            setTextColor(R.id.live_task_badge, badgeColor)
+            setTextColor(R.id.live_task_badge, quietColor)
             setTextViewText(R.id.live_task_title, titleWithCount)
             setTextColor(R.id.live_task_title, titleColor)
             setTextViewText(R.id.live_task_summary, task.summary)
@@ -386,7 +383,7 @@ class RemoteForegroundService : Service() {
             setTextViewText(R.id.live_task_status_text, displayStatus)
             setTextColor(R.id.live_task_status_text, statusColor)
             setTextViewText(R.id.live_task_badge, task.badge.ifBlank { "D" })
-            setTextColor(R.id.live_task_badge, badgeColor)
+            setTextColor(R.id.live_task_badge, quietColor)
             setTextViewText(R.id.live_task_title, safeTitle)
             setTextColor(R.id.live_task_title, titleColor)
             setOnClickPendingIntent(R.id.live_task_card_collapsed, pendingIntent)

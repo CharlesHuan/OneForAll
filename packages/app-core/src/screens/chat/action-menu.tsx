@@ -1,5 +1,5 @@
-import { Camera, ChevronRight, FileText, Folder, Images, Layers, MessageSquare, ShieldAlert, Terminal, Users, X, type LucideIcon } from 'lucide-react-native'
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
+import { Camera, ChevronRight, FileText, Folder, Images, Layers, MessageSquare, ShieldAlert, Terminal, Users, X, type PixelIcon } from '../../ui/icons'
+import { ScrollView, Text } from 'react-native'
 import { strings } from '../../locales/i18n'
 import { GroupCard, IconButton } from '../../ui/components'
 import { Toggle } from '../../ui/toggle'
@@ -10,6 +10,7 @@ import { usePickerListMaxHeight } from './modal'
 import { SheetModal } from '../../ui/sheet'
 import type { Rect } from '../../ui/motion'
 import { createStyles } from './styles'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
 
 type Props = {
   visible: boolean
@@ -62,7 +63,7 @@ export function ChatActionMenu({ visible, onClose, anchor, attachmentPicking,
   }
   const menuRows: Array<{
     key: string
-    icon: LucideIcon
+    icon: PixelIcon
     label: string
     accessibilityLabel: string
     value?: string

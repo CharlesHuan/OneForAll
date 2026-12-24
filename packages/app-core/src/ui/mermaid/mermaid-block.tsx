@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native'
+import { Modal, StyleSheet, Text, useWindowDimensions, type LayoutChangeEvent } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { Code, Maximize2, Shapes, X } from 'lucide-react-native'
+import { Code, Maximize2, Shapes, X } from '../icons'
 import { SvgXml } from 'react-native-svg'
 import { WebView } from 'react-native-webview'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -10,6 +10,8 @@ import { CodeBlockView } from '../code-block'
 import { IconCheckOutline, IconCopyOutline } from '../dsh-icons'
 import { useTheme } from '../theme-context'
 import { MAX_MERMAID_SOURCE_CHARS, mermaidThemeFor, useMermaidDiagram, type MermaidDiagram } from './mermaid-renderer'
+import { ActivityIndicator, Pressable, View } from '../pixel'
+import { UNIT } from '../pixel-grid'
 
 /** Streaming replies grow a fence chunk by chunk; render only once the source stops changing. */
 const SETTLE_MS = 700
@@ -144,7 +146,7 @@ function DiagramViewer({ diagram, onClose, onCopy, copied }: { diagram: MermaidD
   const { width } = useWindowDimensions()
   const html = useMemo(() => viewerHtml(diagram, colors.background, width), [diagram, colors.background, width])
   return <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent>
-    <SafeAreaView style={[styles.viewer, { backgroundColor: colors.background }]}>
+    <SafeAreaView style={[styles.viewer, { backgroundColor: colors.bar }]}>
       <View style={[styles.viewerBar, { borderBottomColor: colors.border }]}>
         <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={t.diagram.close} hitSlop={8} style={styles.viewerButton}>
           <X size={22} color={colors.ink} />
@@ -178,21 +180,21 @@ function viewerHtml(diagram: MermaidDiagram, background: string, screenWidth: nu
 }
 
 const styles = StyleSheet.create({
-  container: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', marginVertical: 6, alignSelf: 'stretch' },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10, paddingVertical: 5, borderBottomWidth: StyleSheet.hairlineWidth },
+  container: { borderRadius: 3, borderWidth: UNIT, overflow: 'hidden', marginVertical: 6, alignSelf: 'stretch' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10, paddingVertical: 5, borderBottomWidth: UNIT },
   language: { fontSize: 11, fontWeight: '600', letterSpacing: 0.3, textTransform: 'uppercase' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  actionButton: { width: 26, height: 26, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  actionButton: { width: 26, height: 26, borderRadius: 1, alignItems: 'center', justifyContent: 'center' },
   body: { padding: BODY_PADDING },
   placeholder: { minHeight: PLACEHOLDER_HEIGHT, alignItems: 'center', justifyContent: 'center', gap: 8 },
   inline: { alignItems: 'center' },
-  fullScreenCard: { minHeight: PLACEHOLDER_HEIGHT, borderRadius: 10, alignItems: 'center', justifyContent: 'center', gap: 6, padding: 12 },
+  fullScreenCard: { minHeight: PLACEHOLDER_HEIGHT, borderRadius: 3, alignItems: 'center', justifyContent: 'center', gap: 6, padding: 12 },
   cardTitle: { fontWeight: '600' },
   note: { fontSize: 12, marginTop: 6 },
   backToDiagram: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingVertical: 4 },
   link: { fontSize: 13, fontWeight: '600' },
   viewer: { flex: 1 },
-  viewerBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, height: 52, borderBottomWidth: StyleSheet.hairlineWidth },
+  viewerBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, height: 52, borderBottomWidth: UNIT },
   viewerButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   viewerTitle: { fontSize: 16, fontWeight: '600' },
 })

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Plus, Send, Trash2, X } from 'lucide-react-native'
+import { Modal, ScrollView, StyleSheet, Text } from 'react-native'
+import { Plus, Send, Trash2, X } from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import { objects, text, type BotObject } from '../../services/bot-catalog'
 import { Button, IconButton } from '../../ui/components'
@@ -12,6 +12,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ModalSurface } from '../chat/modal'
 import type { BotPerform } from './editor'
 import { createBotStyles } from './styles'
+import { ActivityIndicator, Pressable, TextInput, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export function BotSideChatSheet({
   visible,
@@ -194,12 +196,12 @@ const createSideStyles = (colors: ThemeColors) =>
       paddingVertical: 6,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     tabChipActive: {
       backgroundColor: colors.primarySoft,
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
     },
     tabLabel: {
       ...type.caption,

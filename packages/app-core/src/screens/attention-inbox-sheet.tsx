@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  View,
 } from 'react-native'
 import {
   Activity,
@@ -21,10 +18,9 @@ import {
   ChevronUp,
   Clock,
   HelpCircle,
-  Inbox,
   ShieldAlert,
   X,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { AttentionItem, AttentionStatus } from '@dsh-remote/protocol'
 import {
@@ -50,13 +46,15 @@ import {
 } from '../state/attention-store'
 import { useAppStore } from '../state/store'
 import type { RemoteDevice } from '../types'
-import { IconButton } from '../ui/components'
+import { EmptyState, IconButton } from '../ui/components'
 import { androidRipple, continuousRadius, elevationStyle } from '../ui/platform-style'
 import { DIALOG_SHEET_MAX_WIDTH, useResponsiveLayout } from '../ui/responsive'
 import { SheetModal } from '../ui/sheet'
-import { COLOR_PALETTES, hexToRgba, radius, spacing, type, type ColorScheme, type ThemeColors } from '../ui/theme'
+import { radius, spacing, type, type ThemeColors } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export interface AttentionInboxSheetProps {
   visible: boolean
@@ -83,88 +81,22 @@ export interface AttentionSurfacePalette {
   failed: AttentionToneTokens
 }
 
-/** Light/dark status tokens for Attention Inbox pills, banners, and drawer badges. */
-export function attentionSurfacePalette(
-  colors: ThemeColors,
-  scheme: ColorScheme = 'light',
-): AttentionSurfacePalette {
-  const amber = COLOR_PALETTES.amber.scale
-  const sky = COLOR_PALETTES.sky.scale
-  const sage = COLOR_PALETTES.sage.scale
-  const crimson = COLOR_PALETTES.crimson.scale
-
-  if (scheme === 'dark') {
-    return {
-      approval: {
-        fg: amber[300],
-        bg: amber[800],
-        border: amber[600],
-        dot: amber[400],
-      },
-      question: {
-        fg: sky[300],
-        bg: sky[800],
-        border: sky[600],
-        dot: sky[400],
-      },
-      running: {
-        fg: colors.primary,
-        bg: colors.primarySoft,
-        border: hexToRgba(colors.primary, 0.36),
-        dot: colors.primary,
-      },
-      completed: {
-        fg: sage[300],
-        bg: sage[800],
-        border: sage[600],
-        dot: sage[400],
-      },
-      failed: {
-        fg: crimson[300],
-        bg: crimson[800],
-        border: crimson[600],
-        dot: crimson[400],
-      },
-    }
-  }
+/** Blue waits for the user, green is done, red has failed; what runs by itself stays grey. */
+export function attentionSurfacePalette(colors: ThemeColors): AttentionSurfacePalette {
+  const tone = (fg: string, bg: string): AttentionToneTokens => ({ fg, bg, border: bg, dot: fg })
+  const waiting = tone(colors.warning, colors.warningSoft)
   return {
-    approval: {
-      fg: amber[700],
-      bg: amber[100],
-      border: amber[300],
-      dot: amber[600],
-    },
-    question: {
-      fg: sky[700],
-      bg: sky[100],
-      border: sky[300],
-      dot: sky[600],
-    },
-    running: {
-      fg: colors.primary,
-      bg: colors.primarySoft,
-      border: colors.border,
-      dot: colors.primary,
-    },
-    completed: {
-      fg: sage[700],
-      bg: sage[100],
-      border: sage[300],
-      dot: sage[600],
-    },
-    failed: {
-      fg: crimson[700],
-      bg: crimson[100],
-      border: crimson[300],
-      dot: crimson[600],
-    },
+    approval: waiting,
+    question: waiting,
+    running: tone(colors.ink, colors.surfaceStrong),
+    completed: tone(colors.success, colors.successSoft),
+    failed: tone(colors.danger, colors.dangerSoft),
   }
 }
 
 export function attentionStatusVisual(
   status: AttentionStatus,
   colors: ThemeColors,
-  scheme: ColorScheme = 'light',
 ): {
   label: string
   fg: string
@@ -173,7 +105,7 @@ export function attentionStatusVisual(
   dot: string
   Icon: typeof ShieldAlert
 } {
-  const palette = attentionSurfacePalette(colors, scheme)
+  const palette = attentionSurfacePalette(colors)
   switch (status) {
     case 'waiting_approval':
       return {
@@ -278,11 +210,12 @@ export function AttentionInboxSheet({
   const loading = useAttentionStore(state => state.loading)
   const cachedByHost = useAttentionStore(state => state.cachedByHost)
   const ackAllUnread = useAttentionStore(state => state.ackAllUnread)
-  const { colors, scheme } = useTheme()
-  const palette = useMemo(() => attentionSurfacePalette(colors, scheme), [colors, scheme])
+  const { colors } = useTheme()
+  const palette = useMemo(() => attentionSurfacePalette(colors), [colors])
   const styles = useThemedStyles(createStyles)
   const { width, sheetMaxHeight, sheetAsDialog } = useResponsiveLayout()
   const insets = useSafeAreaInsets()
+  const bottomMargin = sheetAsDialog ? spacing.lg : Math.max(spacing.xl, insets.bottom + spacing.sm)
 
   const connectedHostId = connectionPhase === 'connected' ? selectedDevice?.deviceId : undefined
 
@@ -425,13 +358,13 @@ export function AttentionInboxSheet({
       sheetStyle={[
         styles.sheet,
         sheetAsDialog
-          ? { height: steadySheetHeight, maxHeight: sheetMaxHeight, paddingHorizontal: 0, paddingTop: spacing.lg, paddingBottom: spacing.lg }
+          ? { height: steadySheetHeight, maxHeight: sheetMaxHeight, paddingHorizontal: 0, paddingTop: spacing.lg, paddingBottom: bottomMargin }
           : {
               height: steadySheetHeight,
               maxHeight: sheetMaxHeight,
               paddingLeft: insets.left,
               paddingRight: insets.right,
-              paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.sm),
+              paddingBottom: bottomMargin,
             },
       ]}
     >
@@ -533,7 +466,6 @@ export function AttentionInboxSheet({
           >
             {selectedBackendOption !== undefined ? (
               <BackendGlyphBadge
-                accent={scheme === 'dark' ? selectedBackendOption.accentDark : selectedBackendOption.accentLight}
                 shortBadge={selectedBackendOption.shortBadge}
                 styles={styles}
               />
@@ -574,13 +506,13 @@ export function AttentionInboxSheet({
               </Pressable>
             ))}
             {tasks.length === 0 && <Text style={styles.sectionHeader}>{zh ? '暂无可显示的任务' : 'No task details available'}</Text>}
-            {tasks.map(group => <View key={group.title}>
+            {tasks.map(group => <View key={group.title} style={styles.sectionBlock}>
               <Text style={styles.sectionHeader}>{group.title} · {group.rows.length}</Text>
               {group.rows.map(({device, overview, item}) => {
                 const project = item.workspaceId && JSON.stringify([device.deviceId, item.workspaceId])
                 const muted = Boolean(project && quiet?.includes(project))
-                return <View key={JSON.stringify([device.deviceId, item.id])} style={styles.hostBridgeCard}>
-                  <View style={styles.hostBridgeTop}>
+                return <View key={JSON.stringify([device.deviceId, item.id])} style={styles.sectionCard}>
+                  <View style={[styles.hostBridgeTop, styles.taskTop]}>
                     <Text style={[styles.hostBridgeStatus, { flex: 1 }]} numberOfLines={1}>
                       {[device.name, item.workspaceLabel, !overview.isConnectedHost ? (zh ? '缓存' : 'Cached') : ''].filter(Boolean).join(' · ')}
                     </Text>
@@ -589,7 +521,7 @@ export function AttentionInboxSheet({
                       browsePreference({ mutedProjects: muted ? list.filter(id => id !== project) : [...new Set([...list, project])].slice(-256) })
                     }}><Text style={{color: colors.primary}}>{muted ? (zh ? '恢复通知' : 'Unmute') : (zh ? '项目免打扰' : 'Mute project')}</Text></Pressable>}
                   </View>
-                  <AttentionInboxItemRow item={item} first colors={colors} scheme={scheme} palette={palette} styles={styles}
+                  <AttentionInboxItemRow item={item} first colors={colors} palette={palette} styles={styles}
                     disabled={!overview.isConnectedHost && (!onSwitchHost || !device.online)}
                     onPress={() => overview.isConnectedHost ? onSelectItem(item) : onSwitchHost?.(device, item)} />
                 </View>
@@ -625,7 +557,7 @@ export function AttentionInboxSheet({
                     onPress={() => onSwitchHost?.(inspectedHost)}
                     style={({ pressed }) => [styles.switchHostBtn, pressed && styles.pressed]}
                   >
-                    <ArrowRightLeft size={13} color={colors.onInverse} strokeWidth={2.2} />
+                    <ArrowRightLeft size={13} color={colors.onPrimary ?? colors.white} strokeWidth={2.2} />
                     <Text style={styles.switchHostBtnText} numberOfLines={1}>
                       {strings.attention.hostSwitch}
                     </Text>
@@ -679,7 +611,6 @@ export function AttentionInboxSheet({
                       disabled={!canSwitchToInspected}
                       onPress={() => onSwitchHost?.(inspectedHost, item)}
                       colors={colors}
-                      scheme={scheme}
                       palette={palette}
                       styles={styles}
                     />
@@ -689,13 +620,7 @@ export function AttentionInboxSheet({
             ))}
           </ScrollView>
         ) : sections.length === 0 ? (
-          <View style={styles.emptyState}>
-            <View style={styles.emptyIconWrap}>
-              <Inbox size={24} color={colors.muted} strokeWidth={1.8} />
-            </View>
-            <Text style={styles.emptyTitle}>{strings.attention.emptyTitle}</Text>
-            <Text style={styles.emptyBody}>{strings.attention.emptyBody}</Text>
-          </View>
+          <EmptyState pose="check" title={strings.attention.emptyTitle} body={strings.attention.emptyBody} />
         ) : (
           <ScrollView
             style={styles.scroll}
@@ -713,7 +638,6 @@ export function AttentionInboxSheet({
                       first={idx === 0}
                       onPress={() => onSelectItem(item)}
                       colors={colors}
-                      scheme={scheme}
                       palette={palette}
                       styles={styles}
                     />
@@ -725,7 +649,7 @@ export function AttentionInboxSheet({
         )}
 
         {openDropdown !== null && (
-          <View style={styles.dropdownOverlay} collapsable={false}>
+          <View style={[styles.dropdownOverlay, { bottom: -bottomMargin }]} collapsable={false}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={strings.common.close}
@@ -865,7 +789,6 @@ export function AttentionInboxSheet({
                     </Pressable>
                     {backendFilters.map(option => {
                       const selected = backendFilter === option.key
-                      const accent = scheme === 'dark' ? option.accentDark : option.accentLight
                       return (
                         <Pressable
                           key={option.key}
@@ -884,7 +807,6 @@ export function AttentionInboxSheet({
                           ]}
                         >
                           <BackendGlyphBadge
-                            accent={accent}
                             shortBadge={option.shortBadge}
                             size="md"
                             styles={styles}
@@ -968,33 +890,17 @@ function DetachedCountdownChip({
 }
 
 function BackendGlyphBadge({
-  accent,
   shortBadge,
   size = 'sm',
   styles,
 }: {
-  accent: string
   shortBadge: string
   size?: 'sm' | 'md'
   styles: ReturnType<typeof createStyles>
 }) {
   return (
-    <View
-      style={[
-        styles.backendGlyphMini,
-        size === 'md' && styles.backendGlyphMd,
-        { borderColor: `${accent}55` },
-      ]}
-    >
-      <Text
-        style={[
-          styles.backendGlyphMiniText,
-          size === 'md' && styles.backendGlyphMdText,
-          { color: accent },
-        ]}
-      >
-        {shortBadge}
-      </Text>
+    <View style={[styles.backendGlyphMini, size === 'md' && styles.backendGlyphMd]}>
+      <Text style={[styles.backendGlyphMiniText, size === 'md' && styles.backendGlyphMdText]}>{shortBadge}</Text>
     </View>
   )
 }
@@ -1005,7 +911,6 @@ function AttentionInboxItemRow({
   disabled = false,
   onPress,
   colors,
-  scheme,
   palette,
   styles,
 }: {
@@ -1014,14 +919,12 @@ function AttentionInboxItemRow({
   disabled?: boolean
   onPress: () => void
   colors: ThemeColors
-  scheme: ColorScheme
   palette: AttentionSurfacePalette
   styles: ReturnType<typeof createStyles>
 }) {
-  const visual = attentionStatusVisual(item.status, colors, scheme)
+  const visual = attentionStatusVisual(item.status, colors)
   const StatusIcon = visual.Icon
   const backendMeta = resolveAttentionBackendIdentity(item)
-  const backendAccent = scheme === 'dark' ? backendMeta.accentDark : backendMeta.accentLight
   const titleText = item.sessionTitle.trim().length > 0
     ? item.sessionTitle.trim()
     : strings.sessions.untitled
@@ -1061,7 +964,6 @@ function AttentionInboxItemRow({
           </View>
           <View style={styles.backendPill}>
             <BackendGlyphBadge
-              accent={backendAccent}
               shortBadge={backendMeta.shortBadge}
               styles={styles}
             />
@@ -1102,8 +1004,8 @@ export function AttentionInboxPill({
   const selectedDeviceId = useAppStore(state => state.selectedDevice?.deviceId)
   const connectionPhase = useAppStore(state => state.connection.phase)
   const items = useAttentionStore(state => state.items)
-  const { colors, scheme } = useTheme()
-  const palette = useMemo(() => attentionSurfacePalette(colors, scheme), [colors, scheme])
+  const { colors } = useTheme()
+  const palette = useMemo(() => attentionSurfacePalette(colors), [colors])
   const styles = useThemedStyles(createStyles)
 
   const connectedHostId = connectionPhase === 'connected' ? selectedDeviceId : undefined
@@ -1123,22 +1025,13 @@ export function AttentionInboxPill({
       ? counts.failedUnread
       : counts.totalActive
 
-  const iconTint = hasApproval
-    ? palette.approval.fg
+  const tone = hasApproval
+    ? palette.approval
     : hasQuestion
-      ? palette.question.fg
+      ? palette.question
       : hasFailed
-        ? palette.failed.fg
-        : hasAny
-          ? palette.running.fg
-          : colors.muted
-  const borderTint = hasApproval
-    ? palette.approval.border
-    : hasQuestion
-      ? palette.question.border
-      : hasFailed
-        ? palette.failed.border
-        : colors.border
+        ? palette.failed
+        : undefined
 
   const Icon = hasApproval ? ShieldAlert : hasQuestion ? HelpCircle : Bell
 
@@ -1153,14 +1046,14 @@ export function AttentionInboxPill({
         styles.inboxPill,
         hasAny && [
           styles.inboxPillActive,
-          { backgroundColor: colors.elevated, borderColor: borderTint },
+          { backgroundColor: tone?.bg ?? colors.button, borderColor: tone?.fg ?? colors.frame },
         ],
         pressed && styles.pressed,
       ]}
     >
-      <Icon size={16} color={iconTint} strokeWidth={2.05} />
+      <Icon size={16} color={tone?.fg ?? (hasAny ? colors.ink : colors.muted)} />
       {hasAny && (
-        <Text style={[styles.inboxPillCount, { color: colors.ink }]} numberOfLines={1}>
+        <Text style={[styles.inboxPillCount, { color: tone?.fg ?? colors.ink }]} numberOfLines={1}>
           {displayCount > 99 ? '99+' : displayCount}
         </Text>
       )}
@@ -1195,7 +1088,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 6,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     markReadText: { ...type.caption, color: colors.ink, fontWeight: '600' },
@@ -1218,7 +1111,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 6,
       borderRadius: radius.lg,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     dropdownTriggerHost: {
@@ -1234,7 +1127,7 @@ function createStyles(colors: ThemeColors) {
     dropdownDot: {
       width: 6.5,
       height: 6.5,
-      borderRadius: 3.5,
+      borderRadius: 1,
       flexShrink: 0,
     },
     dropdownTriggerText: {
@@ -1252,7 +1145,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 5.5,
       paddingVertical: 1,
       borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       flexShrink: 0,
     },
     dropdownCountText: {
@@ -1266,7 +1159,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 1,
       borderRadius: radius.pill,
       backgroundColor: colors.cardOpaque,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       flexShrink: 0,
     },
@@ -1280,7 +1173,7 @@ function createStyles(colors: ThemeColors) {
     platformAllGlyph: {
       width: 15,
       height: 15,
-      borderRadius: 4,
+      borderRadius: 1,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -1288,9 +1181,9 @@ function createStyles(colors: ThemeColors) {
     platformAllGlyphMd: {
       width: 20,
       height: 20,
-      borderRadius: 6,
+      borderRadius: 3,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
@@ -1315,7 +1208,7 @@ function createStyles(colors: ThemeColors) {
       top: 4,
       backgroundColor: colors.elevated,
       ...continuousRadius(radius.xl),
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       overflow: 'hidden',
       ...elevationStyle(colors, 3),
@@ -1339,7 +1232,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: spacing.xs + 2,
     },
     dropdownOptionBorder: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     dropdownOptionSelected: {
@@ -1348,7 +1241,7 @@ function createStyles(colors: ThemeColors) {
     dropdownMenuDot: {
       width: 7,
       height: 7,
-      borderRadius: 3.5,
+      borderRadius: 1,
       flexShrink: 0,
     },
     dropdownOptionTextCol: {
@@ -1382,7 +1275,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 1,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       flexShrink: 0,
     },
@@ -1401,7 +1294,7 @@ function createStyles(colors: ThemeColors) {
     hostBridgeCard: {
       backgroundColor: colors.grouped,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       padding: spacing.md,
       gap: spacing.sm,
@@ -1412,6 +1305,7 @@ function createStyles(colors: ThemeColors) {
       justifyContent: 'space-between',
       gap: spacing.sm,
     },
+    taskTop: { paddingHorizontal: spacing.md, paddingTop: spacing.sm },
     hostBridgeMeta: { flex: 1, minWidth: 0, gap: 2 },
     hostBridgeName: { ...type.bodyStrong, fontSize: 15, color: colors.ink },
     hostBridgeStatus: { ...type.caption, color: colors.muted },
@@ -1422,20 +1316,20 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 11,
       paddingVertical: 7,
       borderRadius: radius.pill,
-      backgroundColor: colors.inverse,
+      backgroundColor: colors.brand,
     },
     switchHostBtnText: {
       ...type.caption,
       fontSize: 12,
       fontWeight: '700',
-      color: colors.onInverse,
+      color: colors.onPrimary ?? colors.white,
     },
     switchHostSecondaryBtn: {
       paddingHorizontal: 10,
       paddingVertical: 6,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     switchHostSecondaryText: {
@@ -1456,12 +1350,12 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 8,
       paddingVertical: 3,
       borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
     },
     digestChipDot: {
       width: 5,
       height: 5,
-      borderRadius: 2.5,
+      borderRadius: 1,
     },
     digestChipText: {
       ...type.caption,
@@ -1492,7 +1386,7 @@ function createStyles(colors: ThemeColors) {
     sectionCard: {
       backgroundColor: colors.grouped,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       overflow: 'hidden',
     },
@@ -1507,7 +1401,7 @@ function createStyles(colors: ThemeColors) {
       gap: spacing.sm,
     },
     rowBorder: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     rowPressed: { backgroundColor: colors.surfaceStrong },
@@ -1525,7 +1419,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 8,
       paddingVertical: 2.5,
       borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
     },
     statusPillText: {
       ...type.caption,
@@ -1540,20 +1434,22 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 2,
       borderRadius: radius.pill,
       backgroundColor: colors.surfaceStrong,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     backendGlyphMini: {
       width: 14,
       height: 14,
-      borderRadius: 4,
+      borderRadius: 1,
       backgroundColor: colors.cardOpaque,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
+      borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
     },
     backendGlyphMiniText: {
+      color: colors.ink,
       fontSize: 9,
       lineHeight: 11,
       fontWeight: '800',
@@ -1561,7 +1457,7 @@ function createStyles(colors: ThemeColors) {
     backendGlyphMd: {
       width: 20,
       height: 20,
-      borderRadius: 6,
+      borderRadius: 3,
     },
     backendGlyphMdText: {
       fontSize: 11,
@@ -1580,7 +1476,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 7,
       paddingVertical: 2,
       borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
     },
     countdownText: {
       ...type.caption,
@@ -1598,17 +1494,6 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.xl,
       gap: spacing.xs,
     },
-    emptyIconWrap: {
-      width: 48,
-      height: 48,
-      borderRadius: 24,
-      backgroundColor: colors.surfaceStrong,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: spacing.xs,
-    },
-    emptyTitle: { ...type.bodyStrong, color: colors.ink, textAlign: 'center' },
-    emptyBody: { ...type.small, color: colors.muted, textAlign: 'center' },
     inboxPill: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1623,7 +1508,7 @@ function createStyles(colors: ThemeColors) {
     },
     inboxPillActive: {
       paddingHorizontal: 10,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
     },
     inboxPillCount: {
       ...type.caption,

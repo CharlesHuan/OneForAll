@@ -1,6 +1,6 @@
-import { RefreshCw } from 'lucide-react-native'
+import { RefreshCw } from '../../ui/icons'
 import { useEffect, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text } from 'react-native'
 import { getActiveLanguage, strings } from '../../locales/i18n'
 import {
   formatAntigravityBucketTitle,
@@ -10,11 +10,10 @@ import {
 import { useEvaSyncQuotaStore } from '../../state/eva-sync-quota'
 import { readAntigravityUsage, useAppStore } from '../../state/store'
 import { IconButton } from '../../ui/components'
-import { EvaQuotaBatteryGauge } from '../../ui/eva-chrome'
-import { getEvaThemeSlice } from '../../ui/eva-theme'
-import { useTheme } from '../../ui/theme-context'
+import { QuotaGauge } from '../../ui/quota-gauge'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createStyles } from './styles'
+import { View } from '../../ui/pixel'
 
 type QuotaState = 'loading' | 'unavailable' | 'hostUpdate' | AntigravityUsageData
 
@@ -25,12 +24,11 @@ function formatResetLabel(resetTime: string | undefined, remainingPercent: numbe
       return strings.chat.codexQuota.resetsAt(dateFormatter.format(ms))
     }
   }
-  if (remainingPercent >= 100) return '满额待命'
+  if (remainingPercent >= 100) return strings.quota.full
   return undefined
 }
 
 export function AntigravityQuota() {
-  const { evaIdentity, evaColors } = getEvaThemeSlice(useTheme())
   const deviceId = useAppStore(state => state.selectedDevice?.deviceId)
   const styles = useThemedStyles(createStyles)
   const hostKey = deviceId ?? 'default'
@@ -64,16 +62,16 @@ export function AntigravityQuota() {
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
   const statusMessage =
-    state === 'loading' ? '正在读取 Antigravity 额度…'
-      : state === 'hostUpdate' ? '请升级该主机上的 EVA Host 插件后再读取 Antigravity 额度。'
-        : state === 'unavailable' ? '暂时无法读取 Antigravity 额度，请确认本机 agy 已完成登录。'
-          : state.groups.length === 0 ? '当前账号未返回 Antigravity 额度分组。'
+    state === 'loading' ? strings.chat.codexQuota.loading
+      : state === 'hostUpdate' ? strings.quota.antigravityUpdate
+        : state === 'unavailable' ? strings.quota.antigravityUnavailable
+          : state.groups.length === 0 ? strings.chat.codexQuota.noData
             : undefined
 
   return (
     <View style={[styles.modelGroupBlock, quotaStyles.section]}>
       <View style={quotaStyles.header}>
-        <Text style={styles.modelGroupTitle}>{`Antigravity 额度 · ${evaIdentity.unitCode}`}</Text>
+        <Text style={styles.modelGroupTitle}>{strings.quota.antigravityTitle}</Text>
         <IconButton
           label={strings.common.refresh}
           icon={RefreshCw}
@@ -91,15 +89,13 @@ export function AntigravityQuota() {
       ) : (
         (state as AntigravityUsageData).groups.map(group => (
           <View key={group.name} style={quotaStyles.group}>
-            <Text style={quotaStyles.groupLabel}>{formatAntigravityGroupTitle(group.name)}</Text>
+            <Text style={[styles.permissionOptionDescription, quotaStyles.groupLabel]}>{formatAntigravityGroupTitle(group.name)}</Text>
             {group.buckets.map((bucket, index) => (
               <View key={`${group.name}:${bucket.id}:${index}`} style={quotaStyles.window}>
-                <EvaQuotaBatteryGauge
+                <QuotaGauge
                   title={formatAntigravityBucketTitle(bucket)}
-                  remainingPercent={bucket.remainingPercent}
-                  subCode={`${evaIdentity.unitCode} // ${evaIdentity.pilotName}`}
-                  resetLabel={formatResetLabel(bucket.resetTime, bucket.remainingPercent, date)}
-                  theme={evaColors}
+                  percent={bucket.remainingPercent}
+                  note={formatResetLabel(bucket.resetTime, bucket.remainingPercent, date)}
                 />
               </View>
             ))}
@@ -114,6 +110,6 @@ const quotaStyles = StyleSheet.create({
   section: { gap: 8, paddingHorizontal: 8 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   group: { gap: 6, marginBottom: 4 },
-  groupLabel: { fontSize: 12, fontWeight: '700', opacity: 0.72, letterSpacing: 0.4 },
+  groupLabel: { fontWeight: '600' },
   window: { marginBottom: 2 },
 })

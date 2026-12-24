@@ -1,13 +1,10 @@
 import { useState } from 'react'
 import {
-  ActivityIndicator,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  View,
 } from 'react-native'
 import {
   Bot,
@@ -28,7 +25,7 @@ import {
   Trash2,
   Users,
   X,
-} from 'lucide-react-native'
+} from '../../ui/icons'
 import { Alert } from '../../ui/alert'
 import { strings as s } from '../../locales/i18n'
 import {
@@ -62,6 +59,8 @@ import {
   type UsageViewSummary,
 } from './ds-bot-usage-data'
 import { formatCompactTokens, type BotPerformFn } from './shared-panels'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export function DsBotConnectorsSubpage({
   effectiveState,
@@ -763,7 +762,7 @@ export function DsBotUsageSubpage({
                       styles.rowSub,
                       {
                         fontWeight: '600',
-                        color: usageView.deltaPct > 0 ? colors.warning : colors.success,
+                        color: usageView.deltaPct > 0 ? colors.ink : colors.success,
                       },
                     ]}
                   >
@@ -815,7 +814,7 @@ export function DsBotUsageSubpage({
                                 style={{
                                   width: '100%',
                                   height: `${Math.max(4, Math.round((segTokens / b.tokens) * 100))}%`,
-                                  backgroundColor: colorByKey.get(segKey) ?? colors.primary,
+                                  backgroundColor: colorByKey.get(segKey) ?? colors.brand,
                                 }}
                               />
                             ))}
@@ -826,7 +825,7 @@ export function DsBotUsageSubpage({
                               styles.chartBarFill,
                               {
                                 height: `${Math.round(totalRatio * 100)}%`,
-                                backgroundColor: colors.primary,
+                                backgroundColor: colors.brand,
                               },
                             ]}
                           />
@@ -875,7 +874,7 @@ export function DsBotUsageSubpage({
                       {matchedBot ? (
                         <BotAvatar bot={matchedBot} size={28} />
                       ) : (
-                        <View style={[styles.legendDot, { width: 12, height: 12, borderRadius: 6, backgroundColor: item.color }]} />
+                        <View style={[styles.legendDot, { width: 12, height: 12, borderRadius: 3, backgroundColor: item.color }]} />
                       )}
                       <View style={{ flex: 1 }}>
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -911,7 +910,7 @@ export function DsBotUsageSubpage({
               usageView.byModel.map(item => (
                 <View key={item.key} style={{ gap: 6 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <View style={[styles.legendDot, { width: 10, height: 10, borderRadius: 5, backgroundColor: item.color }]} />
+                    <View style={[styles.legendDot, { width: 10, height: 10, borderRadius: 1, backgroundColor: item.color }]} />
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
@@ -1125,7 +1124,7 @@ const createSubStyles = (colors: ThemeColors) =>
       marginTop: 2,
     },
     topHairline: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     inlinePills: {
@@ -1140,7 +1139,7 @@ const createSubStyles = (colors: ThemeColors) =>
       backgroundColor: colors.grouped,
     },
     smallPillActive: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
     },
     smallPillText: {
       fontSize: 12.5,
@@ -1159,7 +1158,7 @@ const createSubStyles = (colors: ThemeColors) =>
       paddingVertical: 6,
       borderRadius: radius.lg,
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     inlineCreateBtnText: {
@@ -1170,7 +1169,7 @@ const createSubStyles = (colors: ThemeColors) =>
     tagChip: {
       paddingHorizontal: 9,
       paddingVertical: 4,
-      borderRadius: 8,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     tagChipText: {
@@ -1191,7 +1190,7 @@ const createSubStyles = (colors: ThemeColors) =>
       height: 40,
       borderRadius: radius.lg,
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     searchInput: {
@@ -1210,7 +1209,7 @@ const createSubStyles = (colors: ThemeColors) =>
     brandBadge: {
       width: 36,
       height: 36,
-      borderRadius: 10,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -1223,7 +1222,7 @@ const createSubStyles = (colors: ThemeColors) =>
       paddingVertical: 6,
       borderRadius: radius.lg,
       backgroundColor: colors.grouped,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     connectBtnConnected: {
@@ -1300,14 +1299,14 @@ const createSubStyles = (colors: ThemeColors) =>
       width: '100%',
       maxWidth: 22,
       height: 92,
-      borderRadius: 5,
+      borderRadius: 1,
       backgroundColor: colors.grouped,
       justifyContent: 'flex-end',
       overflow: 'hidden',
     },
     chartBarFill: {
       width: '100%',
-      borderRadius: 5,
+      borderRadius: 1,
     },
     chartAxisLabel: {
       fontSize: 10,
@@ -1316,21 +1315,21 @@ const createSubStyles = (colors: ThemeColors) =>
     legendDot: {
       width: 8,
       height: 8,
-      borderRadius: 4,
+      borderRadius: 1,
     },
     progressBarTrack: {
       height: 6,
-      borderRadius: 3,
+      borderRadius: 1,
       backgroundColor: colors.grouped,
       overflow: 'hidden',
     },
     progressBarFill: {
       height: '100%',
-      borderRadius: 3,
+      borderRadius: 1,
     },
     heatCell: {
       width: 11,
       height: 11,
-      borderRadius: 2.5,
+      borderRadius: 1,
     },
   })

@@ -1,4 +1,5 @@
 import type { AgentAcpClient } from '@dsh-remote/client-core'
+import { strings } from '../locales/i18n'
 
 export interface AntigravityUsageBucket {
   id: string
@@ -137,13 +138,13 @@ export function selectAntigravityPrimary5hPercent(usage?: AntigravityUsageData):
 }
 
 export function formatAntigravityGroupTitle(name: string): string {
-  if (/^gemini\s+models$/i.test(name.trim())) return 'Gemini 模型组'
-  if (/^claude\s+and\s+gpt\s+models$/i.test(name.trim())) return 'Claude / GPT 模型组'
+  if (/^gemini\s+models$/i.test(name.trim())) return strings.quota.geminiModels
+  if (/^claude\s+and\s+gpt\s+models$/i.test(name.trim())) return strings.quota.claudeGptModels
   return name
 }
 
 export function formatAntigravityBucketTitle(bucket: AntigravityUsageBucket): string {
-  if (bucket.window === 'weekly') return '周限额 (7 天)'
-  if (bucket.window === '5h') return '5 小时限额'
+  if (bucket.window === 'weekly') return strings.quota.sevenDays
+  if (bucket.window === '5h') return strings.quota.fiveHours
   return bucket.name
 }

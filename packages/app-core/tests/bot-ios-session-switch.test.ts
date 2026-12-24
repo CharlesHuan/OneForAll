@@ -360,7 +360,8 @@ vi.mock('react-native', () => {
   }
 })
 
-vi.mock('lucide-react-native', () => ({
+vi.mock('../src/ui/pixel', async () => (await import('./mock-pixel')).pixelMock)
+vi.mock('../src/ui/icons', () => ({
   ArrowLeftRight: 'ArrowLeftRight',
   Bot: 'Bot',
   Check: 'Check',
@@ -553,7 +554,7 @@ vi.mock('../src/ui/alert', () => ({
 }))
 
 vi.mock('../src/ui/components', () => ({
-  BlurHeaderFrame: 'BlurHeaderFrame',
+  HeaderFrame: 'HeaderFrame',
   Button: 'Button',
   EmptyState: 'EmptyState',
   IconButton: 'IconButton',

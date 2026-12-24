@@ -71,7 +71,7 @@ vi.mock('react-native-svg', () => {
   }
 })
 
-vi.mock('lucide-react-native', () => {
+vi.mock('../src/ui/icons', () => {
   const React = require('react')
   return {
     ChevronDown: (props: any) => React.createElement('ChevronDown', props),
@@ -125,7 +125,7 @@ vi.mock('../src/ui/sheet', () => {
 })
 
 import React from 'react'
-import { X as XIcon } from 'lucide-react-native'
+import { X as XIcon } from '../src/ui/icons'
 import {
   AgentStatusGlyph,
   AgentTeamCard,
@@ -173,7 +173,7 @@ const findByTestId = (node: any, testID: string) =>
 const findByComponent = (node: any, type: any) =>
   collectElements(node).find(element => element.type === type)
 
-/** Host element created by the lucide mock (`<X />` becomes the mocked `X` component). */
+/** Host element created by the icon mock (`<X />` becomes the mocked `X` component). */
 const findByCloseIcon = (node: any) => findByComponent(node, XIcon)
 
 describe('Subagents and Agent Team Cards (子任务与智能体团队卡片)', () => {

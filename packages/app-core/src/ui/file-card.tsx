@@ -1,13 +1,16 @@
 import React, { memo, useState } from 'react'
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
-import { ChevronDown, ChevronRight, Files } from 'lucide-react-native'
+import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native'
+import { ChevronDown, ChevronRight, Files } from './icons'
 import { strings } from '../locales/i18n'
 import type { ChatFile } from '../types'
 import { formatSubmittedFileMeta } from '../screens/chat/submitted-files'
 import { continuousRadius } from './platform-style'
+import { radius } from './theme'
 import { useTheme } from './theme-context'
 import { DshFileTypeIcon, classifyDshFileType, getDshCategoryTheme } from './dsh-icons'
 import { useTranscriptDisclosure } from './transcript-disclosure'
+import { Pressable, View } from './pixel'
+import { UNIT } from './pixel-grid'
 
 export interface PresentedFileItem {
   path: string
@@ -75,16 +78,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     height: 58,
     paddingHorizontal: 10,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 3,
+    borderWidth: UNIT,
     marginVertical: 4,
     alignSelf: 'stretch',
   },
   tile: {
     width: 40,
     height: 40,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 3,
+    borderWidth: UNIT,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
@@ -123,7 +126,7 @@ export const PresentedFileGroup = memo(function PresentedFileGroup({ files, onFi
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }}
       onPress={() => { preserveReadingPosition(); setExpanded(value => !value) }} style={({ pressed }) => ({
         minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8,
-        paddingHorizontal: 6, borderRadius: 8, backgroundColor: pressed ? colors.surfaceStrong : 'transparent',
+        paddingHorizontal: 6, borderRadius: 3, backgroundColor: pressed ? colors.surfaceStrong : 'transparent',
       })}>
       <Files size={17} color={colors.muted} />
       <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, color: colors.muted }} numberOfLines={1}>{label}</Text>
@@ -191,12 +194,12 @@ const submittedStyles = StyleSheet.create({
     paddingLeft: 10,
     paddingRight: 14,
     borderWidth: 1,
-    ...continuousRadius(16),
+    ...continuousRadius(radius.lg),
   },
   iconBox: {
     width: 44,
     height: 44,
-    borderRadius: 10,
+    borderRadius: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },

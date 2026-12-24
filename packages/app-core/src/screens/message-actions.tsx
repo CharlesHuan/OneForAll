@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useEffect, useRef, useState } from 'react'
-import { AccessibilityInfo, Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, Animated, Modal, StyleSheet, Text } from 'react-native'
 import { Alert } from '../ui/alert'
 import * as Clipboard from 'expo-clipboard'
 import type { ChatItemBase, ChatMessage, RemoteSession } from '../types'
@@ -14,6 +14,8 @@ import {
   IconCopyOutline,
   IconDatabaseOutline,
 } from '../ui/dsh-icons'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export { formatTokens }
 
@@ -349,8 +351,8 @@ const styles = StyleSheet.create({
   usageCard: {
     width: '100%',
     maxWidth: 340,
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 3,
+    borderWidth: UNIT,
     padding: 16,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.12,
@@ -378,7 +380,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   usageDivider: {
-    height: StyleSheet.hairlineWidth,
+    height: UNIT,
     marginBottom: 10,
   },
   usageGrid: {

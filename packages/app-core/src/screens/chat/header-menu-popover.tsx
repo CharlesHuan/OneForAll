@@ -4,12 +4,10 @@ import {
   Easing,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
 } from 'react-native'
 import {
   Archive,
@@ -28,16 +26,18 @@ import {
   PinOff,
   Search,
   X,
-  type LucideIcon,
-} from 'lucide-react-native'
+  type PixelIcon,
+} from '../../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings } from '../../locales/i18n'
 import type { WorkspaceView } from '../../types'
 import { continuousRadius } from '../../ui/platform-style'
-import { floatingShadow, spacing } from '../../ui/theme'
+import { radius, spacing } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { useThemedStyles } from '../../ui/use-themed-styles'
+import { MovingView, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export type HeaderPopoverView = 'menu' | 'workspace-from-menu' | 'workspace-standalone'
 
@@ -49,7 +49,7 @@ export const CHAT_HEADER_POPOVER_DISMISS_FALLBACK_MS = 180
 
 interface MenuRowItem {
   key: string
-  icon: LucideIcon
+  icon: PixelIcon
   label: string
   accessibilityLabel?: string
   trailingChevron?: boolean
@@ -116,7 +116,7 @@ export function ChatHeaderMenuPopover({
 }: ChatHeaderMenuPopoverProps) {
   const insets = useSafeAreaInsets()
   const { width: windowWidth, height: windowHeight } = useWindowDimensions()
-  const { colors, scheme } = useTheme()
+  const { colors } = useTheme()
   const reduceMotion = useReduceMotion()
   const styles = useThemedStyles(createStyles)
   const anim = useRef(new Animated.Value(0)).current
@@ -305,10 +305,9 @@ export function ChatHeaderMenuPopover({
           accessibilityRole="button"
           accessibilityLabel={strings.common.close}
         />
-        <Animated.View
+        <MovingView
           style={[
             styles.card,
-            scheme === 'light' ? styles.cardLight : styles.cardDark,
             {
               top: insets.top + 54,
               right: spacing.md,
@@ -470,7 +469,7 @@ export function ChatHeaderMenuPopover({
               </Pressable>
             </>
           )}
-        </Animated.View>
+        </MovingView>
       </View>
       )}
     </Modal>
@@ -484,24 +483,12 @@ const createStyles = (colors: ThemeColors) =>
     },
     card: {
       position: 'absolute',
-      ...continuousRadius(24),
+      borderRadius: 3,
+      backgroundColor: colors.surface,
+      borderWidth: UNIT,
+      borderColor: colors.frame,
       paddingVertical: 8,
       paddingHorizontal: 6,
-      ...floatingShadow(colors),
-      shadowOpacity: 0.14,
-      shadowRadius: 24,
-      shadowOffset: { width: 0, height: 10 },
-      elevation: 12,
-    },
-    cardLight: {
-      backgroundColor: colors.elevated,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: 'rgba(0, 0, 0, 0.06)',
-    },
-    cardDark: {
-      backgroundColor: colors.elevated,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
     },
     captionWrap: {
       paddingHorizontal: 14,
@@ -514,7 +501,7 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.muted,
     },
     divider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
       marginHorizontal: 8,
       marginVertical: 4,
@@ -526,7 +513,7 @@ const createStyles = (colors: ThemeColors) =>
       minHeight: 46,
       paddingHorizontal: 14,
       paddingVertical: 8,
-      ...continuousRadius(16),
+      ...continuousRadius(radius.lg),
     },
     rowPressed: {
       backgroundColor: colors.surfaceStrong,
@@ -554,7 +541,7 @@ const createStyles = (colors: ThemeColors) =>
     headerIconBtn: {
       width: 34,
       height: 34,
-      borderRadius: 17,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -572,7 +559,7 @@ const createStyles = (colors: ThemeColors) =>
       minHeight: 50,
       paddingHorizontal: 12,
       paddingVertical: 8,
-      ...continuousRadius(16),
+      ...continuousRadius(radius.lg),
     },
     wsRowSelected: {
       backgroundColor: colors.primarySoft,

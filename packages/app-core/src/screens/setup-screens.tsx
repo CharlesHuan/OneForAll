@@ -5,10 +5,10 @@ import { useBrowseMemory, browsePreference } from '../services/browse-memory'
 import * as Application from 'expo-application'
 import * as Clipboard from 'expo-clipboard'
 import * as IntentLauncher from 'expo-intent-launcher'
-import { ActivityIndicator, Animated, AppState, DeviceEventEmitter, Easing, Image, KeyboardAvoidingView, Linking, Modal, NativeModules, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Animated, AppState, DeviceEventEmitter, Easing, Image, KeyboardAvoidingView, Linking, Modal, NativeModules, PixelRatio, Platform, ScrollView, StyleSheet, Text } from 'react-native'
 import { Alert } from '../ui/alert'
 import { Toggle } from '../ui/toggle'
-import { AlertTriangle, ArrowUp, BatteryCharging, Bell, BellRing, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Laptop, Layers, ListCollapse, LogOut, MoreVertical, Network, Palette, PanelTop, Puzzle, QrCode as QrCodeIcon, RotateCcw, Route, Server, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Terminal, UserRound, X, Zap, type LucideIcon } from 'lucide-react-native'
+import { AlertTriangle, ArrowUp, BatteryCharging, Bell, BellRing, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Laptop, Layers, ListCollapse, LogOut, MoreVertical, Network, Palette, PanelTop, Puzzle, QrCode as QrCodeIcon, RotateCcw, Route, Server, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Terminal, UserRound, X, Zap, type PixelIcon } from '../ui/icons'
 import appPackage from '../../package.json'
 import { ChatAppearanceScreen } from './chat-appearance-screen'
 import { hostPromptFeatures, useAppStore } from '../state/store'
@@ -21,15 +21,15 @@ import { RouteEditor, ZeroTierEditor, networkText } from './network-editor'
 import { monitorZeroTier, type ZeroTierModule, type ZeroTierSnapshot } from '../services/zero-tier'
 import { useNavigationFocused } from '../ui/mention-popover'
 import type { OAuthProviderInfo } from '../services/api'
-import { BlurHeaderFrame, Button, Field, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
+import { HeaderFrame, Button, Field, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { DefaultPermissionPreset, LoginMethod } from '../types'
 import { QrCode } from '../ui/qr-code'
-import { AppBrandMark } from '../ui/app-brand-mark'
-import { getEvaThemeSlice } from '../ui/eva-theme'
+import { Hamster } from '../ui/hamster'
+import { WordMark } from '../ui/word-mark'
+import { QuotaSettings } from './quota-settings'
 import { GithubIcon, GoogleIcon, ZhihuIcon } from '../ui/brand-icons'
 import {
-  buildThemeFromPalette,
   floatingShadow,
   radius,
   spacing,
@@ -45,6 +45,8 @@ import { useReduceMotion } from '../ui/use-reduce-motion'
 import { SheetModal } from '../ui/sheet'
 import { strings as zhCN, type LanguagePreference } from '../locales/i18n'
 import type { BusySendMode, QuickPromptActionMode } from '../services/storage'
+import { ActivityIndicator, MovingView, Pressable, TextInput, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 interface CleanUpdateOffer {
   available: boolean
@@ -523,18 +525,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
         placeholderTextColor={colors.muted}
         accessibilityLabel={zhCN.setup.twoFactorCode}
       />}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={zhCN.setup.title}
-        accessibilityState={{ disabled: !canSubmit || serverDirty || busy, busy }}
-        disabled={!canSubmit || serverDirty || busy}
-        onPress={() => void submit()}
-        style={({ pressed }) => [styles.emailSubmit, canSubmit && styles.emailSubmitReady, pressed && styles.providerButtonPressed]}
-      >
-        {busy
-          ? <ActivityIndicator color={colors.onPrimary ?? colors.white} />
-          : <Text style={[styles.emailSubmitText, canSubmit && styles.emailSubmitTextReady]}>{zhCN.setup.title}</Text>}
-      </Pressable>
+      <Button label={zhCN.setup.title} loading={busy} disabled={!canSubmit || serverDirty} onPress={() => void submit()} />
       {challenge === undefined ? <Text style={styles.passwordHint}>{zhCN.setup.passwordHint}</Text> :
         <Pressable accessibilityRole="button" disabled={busy} onPress={clearVerification} style={styles.textLink}>
           <Text style={styles.textLinkLabel}>{zhCN.setup.twoFactorRestart}</Text>
@@ -542,16 +533,14 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
     </View>
   )
 
-  const brandSize = largeScreen ? 168 : 128
-
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame header={<TopBar title="" onBack={onBack} action={<IconButton label={zhCN.settings.more} icon={MoreVertical} onPress={onMore} />} />}>
+      <HeaderFrame header={<TopBar title="" onBack={onBack} action={<IconButton label={zhCN.settings.more} icon={MoreVertical} onPress={onMore} />} />}>
         <Screen fill refreshing={providersPhase === 'loading'} onRefresh={() => setProviderReload(value => value + 1)}>
           <View style={styles.hero}>
-            <AppBrandMark size={brandSize} />
-            <View style={styles.wordmarkRow} accessible accessibilityRole="header" accessibilityLabel={zhCN.app.name}>
-              <Text style={styles.wordmark}>{zhCN.app.name}</Text>
+            <Hamster pose="heart" pixel={largeScreen ? 3 : 2} />
+            <View style={styles.wordmark} accessible accessibilityRole="header" accessibilityLabel={zhCN.app.name}>
+              <WordMark pixel={largeScreen ? 4 : 3} />
             </View>
             <Text style={styles.heroLead}>{serverUrl ? zhCN.setup.lead : labels.guide}</Text>
           </View>
@@ -647,7 +636,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
                   </>}
           </View>}
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
       {serverExpanded && <RouteEditor onClose={() => setServerExpanded(false)} onSaved={saved => {
         setPassword('')
         clearVerification()
@@ -858,9 +847,8 @@ export function SettingsScreen({
   const [permissionSaving, setPermissionSaving] = useState(false)
   const reset = useAppStore(state => state.resetLocalData)
   const signOut = useAppStore(state => state.signOut)
-  const theme = useTheme()
-  const { colors } = theme
-  const { evaIdentity } = getEvaThemeSlice(theme)
+  const { colors } = useTheme()
+  const evaTheme = useAppStore(state => state.evaTheme)
   const styles = useThemedStyles(createStyles)
   // Cap the read-only info column on wide landscape tablets; phone portrait
   // already fits inside contentMaxWidth, so nothing changes there.
@@ -973,14 +961,15 @@ export function SettingsScreen({
     ],
   )
 
-  const switchColors = { trackColor: { false: colors.disabled, true: colors.primary }, thumbColor: colors.white } as const
+  const switchColors = { trackColor: { false: colors.disabled, true: colors.brand }, thumbColor: colors.white } as const
   const inlineSubpageOpen = (diagnosticsOpen && !onOpenDiagnostics) || (aboutOpen && !onOpenAbout) || (appearanceOpen && !onOpenAppearance)
 
   const fontLabel = chatAppearance.fontScale === 'sm' ? zhCN.settings.fontSizeSm
     : chatAppearance.fontScale === 'lg' ? zhCN.settings.fontSizeLg
       : chatAppearance.fontScale === 'xl' ? zhCN.settings.fontSizeXl
         : zhCN.settings.fontSizeMd
-  const appearanceSummary = `${evaIdentity.themeName} · ${fontLabel}`
+  const themeLabel = evaTheme === 'system' ? zhCN.settings.themeSystem : evaTheme === 'evaUnit01' ? zhCN.settings.themeDark : zhCN.settings.themeLight
+  const appearanceSummary = `${themeLabel} · ${fontLabel}`
 
   return (
     <View style={styles.flex}>
@@ -990,7 +979,7 @@ export function SettingsScreen({
         accessibilityElementsHidden={inlineSubpageOpen}
         importantForAccessibility={inlineSubpageOpen ? 'no-hide-descendants' : 'auto'}
       >
-      <BlurHeaderFrame header={<TopBar title={zhCN.settings.title} onBack={signingOut ? undefined : onBack} />}>
+      <HeaderFrame header={<TopBar title={zhCN.settings.title} onBack={signingOut ? undefined : onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
             <SectionTitle>{zhCN.settings.general}</SectionTitle>
@@ -1093,6 +1082,8 @@ export function SettingsScreen({
             </GroupCard>
             {comfort.error !== undefined && <Text style={styles.preferenceError} accessibilityRole="alert">{comfort.error}</Text>}
 
+            <QuotaSettings />
+
             <SectionTitle>{zhCN.settings.defaultPermission}</SectionTitle>
             <GroupCard>
               <View accessibilityRole="radiogroup">
@@ -1100,7 +1091,7 @@ export function SettingsScreen({
                   { value: 'default', name: zhCN.settings.defaultPermissionHost, description: zhCN.settings.defaultPermissionHostDescription, icon: ShieldCheck },
                   { value: 'workspace-write', name: zhCN.chat.permissionWorkspaceWrite, description: zhCN.chat.permissionWorkspaceWriteDescription, icon: FolderPen },
                   { value: 'danger-full-access', name: zhCN.chat.permissionFullAccess, description: zhCN.chat.permissionFullAccessDescription, icon: ShieldAlert },
-                ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: LucideIcon }>)
+                ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: PixelIcon }>)
                   .filter(option => option.value !== 'danger-full-access' || allowFullAccess).map((option, index) => {
                   const chosen = option.value === (!allowFullAccess && defaultPermission === 'danger-full-access' ? 'workspace-write' : defaultPermission)
                   return (
@@ -1232,7 +1223,7 @@ export function SettingsScreen({
             </GroupCard>
           </View>
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
       {editingRoutes && <RouteEditor onClose={() => setEditingRoutes(false)} onSaved={saved => {
         setEditingRoutes(false)
         if (saved.baseUrl !== routes.baseUrl || useAppStore.getState().reauthRequired) onReset()
@@ -1472,7 +1463,7 @@ export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevic
         pointerEvents="box-only"
         style={styles.homeMenuDismiss}
       />
-      <Animated.View
+      <MovingView
         accessibilityRole="menu"
         pointerEvents="box-none"
         style={[styles.homeMenuCard, {
@@ -1525,7 +1516,7 @@ export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevic
             last
           />
         </ScrollView>
-      </Animated.View>
+      </MovingView>
     </View>
   )
 }
@@ -1609,7 +1600,7 @@ function useUpdateCheck() {
 }
 
 function HomeMenuRow({ icon: Icon, label, subtitle, onPress, disabled = false, busy = false, last = false }: {
-  icon: LucideIcon
+  icon: PixelIcon
   label: string
   subtitle?: string
   onPress: () => void
@@ -1680,8 +1671,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
   const selectedDevice = useAppStore(state => state.selectedDevice)
   const connection = useAppStore(state => state.connection)
   const error = useAppStore(state => state.error)
-  const { colors, paletteId } = useTheme()
-  const terminalPalette = buildThemeFromPalette(paletteId, 'dark')
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const { contentMaxWidth, landscape } = useResponsiveLayout()
   const appVersion = Application.nativeApplicationVersion ?? appPackage.version
@@ -1726,7 +1716,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame header={<TopBar title={zhCN.settings.diagnostics} onBack={onBack} />}>
+      <HeaderFrame header={<TopBar title={zhCN.settings.diagnostics} onBack={onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
             <SectionTitle>{zhCN.devices.secureConnection}</SectionTitle>
@@ -1766,10 +1756,10 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
             <SectionTitle action={<Text style={styles.logCountMeta}>{zhCN.settings.logLineCount(lines.length)}</Text>}>
               {zhCN.settings.connectionLog}
             </SectionTitle>
-            <View style={[styles.terminalCard, { backgroundColor: terminalPalette.codeSurface ?? terminalPalette.background, borderColor: terminalPalette.border }]}>
+            <View style={styles.terminalCard}>
               {lines.length === 0 ? (
                 <View style={styles.terminalEmpty}>
-                  <Text style={[styles.terminalEmptyText, { color: terminalPalette.muted }]}>{zhCN.settings.logEmpty}</Text>
+                  <Text style={styles.terminalEmptyText}>{zhCN.settings.logEmpty}</Text>
                 </View>
               ) : (
                 <ScrollView
@@ -1790,7 +1780,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
                     <Text
                       key={`${index}-${line.slice(0, 24)}`}
                       selectable
-                      style={[styles.terminalLine, { color: classifyLogLineColor(line, terminalPalette) }]}
+                      style={[styles.terminalLine, { color: classifyLogLineColor(line, colors) }]}
                     >
                       {line}
                     </Text>
@@ -1823,15 +1813,13 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
             </GroupCard>
           </View>
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
     </View>
   )
 }
 
 export function AboutScreen({ onBack }: { onBack: () => void }) {
-  const theme = useTheme()
-  const { colors } = theme
-  const { evaIdentity } = getEvaThemeSlice(theme)
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const { contentMaxWidth, landscape } = useResponsiveLayout()
   const { phase, progress, latestVersion, checkForUpdates } = useUpdateCheck()
@@ -1850,13 +1838,14 @@ export function AboutScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame header={<TopBar title={zhCN.settings.about} onBack={onBack} />}>
+      <HeaderFrame header={<TopBar title={zhCN.settings.about} onBack={onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
             <View style={styles.aboutHero}>
-              <AppBrandMark size={84} style={styles.aboutLogo} />
-              <Text style={styles.aboutProductName}>{evaIdentity.appTitle}</Text>
-              <Text style={styles.aboutUnitSubtitle}>{`${evaIdentity.unitCode} · ${evaIdentity.pilotName}（${evaIdentity.pilotTitle}）`}</Text>
+              <Hamster pose="heart" />
+              <View style={styles.wordmark} accessible accessibilityRole="header" accessibilityLabel={zhCN.app.name}>
+                <WordMark pixel={3} />
+              </View>
               <Text style={styles.aboutVersion}>{versionLabel}</Text>
             </View>
 
@@ -1874,7 +1863,7 @@ export function AboutScreen({ onBack }: { onBack: () => void }) {
             </GroupCard>
           </View>
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
     </View>
   )
 }
@@ -1901,8 +1890,7 @@ function createStyles(colors: ThemeColors) {
   // the screens that opt in (portrait phones never exceed the cap).
   contentColumn: { width: '100%', alignSelf: 'center' },
   hero: { width: '100%', maxWidth: 400, alignSelf: 'center', alignItems: 'center', paddingTop: spacing.xl, paddingHorizontal: spacing.lg },
-  wordmarkRow: { alignItems: 'center', marginTop: spacing.md },
-  wordmark: { fontSize: 28, lineHeight: 34, fontWeight: '900', letterSpacing: -0.6, color: colors.ink },
+  wordmark: { alignItems: 'center', marginTop: spacing.lg },
   wordmarkSub: { ...type.caption, color: colors.muted, letterSpacing: 2, marginTop: 2, fontWeight: '600' },
   heroLead: { ...type.small, color: colors.muted, textAlign: 'center', marginTop: spacing.xs, maxWidth: 340 },
   loginNetwork: { width: '100%', maxWidth: 400, alignSelf: 'center', marginTop: spacing.lg },
@@ -1918,17 +1906,13 @@ function createStyles(colors: ThemeColors) {
   passwordHint: { ...type.caption, color: colors.muted, textAlign: 'center', marginTop: spacing.xs },
   retryRow: { alignSelf: 'stretch' },
   orDivider: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginVertical: spacing.sm },
-  orLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
+  orLine: { flex: 1, height: UNIT, backgroundColor: colors.border },
   orText: { ...type.caption, color: colors.muted },
   altRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xxs },
   altButton: { flexGrow: 1, flexBasis: 'auto', minHeight: 44, borderRadius: radius.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, backgroundColor: colors.surfaceStrong },
   altButtonText: { ...type.smallStrong, color: colors.ink },
   emailForm: { gap: spacing.sm },
   loginInput: { minHeight: 50, borderRadius: radius.md, paddingHorizontal: spacing.md, backgroundColor: colors.surfaceStrong, color: colors.ink, fontSize: 16 },
-  emailSubmit: { minHeight: 50, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xxs, backgroundColor: colors.surfaceStrong },
-  emailSubmitReady: { backgroundColor: colors.primary },
-  emailSubmitText: { ...type.smallStrong, fontSize: 16, color: colors.muted },
-  emailSubmitTextReady: { color: colors.onPrimary ?? colors.white },
   textLink: { minHeight: 40, justifyContent: 'center', paddingHorizontal: spacing.sm },
   textLinkLabel: { ...type.smallStrong, color: colors.primary },
   textLinkDisabled: { opacity: 0.5 },
@@ -1968,7 +1952,7 @@ function createStyles(colors: ThemeColors) {
   preferenceAction: { minHeight: 48 },
   preferenceActionPressed: { backgroundColor: colors.surfaceStrong },
   preferenceError: { ...type.caption, color: colors.danger },
-  preferenceOptionChosen: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  preferenceOptionChosen: { borderColor: colors.brandLine, backgroundColor: colors.primarySoft },
   permissionOption: { minHeight: 48 },
   preferenceCopy: { flex: 1 },
   preferenceName: { ...type.smallStrong, color: colors.ink },
@@ -1990,11 +1974,11 @@ function createStyles(colors: ThemeColors) {
   keyNoteText: { ...type.small, color: colors.muted, flex: 1 },
   homeMenuLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 20 },
   homeMenuDismiss: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.menuDismiss },
-  homeMenuCard: { position: 'absolute', right: spacing.md, paddingHorizontal: spacing.xs, paddingVertical: spacing.xs, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, zIndex: 1, ...floatingShadow(colors, 'high') },
+  homeMenuCard: { position: 'absolute', right: spacing.md, paddingHorizontal: spacing.xs, paddingVertical: spacing.xs, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: UNIT, borderColor: colors.frame, zIndex: 1 },
   // flexGrow 0 keeps the card content-sized in portrait; flexShrink lets the
   // capped landscape card scroll instead of clipping its last row.
   homeMenuScroll: { flexGrow: 0, flexShrink: 1 },
-  homeMenuDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginVertical: spacing.xxs, marginHorizontal: spacing.sm },
+  homeMenuDivider: { height: UNIT, backgroundColor: colors.separator, marginVertical: spacing.xxs, marginHorizontal: spacing.sm },
   homeMenuRow: { minHeight: 52, paddingHorizontal: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.md, borderRadius: radius.lg },
   homeMenuRowBorder: {},
   homeMenuRowPressed: { backgroundColor: colors.surfaceStrong },
@@ -2005,9 +1989,6 @@ function createStyles(colors: ThemeColors) {
   homeMenuRowLabelDisabled: { color: colors.muted },
   homeMenuRowSubtitle: { ...type.caption, color: colors.muted, marginTop: 1 },
   aboutHero: { alignItems: 'center', paddingVertical: spacing.xxl, gap: spacing.xs },
-  aboutLogo: { width: 84, height: 84, marginBottom: spacing.sm },
-  aboutProductName: { ...type.title, color: colors.ink, textAlign: 'center' },
-  aboutUnitSubtitle: { ...type.caption, fontSize: 12.5, fontWeight: '700', color: colors.primary, textAlign: 'center', ...tabularNumsStyle },
   aboutVersion: { ...type.small, color: colors.muted, textAlign: 'center' },
   resetArea: { marginTop: spacing.xxxl },
   resetGap: { height: spacing.sm },
@@ -2023,7 +2004,7 @@ function createStyles(colors: ThemeColors) {
   terminalCard: {
     borderRadius: radius.xl,
     backgroundColor: colors.codeSurface ?? colors.background,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     borderColor: colors.border,
     overflow: 'hidden',
   },

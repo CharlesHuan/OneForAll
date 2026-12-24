@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
-import { ActivityIndicator, BackHandler, StyleSheet, Text, View } from 'react-native'
+import { BackHandler, StyleSheet, Text } from 'react-native'
 import { Alert } from '../ui/alert'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Laptop, MessageSquareText, Monitor, Pencil, Server, ShieldCheck, Trash2, type LucideIcon } from 'lucide-react-native'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Laptop, MessageSquareText, Monitor, Pencil, Server, ShieldCheck, Trash2, type PixelIcon } from '../ui/icons'
 import { requireConnectionRpc, useAppStore } from '../state/store'
 import { loadHostConnectionExpanded, saveHostConnectionExpanded } from '../services/storage'
 import { DshWebScreen } from './dsh-web-screen'
@@ -15,7 +15,7 @@ import type {
   RemoteDevice,
 } from '../types'
 import {
-  BlurHeaderFrame,
+  HeaderFrame,
   Button,
   GroupCard,
   GroupRow,
@@ -26,7 +26,6 @@ import {
   TopBar,
 } from '../ui/components'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
-import { getEvaThemeSlice } from '../ui/eva-theme'
 import { monoFontFamily, tabularNumsStyle } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useResponsiveLayout } from '../ui/responsive'
@@ -36,6 +35,8 @@ import { orderedPaths, realmUrl } from '../services/server-route'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { DeviceRenameModal } from './device-rename-modal'
 import { ConnectionHero } from './connection-hero'
+import { ActivityIndicator, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 function confirmDeviceUnbind(device: RemoteDevice): Promise<boolean> {
   return new Promise(resolve => {
@@ -99,9 +100,7 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
   }, [disconnect, embedded])
 
   const insets = useSafeAreaInsets()
-  const theme = useTheme()
-  const { colors } = theme
-  const { evaIdentity, evaColors } = getEvaThemeSlice(theme)
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const { landscape, compactHeight } = useResponsiveLayout()
   // The hero is the first block of a ScrollView; a compact landscape window
@@ -183,23 +182,21 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
   }
 
   return (
-    <View style={styles.flex}>
+    <View style={[styles.flex, embedded && styles.embedded]}>
       {showBack && !embedded && (
         <View style={[styles.connectionBack, { top: insets.top + spacing.xs }]}>
           <IconButton label={zhCN.common.back} icon={ArrowLeft} onPress={cancel} />
         </View>
       )}
-      <Screen fill>
+      <Screen fill embedded={embedded}>
         <View style={[styles.connectionHero, compactHero && styles.connectionHeroCompact, embedded && styles.connectionHeroEmbedded]}>
           {!embedded && <ConnectionHero
             secured={currentIndex > connectionStages.indexOf('secure')}
             ready={currentStage === 'ready'}
             failed={failed}
+            compact={compactHero}
           />}
           <View style={styles.connectionHeading}>
-            <Text style={[styles.evaUnitTelemetry, { color: evaColors.evaTelemetryInk }]}>
-              {`${evaIdentity.unitCode} · ${evaIdentity.pilotName} · UMBILICAL LINK`}
-            </Text>
             <View style={styles.connectionStatusLine}>
               <View style={[styles.connectionStatusDot, currentStage === 'ready' && styles.connectionStatusDotReady, failed && styles.connectionStatusDotFailed]} />
               <Text accessibilityLiveRegion="polite" style={[styles.connectionStatus, failed && styles.connectionStatusFailed]}>
@@ -315,9 +312,7 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
     if (!await confirmDeviceUnbind(device)) return
     if (await forgetDevice(device.deviceId)) onBack()
   }
-  const theme = useTheme()
-  const { colors } = theme
-  const { evaIdentity } = getEvaThemeSlice(theme)
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   // Read-only diagnostics stay a readable column on wide landscape displays.
   const { contentMaxWidth, landscape } = useResponsiveLayout()
@@ -325,11 +320,11 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
   return (
     <View style={styles.flex}>
       {webRpc && isConnected && <DshWebScreen rpc={webRpc} hostName={device.name} onClose={() => setWebRpc(undefined)} />}
-      <BlurHeaderFrame header={<TopBar title={zhCN.devices.title} subtitle={`${evaIdentity.unitCode} · ${evaIdentity.pilotName}`} onBack={onBack} />}>
+      <HeaderFrame header={<TopBar title={zhCN.devices.title} onBack={onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
             <View style={styles.deviceHero}>
-              <View style={styles.deviceIcon}>{(() => { const PlatformIcon = platformIcon(device.platform); return <PlatformIcon size={28} color={colors.primary} strokeWidth={1.8} /> })()}</View>
+              <View style={styles.deviceIcon}>{(() => { const PlatformIcon = platformIcon(device.platform); return <PlatformIcon size={28} color={colors.ink} strokeWidth={1.8} /> })()}</View>
               <View style={styles.deviceHeroCopy}>
                 <Text style={styles.deviceName}>{device.name}</Text>
                 <IconButton label={`${zhCN.devices.rename} ${device.name}`} icon={Pencil} tint={colors.primary} dense onPress={() => setRenaming(true)} />
@@ -347,7 +342,7 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
             {!device.trusted
               ? <View style={styles.connectArea}>
                   <View style={styles.trustHeader}>
-                    <View style={styles.trustIcon}><ShieldCheck size={22} color={colors.primary} /></View>
+                    <View style={styles.trustIcon}><ShieldCheck size={22} color={colors.ink} /></View>
                     <View style={styles.trustCopy}>
                       <Text style={styles.connectCopy}>{zhCN.devices.trustExplanation}</Text>
                       {device.fingerprint !== undefined && <Text selectable style={styles.fingerprint}>{device.fingerprint}</Text>}
@@ -429,7 +424,7 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
             </View>
           </View>
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
       {renaming && <DeviceRenameModal device={device} onClose={() => setRenaming(false)} />}
     </View>
   )
@@ -546,7 +541,7 @@ function platformName(platform: string): string {
   return names[platform] ?? platform
 }
 
-function platformIcon(platform: string): LucideIcon {
+function platformIcon(platform: string): PixelIcon {
   if (platform === 'win32') return Monitor
   if (platform === 'linux') return Server
   return Laptop
@@ -611,6 +606,7 @@ function probeTransportForMode(mode: string | undefined): ConnectionProbeTranspo
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
   flex: { flex: 1, backgroundColor: colors.background },
+  embedded: { backgroundColor: 'transparent' },
   // Reading cap applied by the info screens only in landscape; portrait and
   // phone widths stay below the cap.
   contentColumn: { width: '100%', alignSelf: 'center' },
@@ -620,7 +616,7 @@ function createStyles(colors: ThemeColors) {
   homeFooter: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.md },
   homeFooterText: { ...type.small, color: colors.muted, textAlign: 'center' },
   favoriteRow: { flexDirection: 'row', alignItems: 'center', paddingRight: spacing.xs },
-  favoriteRowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  favoriteRowDivider: { borderTopWidth: UNIT, borderTopColor: colors.border },
   favoriteLink: { flex: 1, minWidth: 0, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingLeft: spacing.md, paddingRight: spacing.xs },
   favoriteRemove: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill },
   favoriteLinkPressed: { opacity: 0.6 },
@@ -647,20 +643,20 @@ function createStyles(colors: ThemeColors) {
   deviceRow: { minHeight: 64, flexDirection: 'row' },
   deviceRowInner: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.md, paddingRight: spacing.md, paddingVertical: spacing.md, gap: spacing.md },
   deviceRowCopy: { flex: 1, minWidth: 0, justifyContent: 'center', gap: 3 },
-  deviceRowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  deviceRowDivider: { borderTopWidth: UNIT, borderTopColor: colors.border },
   deviceGlyph: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   deviceStatusPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  deviceStatusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
+  deviceStatusDot: { width: 7, height: 7, borderRadius: 1, backgroundColor: colors.disabled },
   deviceStatusDotOnline: { backgroundColor: colors.onlineDot },
   swipeContentInner: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   swipeContentBusy: { opacity: 0.55 },
-  listRow: { minHeight: 82, paddingVertical: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+  listRow: { minHeight: 82, paddingVertical: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderBottomWidth: UNIT, borderBottomColor: colors.separator },
   listRowPressed: { backgroundColor: colors.surface },
   compactStatusSlot: { width: 24, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center' },
-  statusDotFailed: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.danger },
-  statusDotFailedLarge: { width: 14, height: 14, borderRadius: 7, backgroundColor: colors.danger },
-  statusDotDone: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.success },
-  statusDotDoneLarge: { width: 14, height: 14, borderRadius: 7, backgroundColor: colors.success },
+  statusDotFailed: { width: 10, height: 10, borderRadius: 1, backgroundColor: colors.danger },
+  statusDotFailedLarge: { width: 14, height: 14, borderRadius: 3, backgroundColor: colors.danger },
+  statusDotDone: { width: 10, height: 10, borderRadius: 1, backgroundColor: colors.success },
+  statusDotDoneLarge: { width: 14, height: 14, borderRadius: 3, backgroundColor: colors.success },
   rowIcon: { width: 42, height: 42, borderRadius: radius.md, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
   rowCopy: { flex: 1, gap: 3 },
   rowTitleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs },
@@ -674,19 +670,18 @@ function createStyles(colors: ThemeColors) {
   compactSessionPressed: { backgroundColor: colors.surfaceStrong },
   compactSessionRow: { flexDirection: 'row', alignItems: 'stretch' },
   compactSessionCopy: { flex: 1, minWidth: 0, gap: 4, justifyContent: 'center', paddingVertical: spacing.sm },
-  compactSessionDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  compactSessionDivider: { borderTopWidth: UNIT, borderTopColor: colors.border },
   compactSessionTitle: { ...type.body, fontSize: 16, color: colors.ink, flex: 1 },
   compactSessionMeta: { ...type.small, fontSize: 13, color: colors.subtle },
   compactSessionRunning: { color: colors.primary },
-  connectionBack: { position: 'absolute', top: spacing.sm, left: spacing.md, zIndex: 2, width: 46, height: 46, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
+  connectionBack: { position: 'absolute', top: spacing.sm, left: spacing.md, zIndex: 2, width: 46, height: 46, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: UNIT, borderColor: colors.separator, ...floatingShadow(colors) },
   connectionHero: { flexGrow: 1, alignItems: 'center', justifyContent: 'flex-end', paddingTop: spacing.xl, paddingBottom: spacing.xxl + spacing.xs, gap: spacing.xl },
   connectionHeroEmbedded: { flexGrow: 0, paddingTop: spacing.sm, paddingBottom: spacing.lg, gap: spacing.sm },
   connectionBottomSpace: { flexGrow: 1.4 },
   connectionHeroCompact: { paddingTop: spacing.xs, paddingBottom: spacing.md, gap: spacing.sm },
   connectionHeading: { alignSelf: 'stretch', alignItems: 'center', gap: spacing.xs },
-  evaUnitTelemetry: { ...type.caption, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textAlign: 'center', ...tabularNumsStyle },
   connectionStatusLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  connectionStatusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary },
+  connectionStatusDot: { width: 6, height: 6, borderRadius: 1, backgroundColor: colors.brand },
   connectionStatusDotReady: { backgroundColor: colors.onlineDot },
   connectionStatusDotFailed: { backgroundColor: colors.danger },
   connectionStatus: { ...type.small, color: colors.muted, textAlign: 'center' },
@@ -701,12 +696,12 @@ function createStyles(colors: ThemeColors) {
   stepMarker: { width: 30, alignItems: 'center' },
   stepCircle: { width: 30, height: 30, borderRadius: radius.pill, backgroundColor: colors.surfaceStrong, alignItems: 'center', justifyContent: 'center' },
   stepCircleActive: { backgroundColor: colors.primarySoft },
-  stepCircleComplete: { backgroundColor: colors.primary },
+  stepCircleComplete: { backgroundColor: colors.brand },
   stepCircleFailed: { backgroundColor: colors.dangerSoft },
   stepDot: { width: 7, height: 7, borderRadius: radius.pill, backgroundColor: colors.subtle },
   stepDotFailed: { backgroundColor: colors.danger },
   stepConnector: { width: 2, flex: 1, minHeight: spacing.xxl, marginVertical: spacing.xs, borderRadius: radius.pill, backgroundColor: colors.separator },
-  stepConnectorComplete: { backgroundColor: colors.primary },
+  stepConnectorComplete: { backgroundColor: colors.brand },
   stepCopy: { flex: 1, paddingBottom: spacing.xl },
   stepTitle: { ...type.bodyStrong, color: colors.muted },
   stepTitleCurrent: { color: colors.ink },
@@ -729,7 +724,7 @@ function createStyles(colors: ThemeColors) {
   connectionError: { padding: spacing.md, borderRadius: radius.xl, backgroundColor: colors.dangerSoft, gap: spacing.sm },
   connectionErrorTitle: { ...type.bodyStrong, color: colors.ink },
   connectionErrorBody: { ...type.small, color: colors.muted },
-  group: { borderRadius: radius.xl, backgroundColor: colors.card, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator },
+  group: { borderRadius: radius.xl, backgroundColor: colors.card, paddingHorizontal: spacing.md, borderWidth: UNIT, borderColor: colors.separator },
   quickActions: { gap: spacing.sm, marginBottom: spacing.xs },
   primaryArea: { marginTop: spacing.xxl },
   secondaryArea: { marginTop: spacing.sm },
@@ -737,7 +732,7 @@ function createStyles(colors: ThemeColors) {
   contentCount: { flex: 1, alignItems: 'center' },
   contentCountValue: { ...type.heading, color: colors.ink, ...tabularNumsStyle },
   contentCountLabel: { ...type.caption, color: colors.muted, marginTop: 2 },
-  contentCountDivider: { width: StyleSheet.hairlineWidth, height: 32, backgroundColor: colors.separator },
+  contentCountDivider: { width: UNIT, height: 32, backgroundColor: colors.separator },
   networkDetails: { marginTop: -spacing.sm },
   connectionDetails: { marginTop: spacing.lg },
   })

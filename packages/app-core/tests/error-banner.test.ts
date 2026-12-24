@@ -401,7 +401,8 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 44, right: 0, bottom: 34, left: 0 }),
 }))
 
-vi.mock('lucide-react-native', () => ({
+vi.mock('../src/ui/icons', async importOriginal => ({
+  ...(await importOriginal<object>()),
   AlertCircle: 'AlertCircle',
   ArrowLeft: 'ArrowLeft',
   Bot: 'Bot',
@@ -428,11 +429,6 @@ vi.mock('lucide-react-native', () => ({
   Star: 'Star',
   WifiOff: 'WifiOff',
   X: 'X',
-}))
-
-vi.mock('expo-blur', () => ({
-  BlurTargetView: 'BlurTargetView',
-  BlurView: 'BlurView',
 }))
 
 vi.mock('expo-haptics', () => ({

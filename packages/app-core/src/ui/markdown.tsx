@@ -3,14 +3,13 @@ import { ChatImageView } from './chat-image'
 import { chatImageWorkspacePath, markdownImageSource } from '../services/chat-image-loader'
 import { createContext, memo, useContext, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
-import Svg, { Path } from 'react-native-svg'
+import { ScrollView, StyleSheet, Text } from 'react-native'
 import MarkdownIt from 'markdown-it'
 import type { Token } from 'markdown-it'
 import { installMath } from './markdown-math'
 import { MathFormula } from './math-formula'
 import { MermaidBlock } from './mermaid/mermaid-block'
-import { COLOR_PALETTES } from './theme'
+import { SEARCH_HIT } from './eva-theme'
 import { useTheme } from './theme-context'
 import type { ThemeColors } from './theme-context'
 import { getCachedThemedStyles } from './use-themed-styles'
@@ -18,6 +17,7 @@ import { CodeBlockView, type CodeBlockSearchHighlight } from './code-block'
 import { PresentedFileGroup } from './file-card'
 import { QuotePreview } from './quote-preview'
 import { DshLinkIcon, classifyDshLinkPath } from './dsh-icons'
+import { AlertTriangle, Check, Info } from './icons'
 import {
   allocateBlockSearchHighlight,
   countInlineChildrenMatches,
@@ -50,6 +50,7 @@ import {
   headingStyle,
   createMarkdownStyles,
 } from './markdown-helpers'
+import { View } from './pixel'
 
 export {
   type MarkdownNode,
@@ -354,11 +355,7 @@ function renderSearchHighlightedRuns(
     return (
       <Text
         key={`${keyPrefix}:hl:${localIndex}:${idx}`}
-        style={{
-          backgroundColor: isActive ? COLOR_PALETTES.amber.scale[400] : COLOR_PALETTES.amber.scale[200],
-          color: COLOR_PALETTES.graphite.scale[900],
-          fontWeight: isActive ? '700' : undefined,
-        }}
+        style={isActive ? SEARCH_HIT.current : SEARCH_HIT.other}
       >
         {run.text}
       </Text>
@@ -385,9 +382,10 @@ function CalloutCard({
 }) {
   const isWarning = callout.type === 'WARNING' || callout.type === 'CAUTION'
   const isTip = callout.type === 'TIP'
-  const accentColor = isWarning ? colors.warning : isTip ? colors.success : colors.primary
-  const bgColor = isWarning ? colors.warningSoft : colors.surfaceStrong
-  const borderColor = isWarning ? colors.warning : colors.border
+  const accentColor = isWarning ? colors.danger : isTip ? colors.success : colors.brand ?? colors.primary
+  const iconColor = isWarning ? colors.onDanger : isTip ? colors.onSuccess : colors.onPrimary
+  const bgColor = isWarning ? colors.dangerSoft : colors.surfaceStrong
+  const borderColor = isWarning ? colors.danger : colors.border
   const localSearch: ActiveMarkdownSearch | undefined = searchHighlight
     ? {
       query: searchHighlight.query,
@@ -397,19 +395,13 @@ function CalloutCard({
     : undefined
   const renderedTitle = renderSearchHighlightedRuns(callout.title, localSearch, `${keyPrefix ?? 'callout'}:title`)
 
-  const iconStroke = colors.onPrimary ?? colors.white
+  const CalloutIcon = isWarning ? AlertTriangle : Info
 
   return (
     <View style={[styles.calloutCard, { backgroundColor: bgColor, borderColor }]}>
       <View style={styles.calloutHeader}>
         <View style={[styles.calloutIconWrap, { backgroundColor: accentColor }]}>
-          <Svg width={12} height={12} viewBox="0 0 16 16" fill="none">
-            {isWarning ? (
-              <Path d="M8 2L14.5 13.5H1.5L8 2ZM8 6.5V9.5M8 11.5V12" stroke={iconStroke} strokeWidth={1.8} strokeLinecap="round" />
-            ) : (
-              <Path d="M8 2C4.686 2 2 4.686 2 8s2.686 6 6 6 6-2.686 6-6-2.686-6-6-6zm0 3a1 1 0 110 2 1 1 0 010-2zm0 3v4" stroke={iconStroke} strokeWidth={1.8} strokeLinecap="round" />
-            )}
-          </Svg>
+          <CalloutIcon size={12} color={iconColor ?? colors.white} />
         </View>
         <Text style={[styles.calloutTitle, { color: colors.ink }]}>{renderedTitle}</Text>
       </View>
@@ -727,7 +719,6 @@ function renderListItem(
   if (node.token.type !== 'list_item_open') return renderBlock(node, styles, colors, onLinkPress, search)
   const task = getTaskInfo(node)
   const checkboxWidth = typeof styles.checkboxChecked.width === 'number' ? styles.checkboxChecked.width : 16
-  const checkboxIconSize = Math.round(checkboxWidth * 0.625)
   return (
     <View key={node.key} style={styles.listItem}>
       {task.isTask ? (
@@ -736,11 +727,9 @@ function renderListItem(
             accessibilityRole="checkbox"
             accessibilityState={{ checked: true, disabled: true }}
             accessibilityLabel={strings.common.taskComplete}
-            style={[styles.checkboxChecked, { backgroundColor: colors.primary }]}
+            style={[styles.checkboxChecked, { backgroundColor: colors.brand }]}
           >
-            <Svg width={checkboxIconSize} height={checkboxIconSize} viewBox="0 0 16 16" fill="none">
-              <Path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke={colors.onPrimary ?? colors.white} strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />
-            </Svg>
+            <Check size={Math.round(checkboxWidth * 0.75)} color={colors.onPrimary ?? colors.white} />
           </View>
         ) : (
           <View

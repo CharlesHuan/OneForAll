@@ -1,14 +1,12 @@
 import { useState } from 'react'
 import {
-  Pressable,
   StyleSheet,
   Text,
-  View,
   type StyleProp,
   type ViewStyle,
 } from 'react-native'
 import Svg, { G, Path } from 'react-native-svg'
-import { X } from 'lucide-react-native'
+import { X } from './icons'
 import { useTheme } from './theme-context'
 import { strings } from '../locales/i18n'
 import {
@@ -21,6 +19,7 @@ import {
   type MessageQuoteRange,
   type ParsedMessageQuotes,
 } from './quote-helpers'
+import { Pressable, View } from './pixel'
 
 export {
   formatQuoteDraftSnippet,
@@ -114,7 +113,7 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 8,
+    borderRadius: 3,
     borderWidth: 1,
     paddingHorizontal: 8,
     paddingVertical: 6,
@@ -145,7 +144,7 @@ const styles = StyleSheet.create({
     height: 28,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 14,
+    borderRadius: 3,
     marginLeft: 4,
     flexShrink: 0,
   },

@@ -109,7 +109,7 @@ class CleanUpdatesModule(private val context: ReactApplicationContext) : ReactCo
   }
 
   private fun parseManifest(bytes: ByteArray, source: CleanUpdateSource): CleanUpdateArtifact {
-    if (context.packageName != packageId) throw CleanUpdateFailure("UPDATE_MANIFEST", "更新清单与纯净版应用不匹配，已停止更新。")
+    if (context.packageName != packageId) throw CleanUpdateFailure("UPDATE_MANIFEST", "更新清单与这个应用不匹配，已停止更新。")
     return try {
       val value = JSONObject(String(bytes, Charsets.UTF_8))
       CleanUpdatePolicy.artifact(
@@ -161,7 +161,7 @@ class CleanUpdatesModule(private val context: ReactApplicationContext) : ReactCo
         putDouble("versionCode", value.versionCode.toDouble())
         putString("releaseNotes", when {
           offer.direct != null -> offer.profile!!.label + " Release"
-          offer.profile != null -> "EVA Hub · " + value.releaseNotes
+          offer.profile != null -> "OneForAll · " + value.releaseNotes
           else -> value.releaseNotes
         })
         putDouble("sizeBytes", value.sizeBytes.toDouble())

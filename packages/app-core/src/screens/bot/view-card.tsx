@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
-import { PanResponder, ScrollView, Text, TextInput, View } from 'react-native'
+import { PanResponder, ScrollView, Text } from 'react-native'
 import { Toggle } from '../../ui/toggle'
-import { Minus, Plus } from 'lucide-react-native'
+import { Minus, Plus } from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import { object, objects, text, type BotObject } from '../../services/bot-catalog'
 import { checkedBotView } from '../../services/bot-view'
@@ -13,6 +13,7 @@ import { asText, choiceValue, inputDefault, resolve, validateViewAnswer, viewInp
 import { BotChoice } from './controls'
 import { createBotStyles } from './styles'
 import { BotChart } from './view-chart'
+import { TextInput, View } from '../../ui/pixel'
 
 type Reply = (action: string, values: BotObject) => void
 
@@ -71,7 +72,7 @@ function ViewNode(props: NodeProps) {
   const tone = resolvedTone === 'bad'
     ? colors.danger
     : resolvedTone === 'warn'
-      ? colors.warning
+      ? colors.danger
       : resolvedTone === 'good'
         ? colors.success
         : resolvedTone === 'info'
@@ -93,7 +94,7 @@ function ViewNode(props: NodeProps) {
         borderLeftWidth: 3,
         borderLeftColor: tone,
         backgroundColor: colors.surfaceStrong,
-        borderRadius: 8,
+        borderRadius: 3,
         paddingHorizontal: 12,
         paddingVertical: 10,
         gap: 4,
@@ -110,8 +111,8 @@ function ViewNode(props: NodeProps) {
       return (
         <View style={{ gap: 6 }} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: bounded }}>
           <Text style={styles.body}>{text(node.label)} · {Math.round(bounded)}%{node.valueLabel ? ` · ${display(node.valueLabel)}` : ''}</Text>
-          <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.surfaceStrong, overflow: 'hidden' }}>
-            <View style={{ width: `${bounded}%`, height: '100%', backgroundColor: barColor, borderRadius: 3 }} />
+          <View style={{ height: 6, borderRadius: 1, backgroundColor: colors.surfaceStrong, overflow: 'hidden' }}>
+            <View style={{ width: `${bounded}%`, height: '100%', backgroundColor: barColor, borderRadius: 1 }} />
           </View>
         </View>
       )
@@ -124,7 +125,7 @@ function ViewNode(props: NodeProps) {
     case 'sources': return <View style={styles.section}>{objects(node.items).map((item, i) => <View key={i}><Text style={styles.body}>{text(item.label)}</Text><NativeMarkdown text={`<${text(item.url)}>`} /></View>)}</View>
     case 'html': return <View style={styles.section}>{!!text(node.summary) && <Text selectable style={styles.body}>{text(node.summary)}</Text>}<Text style={styles.muted}>{s.bots.htmlFallback}</Text></View>
     case 'slider': case 'number': return <NumberInput node={node} value={input} change={value => change(id, value)} />
-    case 'toggle': return <View style={styles.row}><Text style={[styles.body, styles.grow]}>{text(node.label)}</Text><Toggle accessibilityLabel={text(node.label)} value={input === true} onValueChange={value => change(id, value)} trackColor={{ true: colors.primary }} /></View>
+    case 'toggle': return <View style={styles.row}><Text style={[styles.body, styles.grow]}>{text(node.label)}</Text><Toggle accessibilityLabel={text(node.label)} value={input === true} onValueChange={value => change(id, value)} trackColor={{ true: colors.brand }} /></View>
     case 'choice': return <View style={styles.section}><Text style={styles.body}>{text(node.label)}</Text>{objects(node.options).map((option, i) => <BotChoice key={i} label={text(option.label)} checked={input === choiceValue(option)} disabled={false} onPress={() => change(id, choiceValue(option))} />)}</View>
     case 'options': return <View style={styles.section}>
       {objects(node.options).map((option, i) => {
@@ -238,7 +239,7 @@ function LocalSlider({ label, min, max, step, value, change }: { label: string; 
     accessible accessibilityRole="adjustable" accessibilityLabel={label} accessibilityValue={{ min, max, now: Math.max(min, Math.min(max, value)) }}
     accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]} onAccessibilityAction={event => change(Math.max(min, Math.min(max, value + (event.nativeEvent.actionName === 'increment' ? step : -step))))}
     style={{ height: 48, justifyContent: 'center', paddingHorizontal: 0 }}>
-    <View pointerEvents="none" style={{ height: 4, borderRadius: 2, backgroundColor: colors.border }}><View style={{ width: `${ratio * 100}%`, height: 4, backgroundColor: colors.primary }} /></View>
-    <View pointerEvents="none" style={{ position: 'absolute', left: `${ratio * 100}%`, marginLeft: -10, width: 20, height: 20, borderRadius: 10, backgroundColor: colors.primary }} />
+    <View pointerEvents="none" style={{ height: 4, borderRadius: 1, backgroundColor: colors.border }}><View style={{ width: `${ratio * 100}%`, height: 4, backgroundColor: colors.brand }} /></View>
+    <View pointerEvents="none" style={{ position: 'absolute', left: `${ratio * 100}%`, marginLeft: -10, width: 20, height: 20, borderRadius: 3, backgroundColor: colors.brand }} />
   </View>
 }

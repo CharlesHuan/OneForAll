@@ -62,9 +62,9 @@ describe('chat session typography and rich components', () => {
       expect(large.checkboxChecked.width).toBeGreaterThan(small.checkboxChecked.width as number)
     })
 
-    it('inline code has padded pill background with rounded corners', () => {
+    it('inline code has a padded background with cut corners', () => {
       const styles = createStyles(lightColors)
-      expect(styles.inlineCode.borderRadius).toBe(5)
+      expect(styles.inlineCode.borderRadius).toBe(1)
       expect(styles.inlineCode.paddingHorizontal).toBe(5)
       expect(styles.inlineCode.fontFamily).toBe('monospace')
     })
@@ -325,12 +325,12 @@ describe('chat session typography and rich components', () => {
 
     it('callout card and standard blockquote have balanced container styling', () => {
       const styles = createStyles(lightColors)
-      expect(styles.calloutCard.borderRadius).toBe(12)
+      expect(styles.calloutCard.borderRadius).toBe(3)
       expect(styles.calloutCard.borderWidth).toBe(1)
       expect(styles.calloutHeader.flexDirection).toBe('row')
 
       expect(styles.blockquote.borderLeftWidth).toBe(3)
-      expect(styles.blockquote.borderRadius).toBe(6)
+      expect(styles.blockquote.borderRadius).toBe(3)
       expect(styles.blockquote.backgroundColor).toBe(lightColors.toolSurface)
     })
   })

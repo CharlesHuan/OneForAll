@@ -1,10 +1,11 @@
-import { Text, View } from 'react-native'
+import { Text } from 'react-native'
 import { strings as s } from '../../locales/i18n'
 import { text, type BotObject } from '../../services/bot-catalog'
 import { Button } from '../../ui/components'
 import { NativeMarkdown } from '../../ui/markdown'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createBotStyles } from './styles'
+import { View } from '../../ui/pixel'
 
 export function BotAsideCard({ card, busy, cancel, onDelete }: { card: BotObject; busy: boolean; cancel: () => void; onDelete?: () => void }) {
   const styles = useThemedStyles(createBotStyles)

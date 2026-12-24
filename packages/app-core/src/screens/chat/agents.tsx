@@ -1,18 +1,12 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useMemo, useState } from 'react'
 import {
-  Animated,
-  Easing,
   Modal,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
 } from 'react-native'
-import Svg, { Circle, Path } from 'react-native-svg'
-import { ChevronDown, ChevronRight, ChevronUp, Layers, Users, X } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, ChevronUp, Layers, Users, X } from '../../ui/icons'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession, TeamMemberSnapshot, TeamTaskSnapshot } from '../../types'
 import * as theme from '../../ui/theme'
@@ -24,12 +18,15 @@ const { radius, spacing } = theme
 const typography = theme.type
 import { resolveSessionDisplayTitle } from '../session-title'
 import { createStyles as createLegacyStyles } from './styles'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
+import { StatusMark, type StatusMarkState } from '../../ui/status-mark'
 
 function SimpleModalSurface({ onClose, colors, children }: { onClose: () => void; colors: ThemeColors; children: React.ReactNode }) {
   return (
     <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 16 }}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={{ backgroundColor: colors.cardOpaque, borderRadius: 16, overflow: 'hidden', maxHeight: 480, borderWidth: 1, borderColor: colors.border }}>
+      <View style={{ backgroundColor: colors.cardOpaque, borderRadius: 3, overflow: 'hidden', maxHeight: 480, borderWidth: 1, borderColor: colors.border }}>
         {children}
       </View>
     </View>
@@ -85,130 +82,17 @@ export function formatTeamStats(
 
 export type AgentGlyphStatus = 'running' | 'provisioning' | 'failed' | 'completed' | 'idle' | 'pending'
 
-/**
- * Status glyph matching TaskStatusGlyph / JobStatusGlyph visual semantics:
- * - running: blue animated rotating spinner
- * - provisioning: orange animated rotating pulse spinner
- * - failed: red circular badge with exclamation / cross
- * - completed: green circular badge with checkmark
- * - idle / pending: muted circular outline
- */
-export const AgentStatusGlyph = memo(function AgentStatusGlyph({
-  status,
-  colors,
-  size = 16,
-  testID,
-}: {
+const AGENT_MARKS: Partial<Record<string, StatusMarkState>> = { running: 'busy', provisioning: 'waiting', failed: 'failed', completed: 'done' }
+
+/** State of an agent; without a known one it is idle. */
+export const AgentStatusGlyph = memo(function AgentStatusGlyph({ status, colors, size, testID }: {
   status: AgentGlyphStatus | string
   colors: ThemeColors
   size?: number
   testID?: string
 }) {
-  const spinAnim = useRef(new Animated.Value(0)).current
-
-  useEffect(() => {
-    if (status !== 'running' && status !== 'provisioning') return
-    const animation = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
-        duration: status === 'provisioning' ? 2000 : 1500,
-        easing: Easing.linear,
-        useNativeDriver: Platform.OS !== 'web',
-        isInteraction: false,
-      }),
-    )
-    animation.start()
-    return () => animation.stop()
-  }, [status, spinAnim])
-
-  if (status === 'completed') {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID={testID ?? 'agent-glyph-completed'}>
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="7" fill={colors.success} />
-          <Path
-            d="M4.5 8.2L6.8 10.5L11.5 5.5"
-            stroke={colors.onSuccess ?? colors.white ?? '#FFFFFF'}
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </Svg>
-      </View>
-    )
-  }
-
-  if (status === 'running') {
-    const spin = spinAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0deg', '360deg'],
-    })
-    return (
-      <Animated.View
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: spin }] }}
-        testID={testID ?? 'agent-glyph-running'}
-      >
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="6" stroke={colors.primary} strokeWidth={1.8} opacity={0.25} />
-          <Circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke={colors.primary}
-            strokeWidth={1.8}
-            strokeDasharray="10 30"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </Animated.View>
-    )
-  }
-
-  if (status === 'provisioning') {
-    const spin = spinAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0deg', '360deg'],
-    })
-    return (
-      <Animated.View
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: spin }] }}
-        testID={testID ?? 'agent-glyph-provisioning'}
-      >
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="6" stroke={colors.warning ?? '#F59E0B'} strokeWidth={1.8} opacity={0.3} />
-          <Circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke={colors.warning ?? '#F59E0B'}
-            strokeWidth={1.8}
-            strokeDasharray="8 24"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </Animated.View>
-    )
-  }
-
-  if (status === 'failed') {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID={testID ?? 'agent-glyph-failed'}>
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="7" fill={colors.danger ?? '#EF4444'} />
-          <Path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" stroke={colors.onDanger ?? colors.white ?? '#FFFFFF'} strokeWidth={1.6} strokeLinecap="round" />
-        </Svg>
-      </View>
-    )
-  }
-
-  // idle or pending: static circle
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID={testID ?? 'agent-glyph-idle'}>
-      <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-        <Circle cx="8" cy="8" r="6" stroke={colors.muted} strokeWidth={1.5} fill="none" />
-      </Svg>
-    </View>
-  )
+  const mark = AGENT_MARKS[status]
+  return <StatusMark state={mark ?? 'idle'} colors={colors} size={size} testID={testID ?? `agent-glyph-${mark ? status : 'idle'}`} />
 })
 
 export interface SubagentsCardProps {
@@ -743,7 +627,7 @@ const createCardStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.xs,
     },
     divider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
       marginHorizontal: spacing.sm,
       marginBottom: spacing.xs,
@@ -757,7 +641,7 @@ const createCardStyles = (colors: ThemeColors) =>
       gap: spacing.xs,
       paddingVertical: spacing.xs,
       minHeight: 48,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
     },
     rowPressed: {
@@ -795,7 +679,7 @@ const createCardStyles = (colors: ThemeColors) =>
     },
     statusProvisioning: {
       ...typography.caption,
-      color: colors.warning ?? '#F59E0B',
+      color: colors.muted,
     },
     statusFailed: {
       ...typography.caption,

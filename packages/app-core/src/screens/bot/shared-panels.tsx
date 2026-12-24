@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Image,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
-  View,
 } from 'react-native'
 import {
   ArrowUp,
@@ -28,7 +24,7 @@ import {
   Shield,
   Trash2,
   X,
-} from 'lucide-react-native'
+} from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import {
   object,
@@ -49,6 +45,8 @@ import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ModalSurface } from '../chat/modal'
 import { BotAvatar } from './avatar'
+import { ActivityIndicator, Pressable, TextInput, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export type BotPerformFn = (
   operation: BotOperation,
@@ -960,7 +958,7 @@ export function BotSchedulesPanel({
                         {text(task.title) || text(task.prompt) || id}
                       </Text>
                       {(text(task.status) === 'paused' || text(task.state) === 'paused') && (
-                        <Text style={[styles.rowSub, { color: colors.warning, fontWeight: '600' }]}>
+                        <Text style={[styles.rowSub, { color: colors.muted, fontWeight: '600' }]}>
                           {s.bots.schedulePaused}
                         </Text>
                       )}
@@ -1160,7 +1158,7 @@ export function BotMemoryPanel({
           placeholder={s.bots.memoryAskPlaceholder}
           placeholderTextColor={colors.muted}
           onSubmitEditing={() => void submitAsk()}
-          style={[styles.input, { flex: 1, borderRadius: 999 }]}
+          style={[styles.input, { flex: 1, borderRadius: 3 }]}
         />
         <Pressable
           accessibilityRole="button"
@@ -1375,7 +1373,7 @@ const createSharedStyles = (colors: ThemeColors) =>
       paddingHorizontal: 10,
       paddingVertical: 6,
       backgroundColor: colors.grouped,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
     },
     browserTabScroll: {
@@ -1390,7 +1388,7 @@ const createSharedStyles = (colors: ThemeColors) =>
       maxWidth: 190,
       paddingHorizontal: 10,
       paddingVertical: 6,
-      borderRadius: 10,
+      borderRadius: 3,
       backgroundColor: 'transparent',
     },
     browserTabChipActive: {
@@ -1415,7 +1413,7 @@ const createSharedStyles = (colors: ThemeColors) =>
       paddingHorizontal: 14,
       paddingVertical: 9,
       backgroundColor: colors.grouped,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
       gap: 10,
     },
@@ -1436,9 +1434,9 @@ const createSharedStyles = (colors: ThemeColors) =>
     browserBannerBtn: {
       paddingHorizontal: 12,
       paddingVertical: 5,
-      borderRadius: 8,
+      borderRadius: 3,
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     browserBannerBtnText: {
@@ -1453,13 +1451,13 @@ const createSharedStyles = (colors: ThemeColors) =>
       paddingVertical: 8,
       gap: 4,
       backgroundColor: colors.background,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
     },
     browserNavIconBtn: {
       width: 32,
       height: 32,
-      borderRadius: 8,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -1470,7 +1468,7 @@ const createSharedStyles = (colors: ThemeColors) =>
       gap: 8,
       height: 36,
       paddingHorizontal: 12,
-      borderRadius: 18,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     browserAddressInput: {
@@ -1489,9 +1487,9 @@ const createSharedStyles = (colors: ThemeColors) =>
     },
     groupCard: {
       backgroundColor: colors.cardOpaque,
-      borderRadius: 16,
+      borderRadius: 3,
       overflow: 'hidden',
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     emptyCardRow: {
@@ -1517,7 +1515,7 @@ const createSharedStyles = (colors: ThemeColors) =>
       color: colors.muted,
     },
     divider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
       marginLeft: 15,
     },
@@ -1542,9 +1540,9 @@ const createSharedStyles = (colors: ThemeColors) =>
       gap: 6,
       paddingHorizontal: 14,
       paddingVertical: 8,
-      borderRadius: 10,
+      borderRadius: 3,
       backgroundColor: colors.cardOpaque,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     softActionBtnText: {
@@ -1555,11 +1553,11 @@ const createSharedStyles = (colors: ThemeColors) =>
     choicePill: {
       paddingHorizontal: 12,
       paddingVertical: 6,
-      borderRadius: 999,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     choicePillActive: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
     },
     choicePillText: {
       fontSize: 13,
@@ -1594,7 +1592,7 @@ const createSharedStyles = (colors: ThemeColors) =>
     dangerConfirmPill: {
       paddingHorizontal: 10,
       paddingVertical: 4,
-      borderRadius: 999,
+      borderRadius: 3,
       backgroundColor: 'rgba(239,68,68,0.12)',
     },
     sheetHeader: {
@@ -1613,14 +1611,14 @@ const createSharedStyles = (colors: ThemeColors) =>
       gap: 10,
       paddingHorizontal: 16,
       paddingVertical: 10,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
       backgroundColor: colors.background,
     },
     sendCircleBtn: {
       width: 38,
       height: 38,
-      borderRadius: 19,
+      borderRadius: 3,
       backgroundColor: colors.ink,
       alignItems: 'center',
       justifyContent: 'center',

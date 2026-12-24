@@ -33,7 +33,7 @@ export interface EvaSyncQuotaState {
   antigravityLoadedAt?: number
   antigravityHostKey?: string
   antigravityLoading: boolean
-  antigravityError?: string
+  antigravityError?: 'hostUpdate' | 'unavailable'
 
   deepseekConfigLoaded: boolean
   deepseekConfig?: DeepSeekBalanceConfig
@@ -42,7 +42,7 @@ export interface EvaSyncQuotaState {
   deepseekPercent?: number
   deepseekLoadedAt?: number
   deepseekLoading: boolean
-  deepseekError?: string
+  deepseekError?: 'unavailable'
 
   setCodexWindows(windows: readonly CodexRateLimitWindow[], hostKey?: string): void
   refreshCodexQuota(hostKey: string, force?: boolean): Promise<void>
@@ -159,9 +159,7 @@ const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
           antigravityLoading: false,
           antigravityHostKey: hostKey,
           antigravityLoadedAt: Date.now(),
-          antigravityError: code === 'METHOD_NOT_ALLOWED'
-            ? '请升级该主机上的 EVA Host 插件'
-            : (err instanceof Error ? err.message : '读取失败'),
+          antigravityError: code === 'METHOD_NOT_ALLOWED' ? 'hostUpdate' : 'unavailable',
         })
       } finally {
         clearTimeout(timer)
@@ -242,7 +240,7 @@ const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
         set({
           deepseekLoading: false,
           deepseekLoadedAt: Date.now(),
-          deepseekError: '请检查网络、查询地址和授权',
+          deepseekError: 'unavailable',
         })
       } finally {
         clearTimeout(timer)
@@ -279,14 +277,23 @@ export const useEvaSyncQuotaStore = Object.assign(useEvaSyncQuotaSelector, {
 })
 
 export interface EvaSyncDisplay {
+  /** False while there is nothing to ask: no connection, or no key for the balance. */
+  available: boolean
+  /** A weekly limit in percent, or money. */
+  kind: 'weekly' | 'balance'
   syncText: string
   syncPercent?: number
   refresh: () => void
 }
 
+/** An amount with the sign of its currency. */
+export function formatBalance(balance: number, currency: string | undefined): string {
+  return `${currency === 'USD' ? '$' : '¥'}${balance.toFixed(2)}`
+}
+
 /**
- * Provides live EVA `SYNC` percentage readout for the active backend:
- * - `harness` (DeepSeek): balance / 100 as percentage (falls back to `--` if not configured)
+ * What is left for the active backend:
+ * - `harness` (DeepSeek): the balance; 100 fill the battery
  * - `antigravity`: Antigravity Gemini weekly limit remaining percentage
  * - `codex` (and fallback for other host backends): Codex 7-day weekly limit remaining percentage
  */
@@ -301,6 +308,8 @@ export function useEvaSyncDisplay(backend?: AgentBackend): EvaSyncDisplay {
   const antigravityWeeklyPercent = useEvaSyncQuotaStore(state => state.antigravityWeeklyPercent)
   const antigravityHostKey = useEvaSyncQuotaStore(state => state.antigravityHostKey)
   const deepseekPercent = useEvaSyncQuotaStore(state => state.deepseekPercent)
+  const deepseekBalance = useEvaSyncQuotaStore(state => state.deepseekBalance)
+  const deepseekCurrency = useEvaSyncQuotaStore(state => state.deepseekCurrency)
   const deepseekConfigLoaded = useEvaSyncQuotaStore(state => state.deepseekConfigLoaded)
   const deepseekConfigured = useEvaSyncQuotaStore(state => state.deepseekConfig !== undefined)
 
@@ -347,7 +356,9 @@ export function useEvaSyncDisplay(backend?: AgentBackend): EvaSyncDisplay {
       : (connected && codexAvailable && (codexHostKey === undefined || codexHostKey === hostKey) ? codexWeeklyPercent : undefined)
 
   return {
-    syncText: formatSyncPercent(syncPercent),
+    available: isHarness ? deepseekConfigured : connected && (isAntigravity ? antigravityAvailable : codexAvailable),
+    kind: isHarness ? 'balance' : 'weekly',
+    syncText: isHarness && deepseekBalance !== undefined ? formatBalance(deepseekBalance, deepseekCurrency) : formatSyncPercent(syncPercent),
     syncPercent,
     refresh,
   }
