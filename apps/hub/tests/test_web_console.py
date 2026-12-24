@@ -27,6 +27,48 @@ class Node {
 """
 
 
+# Dialogs of the console with a clock and timers that only move when a test wants it.
+DIALOGS = r"""
+const assert = require('node:assert/strict');
+const listeners = {}, nodes = new Map(), order = [], timers = [];
+const listen = target => (type, run) => { (target[type] ||= []).push(run) };
+class Event { constructor(type) { this.type = type } preventDefault() { this.stopped = true } stopPropagation() { this.stopped = true } }
+const DIALOG_FIELDS = {'dlg-vault': ['vf-name', 'vf-secret-pw', 'vf-passcode'], 'dlg-provision': ['prov-name', 'prov-token-out', 'prov-cfg-out']};
+function $(id) {
+  if (!nodes.has(id)) {
+    const own = {}, form = {elements: [], closest: () => nodes.get(id)};
+    nodes.set(id, {id, own, form, open: false, hidden: true, value: '', textContent: '', addEventListener: listen(own), reset() {}, cleaned: 0,
+      querySelector: part => part === 'form' ? form : {replaceChildren() {}},
+      querySelectorAll: () => form.elements,
+      contains: () => false, append() {}, click() { return this.onclick() },
+      focus() {}, select() { this.selectionStart = 0; this.selectionEnd = this.value.length },
+      showModal() { this.open = true; order.push(this) },
+      close() { if (this.open) { this.open = false; order.splice(order.indexOf(this), 1); this.dispatchEvent(new Event('close')) } },
+      dispatchEvent(event) {
+        event.target = this;
+        listeners.close.forEach(run => run(event));
+        if (!event.stopped) { this.cleaned++; this.onclose?.() }
+      }});
+    form.elements.push(...(DIALOG_FIELDS[id] || []).map($));
+  }
+  return nodes.get(id);
+}
+const document = {body: $('body'), addEventListener: listen(listeners),
+  querySelectorAll: what => what === 'dialog form' ? Object.keys(DIALOG_FIELDS).map(id => $(id).form) : [...order]};
+const nodeJobs = new Map(), clearVaultDetail = () => {}, setTimeout = (run, ms) => timers.push({run, ms}), clearTimeout = () => {};
+const switchTab = () => {}, pendingHubUpdate = () => false;
+let now = 1000;
+const Date = {now: () => now};
+const state = {tokenSaved: true, tokenPending: false};
+const escape = () => { const event = new Event(''); event.key = 'Escape'; listeners.keydown.forEach(run => run(event)); return event.stopped };
+"""
+
+
+def dialog_code(js):
+    return (js[js.index("const topDialog ="):js.index("async function api(")]
+            + js[js.index("function askConfirm("):js.index("/* ==================== Bootstrap")])
+
+
 @unittest.skipUnless(shutil.which("node"), "requires Node.js")
 class WebConsoleTests(unittest.TestCase):
     def run_node(self, script):
@@ -93,64 +135,22 @@ assert.ok(!show('a|'.repeat(51) + '\n' + '-|'.repeat(51)).includes('<table>'), '
 
     def test_dialogs_and_secrets(self):
         js = (WEB / "app.js").read_text("utf-8")
-        parts = js[js.index("const topDialog ="):js.index("async function api(")] + js[js.index("function askConfirm("):js.index("/* ==================== Bootstrap")]
-        harness = r"""
-const assert = require('node:assert/strict');
-const listeners = {}, nodes = new Map(), order = [];
-const listen = target => (type, run) => { (target[type] ||= []).push(run) };
-function $(id) {
-  if (!nodes.has(id)) {
-    const own = {}, form = {elements: [{value: ''}], closest: () => nodes.get(id)};
-    nodes.set(id, {id, own, form, open: false, hidden: true, addEventListener: listen(own), focus() {}, reset() {}, cleaned: 0,
-      querySelector: part => part === 'form' ? form : {replaceChildren() {}},
-      contains: () => false, append() {}, click() { return this.onclick() },
-      showModal() { this.open = true; order.push(this) },
-      close() {
-        this.open = false;
-        order.splice(order.indexOf(this), 1);
-        const event = {target: this, stopPropagation() { this.stopped = true }};
-        listeners.close.forEach(run => run(event));
-        if (!event.stopped) this.cleaned++;
-      }});
-  }
-  return nodes.get(id);
-}
-const document = {body: $('body'), addEventListener: listen(listeners),
-  querySelectorAll: what => what === 'dialog form' ? ['dlg-vault', 'dlg-provision'].map(id => $(id).form) : [...order]};
-const nodeJobs = new Map(), clearVaultDetail = () => {}, setTimeout = () => 1, clearTimeout = () => {};
-const switchTab = () => {}, pendingHubUpdate = () => false;
-let now = 1000;
-const Date = {now: () => now};
-const state = {tokenSaved: true};
-const escape = () => { const event = {key: 'Escape', preventDefault() { this.stopped = true }}; listeners.keydown.forEach(run => run(event)); return event.stopped };
-"""
-        checks = r"""
+        self.run_node(DIALOGS + dialog_code(js) + r"""
 const form = $('dlg-vault'), question = $('dlg-confirm');
 openForm(form);
 assert.ok(!escape(), 'an untouched form closes');
-form.form.elements[0].value = 'typed';
+$('vf-name').value = 'typed';
 assert.ok(escape());
 assert.deepEqual([form.open, question.open], [true, true]);
 assert.ok(escape(), 'Escape answers only the question');
 assert.deepEqual([form.open, question.open], [true, false]);
-const cancel = {target: form, preventDefault() { this.stopped = true }};
+const cancel = new Event('cancel');
+cancel.target = form;
 form.own.cancel[0](cancel);
 assert.ok(cancel.stopped && question.open);
-
-enterAuthScreen('login', 'expired');
-assert.deepEqual([order.length, form.cleaned], [0, 0], 'the form waits without losing its content');
-enterWorkspace();
-assert.deepEqual(order, [form]);
-form.close();
-assert.equal(form.cleaned, 1, 'closing it later cleans up as usual');
-openForm(form);
-enterAuthScreen('login', 'expired');
-enterWorkspace();
-assert.deepEqual([order.length, form.cleaned], [0, 2], 'an untouched form does not come back');
+question.close();
 closeQuestions.set(form, () => []);
-openForm(form);
 assert.ok(escape() && form.open && !question.open, 'no way out while an answer is awaited');
-form.close();
 
 let hidden = 0;
 state.vaultHide = () => { hidden++ };
@@ -161,50 +161,246 @@ now += REVEAL_MS;
 listeners.visibilitychange[0]();
 listeners.visibilitychange[0]();
 assert.equal(hidden, 1, 'an overdue secret goes as soon as the page is looked at');
-
 state.vaultHide = () => { hidden++ };
-state.tokenSaved = false;
-$('dlg-provision').showModal();
 enterAuthScreen('login', 'expired');
 assert.equal(hidden, 2, 'no secret behind the sign-in page');
-assert.deepEqual(order.map(dialog => dialog.id), ['dlg-provision'], 'an unsaved token stays');
-enterWorkspace();
-state.tokenSaved = true;
-enterAuthScreen('login');
-assert.deepEqual(order, []);
-"""
-        self.run_node(harness + parts + checks)
+""")
 
-    def test_long_lists_come_in_pages(self):
+    def test_an_expired_session_keeps_forms_out_of_the_page(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        self.run_node(DIALOGS + dialog_code(js) + r"""
+const form = $('dlg-vault'), name = $('vf-name'), password = $('vf-secret-pw'), passcode = $('vf-passcode');
+const expire = () => enterAuthScreen('login', 'expired.');
+const type = () => { openForm(form); name.value = 'typed'; password.value = 'secret'; passcode.value = 'admin' };
+const page = () => [order.length, name.value, password.value, passcode.value].join();
+type();
+expire();
+assert.equal(page(), '0,,,', 'nothing typed stays in the page');
+assert.equal(form.cleaned, 0, 'and nothing is lost');
+expire();
+assert.match($('login-error').textContent, /^expired\..*10 分钟/, 'the page says so, also after a second answer');
+enterWorkspace();
+assert.equal(page(), '1,typed,secret,', 'all but the passcode comes back');
+form.close();
+assert.equal(form.cleaned, 1, 'closing it later cleans up as usual');
+
+name.value = password.value = '';
+type();
+expire();
+assert.equal(timers.at(-1).ms, HOLD_MS);
+timers.at(-1).run();
+assert.equal(form.cleaned, 2, 'it is cleaned up when the time is over');
+assert.match($('login-error').textContent, /已经清除/);
+enterWorkspace();
+assert.equal(page(), '0,,,');
+
+type();
+expire();
+now += HOLD_MS;
+enterWorkspace();
+assert.equal(page(), '0,,,', 'the timer of a sleeping computer is late');
+assert.equal(form.cleaned, 3);
+
+openForm(form);
+expire();
+assert.equal($('login-error').textContent, 'expired.');
+enterWorkspace();
+assert.deepEqual([order.length, form.cleaned], [0, 4], 'an untouched form does not come back');
+type();
+enterAuthScreen('login');
+enterWorkspace();
+assert.deepEqual([order.length, form.cleaned], [0, 5], 'nor does anything after signing out');
+""")
+
+    def test_a_new_token_is_neither_shown_nor_lost(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        self.run_node(DIALOGS + dialog_code(js) + r"""
+let answer, copied = true;
+const api = () => new Promise(resolve => { answer = () => resolve({token: 'eva_token'}) });
+const provMatrix = {getChecked: () => ({})}, preferredMcp = () => 'url', copyText = async () => copied;
+const loadDevices = () => {}, loadOverview = () => {};
+""" + js[js.index("const tokenQuestion ="):js.index("const REMOTE_STATES = {")] + r"""
+const dialog = $('dlg-provision'), token = $('prov-token-out'), config = $('prov-cfg-out');
+const create = () => { $('prov-input-area').hidden = false; $('prov-result-area').hidden = true; openForm(dialog); $('prov-name').value = 'PC'; return $('provision-form').own.submit[0](new Event('submit')) };
+const expire = () => enterAuthScreen('login', 'expired');
+const copy = (target, from, to) => { Object.assign(target, {selectionStart: from, selectionEnd: to}); $('prov-result-area').own.copy[0]({target}); return state.tokenSaved };
+(async () => {
+  let created = create();
+  answer(); await created;
+  expire();
+  assert.deepEqual([dialog.open, token.value, config.value], [false, '', ''], 'not on the sign-in page');
+  enterWorkspace();
+  assert.ok(dialog.open && token.value === 'eva_token' && config.value.includes('eva_token'), 'but after signing in');
+
+  for (const [target, from, to] of [[token, 0, 4], [token, 1, 9], [config, 0, 40], [{}, 0, 0]]) assert.equal(copy(target, from, to), false, 'only a part was copied');
+  $('prov-done').onclick();
+  assert.ok($('dlg-confirm').open && dialog.open, 'so closing asks');
+  $('dlg-confirm').close();
+  copied = false;
+  await $('prov-copy-token').onclick();
+  assert.equal(state.tokenSaved, false);
+  assert.equal(copy(token, token.selectionStart, token.selectionEnd), true, 'without access to the clipboard all of it is selected');
+  $('prov-done').onclick();
+  assert.deepEqual([dialog.open, token.value, config.value], [false, '', '']);
+
+  created = create();
+  expire();
+  answer(); await created;
+  assert.deepEqual([dialog.open, token.value, config.value], [false, '', ''], 'an answer after the end of the session');
+  timers.at(-1).run();
+  assert.match($('login-error').textContent, /撤销刚创建的设备/);
+  enterWorkspace();
+  assert.deepEqual([order.length, token.value, state.tokenSaved], [0, '', true]);
+})().catch(error => { console.error(error); process.exitCode = 1 });
+""")
+
+    def test_a_late_answer_takes_nobody_back(self):
         js = (WEB / "app.js").read_text("utf-8")
         self.run_node(r"""
 const assert = require('node:assert/strict');
-const LIST_PAGE = 2, document = {}, asked = [];
-let entries = ['a', 'b', 'c', 'd', 'e'];
-const el = () => ({});
-const api = async (path, {limit, offset}) => {
-  asked.push(offset);
-  return {total: entries.length, items: entries.slice(offset, offset + limit).map(id => ({id}))};
+const nodes = new Map(), waiting = [], errors = [];
+const $ = id => {
+  if (!nodes.has(id)) {
+    const classes = new Set();
+    nodes.set(id, {hidden: true, classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)},
+      getClientRects: () => [], replaceChildren() {}, append() {}, querySelector: () => null});
+  }
+  return nodes.get(id);
 };
+const window = {scrollTo() {}, scrollY: 0}, el = () => ({append() {}}), fmtTime = String;
+const COMP_META = {full: {}}, SOURCE_NAMES = {}, UUID_RE = /x/;
+const state = {chatSelectedKey: '', chatDetail: null, chatTree: null, chatLoadedMsgs: []};
+const api = (path, body) => new Promise((done, fail) => waiting.push({key: body.chat_key, from: body.start_seq, done, fail}));
+const showToast = () => {}, showError = error => errors.push(error);
+const renderSummaryPane = showToast, renderMessagesPane = showToast, switchReaderTab = showToast;
+let chatOpenSeq = 0;
+""" + js[js.index("const listScroll = {}"):js.index("function pruneLocalChatTree(")]
+            + js[js.index("async function openChatReader("):js.index("/* What people typed")]
+            + js[js.index("$('btn-load-more-msgs').onclick"):js.index("function handoffPrompt(")] + r"""
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const answer = async (request, synced_at = 1) => { request.done({chat_key: request.key, title: request.key, completeness: 'full', synced_at, messages: [], pagination: {next_seq: 61}}); await settle() };
+const more = () => { $('btn-load-more-msgs').onclick(); return waiting.pop() };
+const open = key => { openChatReader(key); return waiting.pop() };
+const shown = () => [state.chatDetail?.chat_key, state.chatSelectedKey, waiting.length].join();
+(async () => {
+  await answer(open('a'));
+  await answer(more());
+  assert.equal(shown(), 'a,a,0', 'more of the same conversation');
+  await answer(more(), 2);
+  assert.equal(shown(), 'a,a,1', 'it has changed and is read again');
+  await answer(waiting.pop());
+
+  let late = more(), next = open('b');
+  await answer(late, 2);
+  assert.equal(shown(), 'a,b,0', 'b has been chosen and stays chosen');
+  await answer(next);
+  assert.equal(shown(), 'b,b,0');
+
+  late = more();
+  showList('chats');
+  await answer(late, 2);
+  assert.equal(shown(), 'b,b,0', 'back in the list on a phone');
+  assert.ok(!isReading('chats', 'b'));
+
+  await answer(open('a'));
+  late = more();
+  next = open('b');
+  late.fail(new Error('late'));
+  open('c').fail(new Error('c'));
+  await settle();
+  assert.deepEqual([shown(), errors.length], ['a,a,0', 1], 'the list marks what is still shown');
+  await answer(next);
+  assert.equal(shown(), 'a,a,0');
+
+  next = open('b');
+  clearChatReader();
+  await answer(next);
+  assert.equal(shown(), ',,0', 'what was closed stays closed');
+})().catch(error => { console.error(error); process.exitCode = 1 });
+""")
+
+    def test_a_late_vault_answer_takes_nobody_back(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        self.run_node(NODES + r"""
+let confirm, waiting = [], lists = 0;
+const nodes = new Map();
+const $ = id => {
+  if (!nodes.has(id)) {
+    const node = new Node(id), classes = new Set();
+    Object.assign(node, {children: [], getClientRects: () => [], querySelector: () => null, replaceChildren(...kids) { this.kids = kids },
+      classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)}});
+    nodes.set(id, node);
+  }
+  return nodes.get(id);
+};
+const el = (tag, cls, text = '') => { const node = new Node(tag); node.append(text); return node };
+const button = (text, node = $('vault-detail-body')) => node.onclick && node.kids.includes(text) ? node
+  : (node.kids || []).map(kid => button(text, kid)).find(Boolean);
+const window = {scrollTo() {}, scrollY: 0}, state = {vaultSelectedId: ''}, POLICY_META = {catalog_only: {}}, fmtTime = String;
+const nothing = () => {}, clearVaultReveal = nothing, showToast = nothing, loadOverview = nothing, showError = nothing;
+const loadVault = () => { lists++ }, askConfirm = (title, text, danger, run) => { confirm = run };
+const api = (path, {id}) => path.endsWith('/detail') ? Promise.resolve({id, name: id, aliases: [], versions: [{version: 1}]})
+  : new Promise(done => waiting.push(done));
+""" + js[js.index("const listScroll = {}"):js.index("function clearChatReader(")]
+            + js[js.index("let vaultOpenSeq = 0;"):js.index("function renderRevealedSecret(")] + r"""
+(async () => {
+  for (const [what, after] of [['回滚此版本', 'a'], ['删除', '']]) {
+    for (const leave of [false, true]) {
+      await openVaultDetail('a');
+      button(what).onclick();
+      const done = confirm();
+      if (leave) await openVaultDetail('b');
+      lists = 0;
+      waiting.pop()({});
+      await done;
+      assert.equal(state.vaultSelectedId, leave ? 'b' : after, what);
+      assert.equal(lists, 1, 'the list shows the change in any case');
+    }
+  }
+})().catch(error => { console.error(error); process.exitCode = 1 });
+""")
+
+    def test_conversations_can_be_read_without_the_markdown_script(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        code = js[js.index("function messageText("):js.index("$('btn-raw-text').onclick")]
+        self.run_node(NODES + r"""
+const state = {}, el = (tag, cls, text) => { const node = new Node(tag); if (text) node.textContent = text; return node };
+""" + code + r"""
+assert.equal(messageText('**text**').html, '<pre>**text**</pre>');
+""")
+        self.show("const state = {}, el = (tag, cls, text) => { const node = new Node(tag); if (text) node.textContent = text; return node };\n"
+                  + code + r"""
+assert.equal(messageText('**text**').html, '<div><p><strong>text</strong></p></div>');
+assert.equal(messageText('**text**', false).html, '<pre>**text**</pre>');
+""")
+
+    def test_long_lists_have_an_end(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        self.run_node(r"""
+const assert = require('node:assert/strict');
+const LIST_PAGE = 2, document = {};
+let entries = ['a', 'b', 'c', 'd', 'e'], answer = {items: []};
+const el = () => ({});
+const api = async (path, {limit}) => ({total: entries.length, items: entries.slice(0, limit)});
 """ + js[js.index("function showMore("):js.index("let vaultLoadSeq")] + r"""
 (async () => {
-  const load = async (shown, more) => {
-    asked.length = 0;
-    const {items} = await loadPages(shown, more, '/list', {});
-    return [items.map(item => item.id).join(''), asked.join()];
-  };
-  const shown = ids => [...ids].map(id => ({id}));
-  assert.deepEqual(await load([], false), ['ab', '0']);
-  assert.deepEqual(await load(shown('ab'), true), ['abcd', '2'], 'only the next page is read');
-  assert.deepEqual(await load(shown('abcd'), false), ['abcd', '0,2'], 'a refresh keeps the pages that are open');
-  entries = ['new', ...entries];
-  assert.deepEqual(await load(shown('ab'), true), ['abc', '2'], 'nothing is shown twice');
+  const load = async more => { answer = await loadList('/list', {}, answer.items, more); return answer.items.join('') };
+  assert.equal(await load(false), 'ab');
+  assert.equal(await load(true), 'abcd');
+  assert.equal(await load(false), 'abcd', 'a refresh keeps what is open');
+  entries = ['new ', ...entries];
+  assert.equal(await load(true), 'new abcde', 'an entry added in the meantime is not left out');
+  assert.equal(answer.items.length, answer.total);
+  entries = entries.filter(id => id !== 'b' && id !== 'c');
+  assert.equal(await load(false), 'new ade');
 
   let button;
   const box = {contains: () => false, replaceChildren(text, node) { button = node }};
   showMore(box, 2, 5, async () => assert.ok(button.disabled));
   await button.onclick();
   assert.ok(!box.hidden && !button.disabled, 'another try is possible after an error');
+  showMore(box, 5, 5);
+  assert.ok(box.hidden);
 })().catch(error => { console.error(error); process.exitCode = 1 });
 """)
 

@@ -103,7 +103,6 @@ let state = {
   auditItems: [],
   tokenSaved: true,
   tokenPending: false,
-  heldForm: null,
   confirmAction: null,
   toastTimer: null,
 };
@@ -127,7 +126,7 @@ function showError(err, what = '') {
 document.addEventListener('close', event => {
   if (event.target.contains($('toast'))) document.body.append($('toast'));
   // Its content waits for the next sign-in, so nothing is cleared.
-  if (event.target === state.heldForm) event.stopPropagation();
+  if (event.target === held.dialog) event.stopPropagation();
 }, true);
 
 async function api(path, body = {}, opts = {}) {
@@ -247,17 +246,57 @@ document.addEventListener('visibilitychange', () => {
   if (state.vaultHide && Date.now() >= state.vaultHideAt) clearVaultReveal();
 });
 
+/* The session can end while somebody fills in a form, or before a new token has been copied. Nothing of it stays
+ * in the page then: the texts wait here for the next sign-in, for ten minutes at most. */
+const HOLD_MS = 600000;
+const held = { dialog: null, texts: new Map(), until: 0, timer: null };
+function holdForm(dialog) {
+  for (const field of dialog.querySelectorAll('textarea, input:not([type=checkbox], [type=radio], [type=file])')) {
+    if (field.value) held.texts.set(field, field.value);
+    field.value = '';
+  }
+  held.dialog = dialog;
+  held.until = Date.now() + HOLD_MS;
+  clearTimeout(held.timer);
+  held.timer = setTimeout(dropHeldForm, HOLD_MS);
+}
+function dropHeldForm() {
+  const { dialog } = held;
+  const note = state.tokenSaved ? '没保存的内容已超过 10 分钟，已经清除。'
+    : '没复制的 Token 已超过 10 分钟，已经清除。请撤销刚创建的设备，再重新创建。';
+  clearTimeout(held.timer);
+  held.dialog = null;
+  held.texts.clear();
+  // It has been closed long ago. Now it is cleaned up as usual.
+  dialog.dispatchEvent(new Event('close'));
+  $('login-error').textContent = note;
+  return note;
+}
+function returnHeldForm() {
+  const { dialog } = held;
+  if (!dialog) return;
+  // The timers of a sleeping computer are late.
+  if (Date.now() >= held.until) return showToast(dropHeldForm(), true);
+  clearTimeout(held.timer);
+  held.dialog = null;
+  for (const [field, text] of held.texts) field.value = text;
+  held.texts.clear();
+  dialog.querySelector('.err-msg')?.replaceChildren();
+  dialog.showModal();
+  showToast(state.tokenSaved ? '刚才填写的内容还在，可以继续。' : '新设备的 Token 还没有复制，请先保存。');
+}
+
 function enterAuthScreen(mode, note = '') {
   clearVaultReveal();
   clearVaultDetail();
   nodeJobs.clear();
   state.confirmAction = null;
-  // A new token is shown only once. It stays open until it has been saved.
-  const dialogs = [...document.querySelectorAll('dialog[open]')]
-    .filter(dialog => dialog !== $('dlg-provision') || state.tokenSaved);
-  // The session can expire while somebody fills in a form. It comes back with its content after signing in.
+  // A typed passcode never waits for the next sign-in.
+  $('vf-passcode').value = $('vg-passcode').value = '';
+  const dialogs = [...document.querySelectorAll('dialog[open]')];
   const forms = dialogs.filter(dialog => dialog !== $('dlg-confirm'));
-  if (note && forms.length === 1 && closeQuestions.get(forms[0])?.()) state.heldForm = forms[0];
+  if (note && forms.length === 1 && closeQuestions.get(forms[0])?.()) holdForm(forms[0]);
+  if (note && held.dialog) note += '没保存的内容会保留 10 分钟。';
   for (const dialog of dialogs) dialog.close();
   $('pw-form').reset();
   $('pw-msg').textContent = '';
@@ -286,12 +325,7 @@ function enterWorkspace() {
   $('clock-status').hidden = false;
   switchTab();
   if (pendingHubUpdate()) openHubUpdate();
-  const form = state.heldForm;
-  state.heldForm = null;
-  if (!form || form.open) return;
-  form.querySelector('.err-msg')?.replaceChildren();
-  form.showModal();
-  showToast('刚才填写的内容还在，可以继续。');
+  returnHeldForm();
 }
 
 /* ==================== Bootstrap & Auth ==================== */
@@ -787,6 +821,8 @@ $('provision-form').addEventListener('submit', async e => {
     $('prov-input-area').hidden = true;
     $('prov-result-area').hidden = false;
     $('prov-copy-token').focus();
+    // The session has ended in the meantime, so the token waits for the next sign-in as well.
+    if (!$('dlg-provision').open) holdForm($('dlg-provision'));
     state.deviceSnapshot = '';
     loadDevices(true);
     loadOverview();
@@ -796,10 +832,17 @@ $('provision-form').addEventListener('submit', async e => {
     waiting(false);
   }
 });
-const copyToken = async (value, message) => { if (await copyText(value, message)) state.tokenSaved = true; };
-$('prov-copy-token').onclick = () => copyToken($('prov-token-out').value, '已复制统一 Token');
-$('prov-copy-cfg').onclick = () => copyToken($('prov-cfg-out').value, '已复制统一 MCP 配置');
-$('prov-result-area').addEventListener('copy', () => { state.tokenSaved = true; });
+const copyToken = async (field, message) => {
+  if (await copyText(field.value, message)) state.tokenSaved = true;
+  else { field.focus(); field.select(); }
+};
+$('prov-copy-token').onclick = () => copyToken($('prov-token-out'), '已复制统一 Token');
+$('prov-copy-cfg').onclick = () => copyToken($('prov-cfg-out'), '已复制统一 MCP 配置');
+// Copied by hand, it is saved only if all of it was selected.
+$('prov-result-area').addEventListener('copy', ({ target }) => {
+  const token = $('prov-token-out').value;
+  if (token && target.value?.slice(target.selectionStart, target.selectionEnd).includes(token)) state.tokenSaved = true;
+});
 
 /* ==================== EVA Remote ==================== */
 const REMOTE_STATES = {
@@ -1486,10 +1529,14 @@ function showList(view) {
   window.scrollTo(0, listScroll[view] || 0);
   box.querySelector('.selected button, button.selected')?.focus({ preventScroll: true });
 }
+/* An answer can arrive after somebody has opened something else or gone back to the list. They stay where they are. */
+const isReading = (view, key) => $('view-' + view).classList.contains('reading')
+  && key === (view === 'chats' ? state.chatSelectedKey : state.vaultSelectedId);
 $('chats-back').onclick = () => showList('chats');
 $('vault-back').onclick = () => { clearVaultReveal(); showList('vault'); };
 
 function clearChatReader() {
+  ++chatOpenSeq;
   showList('chats');
   $('btn-link-project').disabled = true;
   state.chatSelectedKey = '';
@@ -1774,7 +1821,6 @@ function updateFolderDatalist(folders) {
 }
 
 async function openChatReader(chatKey, startSeq = 1) {
-  const prevKey = state.chatSelectedKey;
   const mySeq = ++chatOpenSeq;
   state.chatSelectedKey = chatKey;
   try {
@@ -1841,7 +1887,9 @@ async function openChatReader(chatKey, startSeq = 1) {
       loadChats();
       loadOverview();
     } else {
-      state.chatSelectedKey = prevKey;
+      // The conversation on the right is still the one before, so the list marks that one.
+      state.chatSelectedKey = state.chatDetail?.chat_key || '';
+      if (state.chatTree) renderCodexFolderTree(state.chatTree.folders || [], state.chatTree.total || 0);
       showError(err, '读取对话失败：');
     }
   }
@@ -1849,13 +1897,13 @@ async function openChatReader(chatKey, startSeq = 1) {
 
 /* What people typed and what tools printed stays as it is. Agents answer in Markdown. */
 function messageText(text, formatted = true) {
-  if (formatted && !state.chatRaw && text.length <= MARKDOWN_LIMIT) {
-    try {
+  try {
+    if (formatted && !state.chatRaw && text.length <= MARKDOWN_LIMIT) {
       const box = el('div', 'msg-content md');
       box.append(renderMarkdown(text));
       return box;
-    } catch { /* The plain text below is always complete. */ }
-  }
+    }
+  } catch { /* The plain text below is always complete, even if markdown.js could not be loaded. */ }
   return el('pre', 'msg-content', text);
 }
 $('btn-raw-text').onclick = () => {
@@ -1865,6 +1913,11 @@ $('btn-raw-text').onclick = () => {
   renderSummaryPane(state.chatDetail);
   renderMessagesPane();
 };
+if (typeof renderMarkdown === 'undefined') {
+  $('btn-raw-text').textContent = '刷新恢复排版';
+  $('btn-raw-text').title = '排版没有加载，下面是完整的原文';
+  $('btn-raw-text').onclick = () => location.reload();
+}
 
 function renderSummaryPane(detail) {
   const pane = $('reader-summary-pane');
@@ -1919,11 +1972,12 @@ $('btn-load-more-msgs').onclick = async () => {
   if (!state.chatDetail || !state.chatNextSeq) return;
   const detail = state.chatDetail;
   const next = state.chatNextSeq;
+  const current = () => detail === state.chatDetail && next === state.chatNextSeq && isReading('chats', detail.chat_key);
   try {
     const res = await api('/api/admin/chats/get', {
       chat_key: detail.chat_key, mode: 'full', start_seq: next, limit: 60,
     });
-    if (detail !== state.chatDetail || next !== state.chatNextSeq) return;
+    if (!current()) return;
     if (res.snapshot_revision !== detail.snapshot_revision || res.message_count !== detail.message_count ||
         res.synced_at !== detail.synced_at || res.updated_at !== detail.updated_at) {
       showToast('对话已更新，正在重新加载。');
@@ -1933,7 +1987,7 @@ $('btn-load-more-msgs').onclick = async () => {
     state.chatNextSeq = res.pagination?.next_seq || null;
     renderMessagesPane();
   } catch (err) {
-    showError(err, '加载更多消息失败：');
+    if (current()) showError(err, '加载更多消息失败：');
   }
 };
 
@@ -2034,7 +2088,7 @@ $('btn-link-project').onclick = () => {
       showToast(id ? '分组已关联项目' : '已解除关联');
       if (state.chatFilter.projectId) state.chatFilter.projectId = id;
       await loadChats();
-      await openChatReader(chat.chat_key);
+      if (isReading('chats', chat.chat_key)) await openChatReader(chat.chat_key);
     } catch (err) { showError(err); }
   };
   openForm($('dlg-link-project'));
@@ -2049,17 +2103,18 @@ $('btn-move-folder').onclick = () => {
 $('folder-cancel').onclick = () => $('dlg-folder').close();
 $('folder-form').addEventListener('submit', async e => {
   e.preventDefault();
-  if (!state.chatDetail) return;
+  const key = state.chatDetail?.chat_key;
+  if (!key) return;
   try {
     await api('/api/admin/chats/action', {
       action: 'move_folder',
-      chat_key: state.chatDetail.chat_key,
+      chat_key: key,
       project: $('folder-input').value.trim(),
     });
     $('dlg-folder').close();
     showToast('已更新所属文件夹');
     await loadChats();
-    await openChatReader(state.chatDetail.chat_key);
+    if (isReading('chats', key)) await openChatReader(key);
   } catch (err) {
     showError(err, '更新文件夹失败：');
   }
@@ -2139,12 +2194,13 @@ function confirmDeleteFolder(folder) {
 
 $('btn-archive-chat').onclick = async () => {
   if (!state.chatDetail) return;
+  const key = state.chatDetail.chat_key;
   const act = state.chatDetail.archived ? 'unarchive' : 'archive';
   try {
-    await api('/api/admin/chats/action', { action: act, chat_key: state.chatDetail.chat_key });
+    await api('/api/admin/chats/action', { action: act, chat_key: key });
     showToast(act === 'archive' ? '已归档对话' : '已取消归档');
     await loadChats();
-    openChatReader(state.chatDetail.chat_key);
+    if (isReading('chats', key)) openChatReader(key);
   } catch (err) {
     showError(err, '归档操作失败：');
   }
@@ -2252,15 +2308,10 @@ function showMore(box, shown, total, onMore) {
   box.replaceChildren(el('span', 'muted-inline', `已显示 ${shown} 条，共 ${total} 条`), button);
   if (focused && !box.hidden) button.focus({ preventScroll: true });
 }
-/* Either the next page, or everything that is shown once more. */
-async function loadPages(shown, more, path, query) {
-  const offsets = more ? [shown.length] : [0];
-  if (!more) for (let at = LIST_PAGE; at < shown.length; at += LIST_PAGE) offsets.push(at);
-  const parts = await Promise.all(offsets.map(offset => api(path, { ...query, limit: LIST_PAGE, offset })));
-  // New entries push the others down, so a page can begin with the end of the one before.
-  const items = [...more ? shown : [], ...parts.flatMap(part => part.items || [])];
-  return { total: parts.at(-1).total, items: [...new Map(items.map(item => [item.id, item])).values()] };
-}
+/* What is shown is read again together with the next page. New, changed and deleted entries move all the others, so
+ * a page read on its own would repeat some and leave out others. */
+const loadList = (path, query, shown, more) =>
+  api(path, { ...query, limit: Math.max(LIST_PAGE, shown.length + (more ? LIST_PAGE : 0)) });
 
 let vaultLoadSeq = 0;
 async function loadVault(more = false) {
@@ -2268,12 +2319,12 @@ async function loadVault(more = false) {
   try {
     const [stats, res] = await Promise.all([
       api('/api/admin/vault/stats', {}),
-      loadPages(state.vaultItems, more, '/api/admin/vault/search', {
+      loadList('/api/admin/vault/search', {
         q: $('vault-q').value.trim(),
         category: $('vault-cat').value,
         policy: $('vault-policy').value,
         include_archived: $('vault-show-archived').checked,
-      }),
+      }, state.vaultItems, more),
     ]);
     if (seq !== vaultLoadSeq) return;
     const mk = (l, v, s) => { const c = el('div', 'kpi'); c.append(el('span', '', l), el('strong', '', String(v)), el('small', '', s)); return c; };
@@ -2360,9 +2411,10 @@ async function vaultAuthorization(d, revoke) {
     $('vg-submit').disabled = true;
     try {
       const result = await api(d ? '/api/admin/vault/grant' : '/api/admin/vault/verify-restore', payload);
+      const show = d && (dialog.open || isReading('vault', d.id));
       dialog.close();
       showToast(d ? mode + '成功' : `校验通过，共 ${result.checked} 份密文`);
-      if (d) openVaultDetail(d.id);
+      if (show) openVaultDetail(d.id);
     } catch (err) { $('vg-error').textContent = err.message; }
     finally { $('vg-submit').disabled = false; }
   };
@@ -2412,7 +2464,7 @@ async function openVaultDetail(entryId, changed = false) {
     const delBtn = el('button', 'danger sm', '删除');
     delBtn.onclick = () => askConfirm('永久删除该凭据？', `将从服务器加密库中删除《${d.name}》及其所有历史版本。`, true, async () => {
       await api('/api/admin/vault/delete', { id: d.id });
-      clearVaultDetail();
+      if (state.vaultSelectedId === d.id) clearVaultDetail();
       showToast('已删除凭据');
       loadVault(); loadOverview();
     });
@@ -2485,7 +2537,8 @@ async function openVaultDetail(entryId, changed = false) {
       rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略取当时与现在中更严格的一种，当时或现在已归档的仍为归档。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
-        openVaultDetail(d.id, true);
+        if (isReading('vault', d.id)) openVaultDetail(d.id, true);
+        else loadVault();
       });
       row.append(rb);
       verList.append(row);
@@ -2634,15 +2687,18 @@ $('vault-form').addEventListener('submit', async e => {
   }
   // Without new content the server refuses this instead of keeping the old secret unnoticed.
   if ($('vf-secret-replace').checked) payload.replace_secret = true;
+  const stay = id => $('dlg-vault').open || isReading('vault', id);
   try {
-    const res = await api('/api/admin/vault/upsert', payload);
+    const { entry } = await api('/api/admin/vault/upsert', payload);
+    const show = stay(entry.id);
     $('dlg-vault').close();
     showToast('凭据已加密保存到服务器');
-    openVaultDetail(res.entry.id, true);
+    if (show) openVaultDetail(entry.id, true);
+    else loadVault();
     loadOverview();
   } catch (err) {
     $('vf-err').textContent = err.message;
-    if (err.status === 409 && payload.id) openVaultDetail(payload.id, true);
+    if (err.status === 409 && payload.id && stay(payload.id)) openVaultDetail(payload.id, true);
   }
 });
 
@@ -3584,7 +3640,7 @@ let auditLoadSeq = 0;
 async function loadAudit(more = false) {
   const seq = ++auditLoadSeq;
   try {
-    const res = await loadPages(state.auditItems, more, '/api/admin/audit/list', { category: $('audit-cat').value });
+    const res = await loadList('/api/admin/audit/list', { category: $('audit-cat').value }, state.auditItems, more);
     if (seq !== auditLoadSeq) return;
     const items = state.auditItems = res.items;
     showMore($('audit-more'), items.length, res.total, () => loadAudit(true));
