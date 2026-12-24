@@ -354,6 +354,8 @@ export interface PromptImage {
 
 /** Image presentation; durable references remain bound to their owning session. */
 export interface ChatImage {
+  /** Local encrypted snapshot evidence for a Codex image whose data URI was stripped. */
+  contentSha256?: string
   attachmentId?: string
   sessionId?: string
   uri?: string

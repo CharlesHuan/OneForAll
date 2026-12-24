@@ -2,11 +2,11 @@ import { strings } from '../locales/i18n'
 import { restorePending, type PendingPrompt } from '../lib/pending-prompts'
 import { create } from 'zustand'
 const filesystem = () => import('expo-file-system/legacy')
-import { encryptFrame, decryptFrame, fromBase64Url, toBase64Url } from '@dsh-remote/crypto'
+import { encryptFrame, decryptFrame, fromBase64Url, textSha256Base64Url, toBase64Url } from '@dsh-remote/crypto'
 import { parseHandoffMessage, parseHandoffMeta, type PendingHandoffDraft } from '../lib/handoff-context'
 import { firstLineSnippet, isHandoffRawText, type SessionHandoffOrigin } from '../lib/handoff-preview'
 import { acpWorkspaceSuppressionKey, isAcpManagedBackend, isDeletedAcpWorkspace } from '../lib/workspace-key'
-import type { AgentBackend, ChatImage, ChatItem, PromptImage, RemoteDevice, RemoteSession, ServerConfig, WorkspaceView } from '../types'
+import type { AgentBackend, ChatImage, ChatItem, ChatMessage, PromptImage, RemoteDevice, RemoteSession, ServerConfig, WorkspaceView } from '../types'
 import { EVA_CLIENT_FEATURES, normalizeClientHostModes } from '../lib/product-features'
 
 export { isDeletedAcpWorkspace }
@@ -64,17 +64,42 @@ const MAX_TEXT_CHARS = 32768
 const capText = (text?: string): string | undefined =>
   text && text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text
 
-const sanitizeImages = (images?: ChatImage[]): ChatImage[] | undefined =>
-  images?.map(img =>
-    img.uri?.startsWith('data:') ? { ...img, uri: undefined } : { ...img },
-  )
+// Repeated snapshots share immutable image objects while responses stream.
+// Do not keep the image or URI alive after the message leaves memory.
+const imageDigests = new WeakMap<ChatImage | PromptImage, string>()
+
+export function codexImageDigest(image: ChatImage, sent?: PromptImage): string | undefined {
+  const inline = image.uri?.startsWith('data:image/') ? image.uri : undefined
+  const picked = sent?.uri === image.uri && sent?.data && sent.mediaType ? sent : undefined
+  const source = inline ? image : picked
+  if (!source) return image.contentSha256
+  const cached = imageDigests.get(source)
+  if (cached) return cached
+  const digest = inline ? textSha256Base64Url(inline)
+    : textSha256Base64Url(`data:${picked!.mediaType};base64,`, picked!.data)
+  imageDigests.set(source, digest)
+  return digest
+}
+
+const sanitizeImages = (images?: ChatImage[], codexPrompt?: ChatMessage): ChatImage[] | undefined =>
+  images?.map((img, index) => {
+    const copy = { ...img }
+    if (img.uri?.startsWith('data:')) copy.uri = undefined
+    if (codexPrompt) {
+      const digest = codexImageDigest(img, codexPrompt.promptImages?.[index])
+      if (digest) copy.contentSha256 = digest
+    }
+    return copy
+  })
 
 export function sanitizeCachedMessage(item: ChatItem): ChatItem {
   if (item.kind === 'message') {
     return {
       ...item,
       promptImages: undefined,
-      images: sanitizeImages(item.images),
+      images: sanitizeImages(item.images, item.role === 'user' && item.sessionId?.startsWith('codex:')
+        && item.nativeSeq === undefined && item.nativeOrderSeq === undefined
+        && (item.codexTurnId || item.turn) ? item : undefined),
       text: capText(item.text) ?? '',
       reasoning: capText(item.reasoning),
     }

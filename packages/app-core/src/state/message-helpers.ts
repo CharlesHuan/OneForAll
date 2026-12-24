@@ -1,3 +1,4 @@
+import { codexImageDigest } from '../services/browse-memory'
 import { extractUserSubmittedFiles } from '../screens/chat/submitted-files'
 import type {
   ApprovalOutcome,
@@ -300,6 +301,9 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
           if (a.uri?.startsWith('data:image/') && b.uri) return a.uri === b.uri
           const sent = row.promptImages?.[index]
           if (sent && sent.uri === a.uri && b.uri) return b.uri === `data:${sent.mediaType};base64,${sent.data}`
+          if (row.role === 'user' && a.contentSha256 && b.uri?.startsWith('data:image/')) {
+            return a.contentSha256 === codexImageDigest(b)
+          }
           return !!a.attachmentId && a.attachmentId === b.attachmentId
         })) continue
       // One occurrence in history can only account for one echo.
@@ -736,6 +740,7 @@ function sameTurnEnd(a: ChatItem['turnEnd'], b: ChatItem['turnEnd']): boolean {
 function sameChatImage(a: ChatImage, b: ChatImage): boolean {
   if (a === b) return true
   return a.attachmentId === b.attachmentId
+    && a.contentSha256 === b.contentSha256
     && a.sessionId === b.sessionId
     && a.uri === b.uri
     && a.name === b.name

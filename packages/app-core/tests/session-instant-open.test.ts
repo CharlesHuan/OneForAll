@@ -402,7 +402,7 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     expect(mergeHistoryAndLive(history.slice(0, 1), [echo])).toContain(echo)
   })
 
-  it.each(['resume', 'open'].flatMap(path => ['image', 'upload'].flatMap(kind =>
+  it.each(['resume', 'open', 'restart'].flatMap(path => ['image', 'upload'].flatMap(kind =>
     [false, true].map(replay => ({ path, kind, replay })))))('restores a sent $kind after $path with live echo=$replay', async ({ path, kind, replay }) => {
     const sessionId = codexSession.sessionId
     const store = useAppStore.getState
@@ -435,8 +435,12 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     if (replay) store().handleCodexFrame({ method: 'item/completed', params: {
       turnId: 'turn-2', threadId: 's-codex', item: { type: 'userMessage', id: 'live', content },
     } })
+    if (path === 'restart') {
+      saveSessionMessagesSnapshot(browseScope(store()), sessionId, store().messages[sessionId]!)
+      useAppStore.setState({ messages: {}, selectedSession: undefined })
+    }
     published = records
-    if (path === 'open') expect(await store().openSession(codexSession)).toBe(true)
+    if (path !== 'resume') expect(await store().openSession(codexSession)).toBe(true)
     else {
       await store().resumeConnection()
       await vi.waitFor(() => expect(store().selectedSession?.running).toBe(false))

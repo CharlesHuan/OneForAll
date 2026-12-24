@@ -60,6 +60,13 @@ export function fromBase64Url(value: string): Uint8Array {
   return new Uint8Array(Buffer.from(padded, 'base64'))
 }
 
+/** Full SHA-256 over consecutive UTF-8 strings, without joining large payloads. */
+export function textSha256Base64Url(...parts: string[]): string {
+  const hash = sha256.create()
+  for (const part of parts) hash.update(part)
+  return toBase64Url(hash.digest())
+}
+
 export function identityFingerprint(publicKey: string): string {
   return Array.from(sha256(fromBase64Url(publicKey)).slice(0, 6), byte => byte.toString(16).padStart(2, '0'))
     .join('')
