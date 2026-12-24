@@ -323,6 +323,32 @@ describe('useChatScroll progressive tail expansion state machine', () => {
     expect(scrollToEnd).toHaveBeenCalledOnce()
   })
 
+  it.each([600, 618])('resumes a pending follow interrupted just before touch at offset %i', y => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    // The finger cancels the queued animation frame after the list has grown.
+    state.onListContentSizeChange(400, 1440)
+    state.onScrollBeginDrag()
+    state.onListScroll(scrollAt(y, 1440))
+    state.onListDragEnd(scrollAt(y, 1440))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+    scrollToEnd.mockClear()
+    state.onListContentSizeChange(400, 1590)
+    drain()
+    expect(scrollToEnd).toHaveBeenCalled()
+  })
+
+  it('keeps the pending follow through a fling without movement at the bottom', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1440)
+    state.onListDragEnd(scrollAt(600))
+    state.onMomentumScrollBegin()
+    state.onListMomentumEnd(scrollAt(600, 1440))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+  })
+
   it('cancels a pending stream catch-up as soon as a fling begins', () => {
     const { state, scrollToEnd, drain } = mountTranscript()
     state.onScrollBeginDrag()

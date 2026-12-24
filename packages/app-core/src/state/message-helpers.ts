@@ -1,3 +1,4 @@
+import { extractUserSubmittedFiles } from '../screens/chat/submitted-files'
 import type {
   ApprovalOutcome,
   AskUserQuestionItem,
@@ -247,14 +248,24 @@ function codexLiveMessageTurn(row: ChatItem): string | undefined {
   return codexLivePromptTurn(row)
 }
 
+function sameCodexFiles(row: ChatMessage, prompt: ChatMessage): boolean {
+  if (sameOptionalArray(row.files, prompt.files, sameChatFile)) return true
+  if (row.role !== 'user' || (row.files?.length && prompt.files?.length)) return false
+  // Codex persists workspace uploads as a trailing @path paragraph. The
+  // renderer hides it only if the explicit upload paths match exactly.
+  const files = row.files ?? prompt.files
+  return !!files?.length && files.every(file => file.source === 'upload')
+    && extractUserSubmittedFiles(row.text, files).displayText !== row.text
+}
+
 /**
  * Codex can rebuild item IDs when reading a turn from disk. Require the
  * actual ordered message AND an authoritative end for its native turn.
  * A partial page or another message in that turn cannot prove delivery.
  */
-export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatItem[]): ChatItem[] {
+export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) {
   const sessionId = history[0]?.sessionId
-  if (!sessionId?.startsWith('codex:') || !incoming.some(codexLiveMessageTurn)) return incoming
+  if (!sessionId?.startsWith('codex:') || !incoming.some(codexLiveMessageTurn)) return { history, live: incoming }
   const completed = new Set<string>()
   const ordered = new Map<string, ChatMessage>()
   for (const row of history) {
@@ -263,12 +274,13 @@ export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatIte
     if (row.role === 'user' || row.role === 'assistant') ordered.set(row.id, row)
     if (row.turnEnd) completed.add(row.codexTurnId)
   }
-  if (!completed.size || !ordered.size) return incoming
+  if (!completed.size || !ordered.size) return { history, live: incoming }
+  const uploads = new Map<string, ChatFile[]>()
   // A same-ID live row already accounts for that occurrence. Reserve it
   // before falling back to content, even when it arrives after a steer.
   const claimed = new Set(incoming.filter(row => row.sessionId === sessionId
     && codexLiveMessageTurn(row) && ordered.has(row.id)).map(row => row.id))
-  return incoming.filter(row => {
+  const live = incoming.filter(row => {
     const turn = codexLiveMessageTurn(row)
     // Keep exact IDs on the normal attachment enrichment path.
     if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || ordered.has(row.id)) return true
@@ -281,19 +293,27 @@ export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatIte
       if (row.requestRpcId && prompt.requestRpcId) {
         if (row.requestRpcId !== prompt.requestRpcId) continue
       } else if (row.text !== prompt.text || (!row.text && !row.images?.length && !row.files?.length)
-        || !sameOptionalArray(row.files, prompt.files, sameChatFile)
-        || !sameOptionalArray(row.images, prompt.images, (a, b) => {
-          // Native history can add metadata to the same inline payload.
-          // A size, name or image count alone is not a matching identity.
-          if (a.uri && b.uri) return a.uri.startsWith('data:image/') && a.uri === b.uri
+        || !sameCodexFiles(row, prompt)
+        || !sameOptionalArray(row.images, prompt.images, (a, b, index) => {
+          // The picker URI may be file:// while the Host returns data://.
+          // Compare the submitted payload, never a name or dimensions alone.
+          if (a.uri?.startsWith('data:image/') && b.uri) return a.uri === b.uri
+          const sent = row.promptImages?.[index]
+          if (sent && sent.uri === a.uri && b.uri) return b.uri === `data:${sent.mediaType};base64,${sent.data}`
           return !!a.attachmentId && a.attachmentId === b.attachmentId
         })) continue
       // One occurrence in history can only account for one echo.
       claimed.add(prompt.id)
+      if (row.role === 'user' && row.files?.length && !prompt.files?.length) uploads.set(prompt.id, row.files)
       return false
     }
     return true
   })
+  if (uploads.size) history = history.map(item => {
+    const files = uploads.get(item.id)
+    return files && item.kind === 'message' ? { ...item, files } : item
+  })
+  return { history, live }
 }
 
 export function mergeHistoryAndLive(
@@ -302,7 +322,9 @@ export function mergeHistoryAndLive(
   throughSeq?: number,
   options?: { preserveSettledInteractions?: boolean },
 ): ChatItem[] {
-  live = withoutSettledCodexEchoes(history, live)
+  const matched = reconcileCodexEchoes(history, live)
+  history = matched.history
+  live = matched.live
   const liveById = new Map(live.map(item => [item.id, item]))
   const liveByRpcId = new Map(live.flatMap(item =>
     item.kind === 'message' && item.role === 'user' && item.requestRpcId !== undefined
@@ -695,12 +717,12 @@ const MAX_DEEP_EQUAL_DEPTH = 32
 function sameOptionalArray<T>(
   a: readonly T[] | undefined,
   b: readonly T[] | undefined,
-  sameElement: (left: T, right: T) => boolean,
+  sameElement: (left: T, right: T, index: number) => boolean,
 ): boolean {
   if (a === b) return true
   if (a === undefined || b === undefined || a.length !== b.length) return false
   for (let index = 0; index < a.length; index += 1) {
-    if (!sameElement(a[index]!, b[index]!)) return false
+    if (!sameElement(a[index]!, b[index]!, index)) return false
   }
   return true
 }

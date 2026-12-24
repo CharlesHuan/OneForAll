@@ -62,6 +62,8 @@ import { useAppStore } from '../src/state/store'
 import { mergeHistoryAndLive } from '../src/state/message-helpers'
 import { foldHistory } from '../src/state/event-reducer'
 import { mergeCodexLive } from '../src/services/codex'
+import { formatUploadedFilesReferencePrompt } from '../src/screens/chat-files'
+import { formatUploadedChatFiles } from '../src/screens/chat/submitted-files'
 
 const harnessSession: RemoteSession = {
   sessionId: 's-harness', backend: 'harness', updatedAt: 10, running: false, blank: false,
@@ -398,6 +400,82 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     expect(mergeHistoryAndLive(history, [{ ...echo, reasoning: 'extra' }])).toHaveLength(3)
     expect(mergeHistoryAndLive(foldHistory(records.slice(0, -1), sessionId), [echo])).toContain(echo)
     expect(mergeHistoryAndLive(history.slice(0, 1), [echo])).toContain(echo)
+  })
+
+  it.each(['resume', 'open'].flatMap(path => ['image', 'upload'].flatMap(kind =>
+    [false, true].map(replay => ({ path, kind, replay })))))('restores a sent $kind after $path with live echo=$replay', async ({ path, kind, replay }) => {
+    const sessionId = codexSession.sessionId
+    const store = useAppStore.getState
+    const upload = kind === 'upload' ? [{ name: 'deck.pdf', path: 'deck.pdf', bytes: 88_888 }] : []
+    const files = formatUploadedChatFiles(upload)
+    const images = kind === 'image'
+      ? [{ uri: 'file:///shot.png', mediaType: 'image/png' as const, data: 'AAAA', bytes: 3, width: 1, height: 1 }] : []
+    const text = formatUploadedFilesReferencePrompt('read this', upload)
+    const content = [{ type: 'text', text }, ...images.map(image => ({ type: 'image', url: 'data:image/png;base64,' + image.data }))]
+    const records = [1, 2].flatMap(turn => {
+      const turnData = { turn, nativeTurnId: 'turn-' + turn }
+      return [
+        { type: 'turn/start', data: turnData },
+        { type: 'user/message', data: { id: 'item-' + turn, source: { kind: 'user' }, content: turn === 1 ? [{ type: 'text', text: 'first' }] : content } },
+        { type: 'assistant/message', data: { turn, codexTurnId: turnData.nativeTurnId, step: 1, message: {
+          id: 'answer-' + turn, role: 'assistant', content: [{ type: 'text', text: 'answer ' + turn }],
+        } } },
+        { type: 'turn/end', data: { ...turnData, reason: { kind: 'completed' } } },
+      ]
+    }).map((entry, seq) => ({ type: 'event', event: { ...entry, seq, time: seq + 1 } }))
+    let published = records.slice(0, 4)
+    codex.request.mockImplementation(async (method: string) => {
+      if (method === 'thread/read') return { thread: { id: 's-codex', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+      if (method === 'dsh/sessionHistory') return { header: { id: sessionId }, hasMore: false, records: published }
+      if (method === 'turn/start') return { turn: { id: 'turn-2' } }
+      return {}
+    })
+    expect(await store().openSession(codexSession)).toBe(true)
+    expect(await store().sendMessage(text, images, undefined, files)).toBe('sent')
+    if (replay) store().handleCodexFrame({ method: 'item/completed', params: {
+      turnId: 'turn-2', threadId: 's-codex', item: { type: 'userMessage', id: 'live', content },
+    } })
+    published = records
+    if (path === 'open') expect(await store().openSession(codexSession)).toBe(true)
+    else {
+      await store().resumeConnection()
+      await vi.waitFor(() => expect(store().selectedSession?.running).toBe(false))
+    }
+    const rows = store().messages[sessionId]!
+    expect(rows.map(row => row.id)).toEqual(['item-1', 'answer-1', 'item-2', 'answer-2'])
+    expect(rows[2]).toMatchObject(kind === 'upload' ? { files } : { images: [{ uri: 'data:image/png;base64,AAAA' }] })
+  })
+
+  it.each(['memory', 'disk'])('aligns Codex upload references after a %s read and retains sizes on the next open', async source => {
+    const sessionId = codexSession.sessionId
+    const scope = browseScope(useAppStore.getState())
+    const turn = { turn: 1, nativeTurnId: 'upload-turn' }
+    const text = 'read this\n\n@"dir/my deck.pdf"'
+    const files = [{ path: 'dir/my deck.pdf', name: 'my deck.pdf', bytes: 88_888, source: 'upload' as const }]
+    const echo: ChatMessage = { kind: 'message', role: 'user', sessionId, id: 'live', turn: turn.nativeTurnId, text, createdAt: 1, files }
+    const records = [
+      { type: 'turn/start', data: turn },
+      { type: 'user/message', data: { id: 'item-0', source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+      { type: 'turn/end', data: { ...turn, reason: { kind: 'completed' } } },
+    ].map((entry, seq) => ({ type: 'event', event: { ...entry, seq, time: seq + 1 } }))
+    codex.request.mockImplementation(async (method: string) => {
+      if (method === 'thread/read') return { thread: { id: 's-codex', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+      if (method === 'dsh/sessionHistory') return { header: { id: sessionId }, hasMore: false, records }
+      return {}
+    })
+    if (source === 'disk') saveSessionMessagesSnapshot(scope, sessionId, [echo])
+    else useAppStore.setState({ messages: { [sessionId]: [echo] } })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await useAppStore.getState().openSession(codexSession)).toBe(true)
+      expect(useAppStore.getState().messages[sessionId]).toMatchObject([{ id: 'item-0', files }])
+      expect(useBrowseMemory.getState().entries[browseKey(scope, sessionId)]?.messages).toMatchObject([{ id: 'item-0', files }])
+      useAppStore.setState({ messages: {} })
+    }
+    const history = foldHistory(records, sessionId)
+    const other = { ...echo, files: [{ ...files[0]!, path: 'other/my deck.pdf' }] }
+    expect(mergeHistoryAndLive(history, [other])).toContain(other)
+    expect(mergeHistoryAndLive(history, [echo])).toMatchObject([{ id: 'item-0', files }])
+    expect(history[0]).not.toHaveProperty('files')
   })
 
   it.each(['interrupted', 'error'])('retires the Codex echo if a turn ended with %s before any assistant output', kind => {

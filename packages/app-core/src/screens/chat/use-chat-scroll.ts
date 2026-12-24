@@ -100,7 +100,6 @@ export function useChatScroll({
   const programmaticScrollUntilRef = useRef(0)
   const bottomSettleRetriesRef = useRef(0)
   const userScrollingRef = useRef(false)
-  const grewDuringGestureRef = useRef(false)
   const expandedAtHeightRef = useRef<number | undefined>(undefined)
   const hasTrailingScrollRef = useRef(false)
   const pendingScrollStreakRef = useRef(0)
@@ -626,7 +625,6 @@ export function useChatScroll({
     if (!sameSession || height > previous.height) {
       bottomSettleRetriesRef.current = 0
     }
-    if (userScrollingRef.current && sameSession && height > previous.height) grewDuringGestureRef.current = true
     listContentRef.current = { width, height }
     if (height > 0) {
       latestScrollMetricsRef.current = {
@@ -737,9 +735,9 @@ export function useChatScroll({
       bottomSettleRetriesRef.current = 0
     }
     if (manual && !atBottom) {
-      // A final streaming delta can increase the distance while the finger
-      // stays still. Only actual upward movement should break that follow.
-      if (movingUp || !grewDuringGestureRef.current) {
+      // Touch can cancel a follow frame even when the last delta arrived
+      // just before the drag. Growing distance alone is not an upward drag.
+      if (contentOffset.y < prevOffset) {
         pinToBottomRef.current = false
         initialPinRef.current = false
       }
@@ -788,13 +786,12 @@ export function useChatScroll({
   const finishListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     onListScroll(event)
     userScrollingRef.current = false
-    // Only catch up on content measured during the gesture. The native end
-    // event can still carry the old height. Momentum begin cancels this frame.
-    if (grewDuringGestureRef.current
-      && listContentRef.current.height - event.nativeEvent.layoutMeasurement.height - listOffsetRef.current > BOTTOM_EPSILON_PX) {
-      scheduleScrollToBottom()
-    }
-    grewDuringGestureRef.current = false
+    // The last size event and native release may arrive in either order.
+    // Only catch up a pending follow. A real fling cancels this frame.
+    const { contentSize, layoutMeasurement, contentOffset } = event.nativeEvent
+    const height = contentMeasuredForKeyRef.current === memoryKeyRef.current
+      ? Math.max(contentSize.height, listContentRef.current.height) : contentSize.height
+    if (height - layoutMeasurement.height - contentOffset.y > BOTTOM_EPSILON_PX) scheduleScrollToBottom()
   }, [onListScroll, scheduleScrollToBottom])
 
   const executeSearchScroll = useCallback((index: number, generation: number) => {
@@ -937,7 +934,6 @@ export function useChatScroll({
     restoringPosition.current = false
     disclosureReadingRef.current = false
     userScrollingRef.current = true
-    grewDuringGestureRef.current = false
     expandedAtHeightRef.current = undefined
     // At offset zero Android may never dispatch a smaller offset. Elsewhere
     // wait for the actual direction instead of prepending during a downward drag.
@@ -951,7 +947,6 @@ export function useChatScroll({
     cancelPendingScroll()
     disclosureReadingRef.current = false
     userScrollingRef.current = true
-    grewDuringGestureRef.current = false
   }, [cancelPendingScroll])
   return {
     listRef, displaySections, initialNumToRender: initialTailSize, maintainVisibleContentPosition, viewability, awayFromLatest, newContent,

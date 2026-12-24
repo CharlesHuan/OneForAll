@@ -12,7 +12,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { applyCursorFrame, cursorNativeId, normalizeAcpTodos } from '../services/cursor'
 import type { ChatItem, RemoteSession } from '../types'
 import { applyMuxFrameToMessages, sessionRunningForMuxFrame, settleOrphanedQueuedItems } from './event-reducer'
-import { inboxRpcIds, reconcileUserQuestionsProjection, withoutSettledCodexEchoes } from './message-helpers'
+import { inboxRpcIds, reconcileUserQuestionsProjection, reconcileCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { acpUnavailableMessage } from './acp-backend-helpers'
 import { isHarnessPromptStarted, isRecord, record, stringValue } from './session-state'
@@ -309,11 +309,11 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         const candidates = closed.size === 0 ? live : codexItemsToChat(next.items.filter(item =>
           previousItems.get(item.id) !== item || (item.role === 'assistant'
             && item.nativeRef.turnId && closed.has(item.nativeRef.turnId))))
-        const retained = withoutSettledCodexEchoes(rows, candidates)
+        const { history, live: retained } = reconcileCodexEchoes(rows, candidates)
         const keepIds = retained.length === candidates.length ? undefined : new Set(retained.map(row => row.id))
         const fresh = keepIds ? live.filter(item => keepIds.has(item.id)) : live
         // If a late completion proves an echoed delta, retire its placeholder.
-        const currentRows = !keepIds || !closed.size ? rows : rows.filter(row => row.kind !== 'message'
+        const currentRows = !keepIds || !closed.size ? history : history.filter(row => row.kind !== 'message'
           || row.role !== 'assistant' || !row.streaming || row.images?.length || row.files?.length || row.reasoning
           || row.nativeSeq !== undefined || row.nativeOrderSeq !== undefined || keepIds.has(row.id)
           || !live.some(item => item.id === row.id && item.turn === row.turn))
@@ -323,7 +323,7 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         return {
           sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
           selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
-          ...(fresh.length === 0 && rows.length === currentRows.length ? {} : { messages: {
+          ...(fresh.length === 0 && history === rows && rows.length === currentRows.length ? {} : { messages: {
             ...state.messages,
             [session.sessionId]: mergeCodexLive(currentRows, fresh),
           } }),

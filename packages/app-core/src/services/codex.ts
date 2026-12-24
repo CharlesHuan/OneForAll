@@ -552,7 +552,10 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
       }) ?? textMatches[0] ?? -1
       if (optimistic >= 0) {
         const local = next[optimistic]
-        if (local?.kind === 'message' && local.images !== undefined) item = { ...item, images: local.images }
+        // Retain the actual echoed bytes for history matching when available.
+        if (local?.kind === 'message' && local.images !== undefined && !item.images?.length) {
+          item = { ...item, images: local.images, promptImages: local.promptImages }
+        }
         if (local?.kind === 'message' && local.files !== undefined) item = { ...item, files: local.files }
         if (local !== undefined && item.createdAt <= 0) item = { ...item, createdAt: local.createdAt }
         next.splice(optimistic, 1)

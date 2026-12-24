@@ -3,7 +3,7 @@ import { browseKey, browseScope, saveSessionMessagesSnapshot } from '../services
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
 import type { ChatItem, RemoteSession } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, withoutSettledCodexEchoes } from './message-helpers'
+import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { withActiveCodexTurn } from './session-state'
 
@@ -104,7 +104,7 @@ export async function reconcileActiveCodexSession(
   if (runtime.activeCodexTimeline?.session.nativeId === threadId) {
     runtime.activeCodexTimeline = syncActiveCodexTurn(runtime.activeCodexTimeline, undefined)
   }
-  const folded = foldHistory(history.events, target.sessionId, true)
+  const snapshot = foldHistory(history.events, target.sessionId, true)
   const oldest = oldestSeq(history.events)
   const canPersistSnapshot = Boolean(get().config?.baseUrl && get().selectedDevice?.identityKey)
   const memoryScope = browseScope(get())
@@ -116,7 +116,7 @@ export async function reconcileActiveCodexSession(
     applied = true
     const updated: RemoteSession = { ...active, running: false }
     const prevList = state.messages[target.sessionId]
-    const existing = withoutSettledCodexEchoes(folded, prevList ?? [])
+    const { history: folded, live: existing } = reconcileCodexEchoes(snapshot, prevList ?? [])
     let nextCandidate: ChatItem[]
     retainedOlderPrefix = false
     if (folded.length > 0) {
@@ -127,7 +127,9 @@ export async function reconcileActiveCodexSession(
         : []
       retainedOlderPrefix = olderPrefix.length > 0
       const tailExisting = firstOverlapIdx >= 0 ? existing.slice(firstOverlapIdx) : existing
-      const preserved = tailExisting.filter(isTerminalLocalMessage)
+      const preserved = tailExisting.filter(item => isTerminalLocalMessage(item)
+        || (foldedIds.has(item.id) && item.kind === 'message' && item.role === 'user'
+          && (item.files?.length || item.images?.length)))
       // Reconcile each observed prompt only once. A second text match could
       // consume a separate, identical steer beyond this history page.
       const unmatched = tailExisting.filter(item => codexLivePromptTurn(item) && !foldedIds.has(item.id))
@@ -154,7 +156,7 @@ export async function reconcileActiveCodexSession(
       } : {}),
     }
   })
-  if (applied && folded.length > 0 && !retainedOlderPrefix) {
+  if (applied && snapshot.length > 0 && !retainedOlderPrefix) {
     const pageScope = memoryScope + (get().compactHistory ? ':compact' : ':full')
     runtime.browsePages.set(browseKey(pageScope, target.sessionId), {
       oldestLoadedSeq: oldest,

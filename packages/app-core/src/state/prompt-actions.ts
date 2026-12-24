@@ -21,7 +21,7 @@ import { resolveHarnessSendMode } from '../screens/chat/composer-gate'
 import type { ChatItem, RemoteSession } from '../types'
 import { acpClientForBackend } from './acp-backend-helpers'
 import { withCodexPermissionState } from './codex-session-state'
-import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, withoutSettledCodexEchoes } from './message-helpers'
+import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, reconcileCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { isRecord, record, stringValue, withActiveCodexTurn } from './session-state'
 import type { AppState } from './store-state'
@@ -216,9 +216,10 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
               const index = rows?.findIndex(row => row.id === optimistic.id) ?? -1
               const row = rows?.[index]
               if (!rows || !row || row.kind !== 'message' || row.sendState !== undefined) return {}
-              const next = rows.slice()
               const accepted = { ...row, codexTurnId: turnId }
-              next.splice(index, 1, ...withoutSettledCodexEchoes(rows, [accepted]))
+              const matched = reconcileCodexEchoes(rows, [accepted])
+              const next = matched.history.slice()
+              next.splice(index, 1, ...matched.live)
               return { messages: { ...state.messages, [session.sessionId]: next } }
             })
           }
