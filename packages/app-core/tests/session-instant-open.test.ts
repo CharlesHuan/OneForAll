@@ -352,6 +352,54 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     expect(ids()).toContain('steer-2')
   })
 
+  it.each(['cache', 'replay', 'stream'])('merges rebuilt Codex assistant IDs after %s without dropping a second reply', async source => {
+    const sessionId = codexSession.sessionId
+    const turn = { turn: 1, nativeTurnId: 't' }
+    const records = [
+      { type: 'turn/start', data: turn },
+      { type: 'user/message', data: { id: 'item-0', source: { kind: 'user' }, content: [{ type: 'text', text: 'question' }] } },
+      { type: 'assistant/message', data: { turn: 1, codexTurnId: 't', step: 1, message: {
+        id: 'item-1', role: 'assistant', content: [{ type: 'text', text: 'answer' }],
+      } } },
+      { type: 'turn/end', data: { ...turn, reason: { kind: 'completed' } } },
+    ].map((entry, seq) => ({ type: 'event', event: { ...entry, seq, time: seq + 1 } }))
+    const history = foldHistory(records, sessionId)
+    const echo: ChatMessage = { kind: 'message', sessionId, role: 'assistant', id: 'live-a', text: 'answer', turn: 't', createdAt: 2 }
+    if (source === 'cache') {
+      useAppStore.setState({ messages: { [sessionId]: [history[0]!, echo] } })
+    }
+    codex.request.mockImplementation(async (method: string) => {
+      if (method === 'thread/read') return { thread: { id: 's-codex', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+      if (method === 'dsh/sessionHistory') return { header: { id: sessionId }, hasMore: true, records }
+      return {}
+    })
+    const store = useAppStore.getState
+    expect(await store().openSession(codexSession)).toBe(true)
+    const ids = () => store().messages[sessionId]!.map(row => row.id)
+    const replay = (id: string) => store().handleCodexFrame({
+      method: 'item/completed', params: {
+        turnId: 't', threadId: 's-codex', item: { type: 'agentMessage', id, status: 'completed', text: 'answer' },
+      },
+    })
+    if (source === 'stream') store().handleCodexFrame({
+      method: 'item/agentMessage/delta', params: { turnId: 't', threadId: 's-codex', itemId: 'live-a', delta: 'ans' },
+    })
+    if (source !== 'cache') replay('live-a')
+    expect(ids()).toEqual(['item-0', 'item-1'])
+    if (source !== 'cache') {
+      replay('live-b')
+      expect(ids()).toEqual(['item-0', 'item-1', 'live-b'])
+      replay('live-a')
+      expect(ids()).toEqual(['item-0', 'item-1', 'live-b'])
+    }
+    expect(mergeHistoryAndLive(history, [echo, { ...echo, id: 'live-b' }]).map(row => row.id)).toEqual(['item-0', 'item-1', 'live-b'])
+    expect(mergeHistoryAndLive(history, [{ ...echo, turn: 'other' }])).toHaveLength(3)
+    expect(mergeHistoryAndLive(history, [{ ...echo, images: [{ attachmentId: 'file' }] }])).toHaveLength(3)
+    expect(mergeHistoryAndLive(history, [{ ...echo, reasoning: 'extra' }])).toHaveLength(3)
+    expect(mergeHistoryAndLive(foldHistory(records.slice(0, -1), sessionId), [echo])).toContain(echo)
+    expect(mergeHistoryAndLive(history.slice(0, 1), [echo])).toContain(echo)
+  })
+
   it.each(['interrupted', 'error'])('retires the Codex echo if a turn ended with %s before any assistant output', kind => {
     const sessionId = codexSession.sessionId
     const turn = { turn: 1, nativeTurnId: 't' }

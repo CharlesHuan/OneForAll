@@ -241,33 +241,43 @@ export function codexLivePromptTurn(row: ChatItem): string | undefined {
   return row.codexTurnId ?? row.turn
 }
 
+function codexLiveMessageTurn(row: ChatItem): string | undefined {
+  if (row.kind === 'message' && row.role === 'assistant' && !row.streaming
+    && row.nativeSeq === undefined && row.nativeOrderSeq === undefined) return row.codexTurnId ?? row.turn
+  return codexLivePromptTurn(row)
+}
+
 /**
  * Codex can rebuild item IDs when reading a turn from disk. Require the
- * actual ordered prompt AND an authoritative end for its native turn.
- * A partial page or another steer in that turn cannot prove delivery.
+ * actual ordered message AND an authoritative end for its native turn.
+ * A partial page or another message in that turn cannot prove delivery.
  */
 export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatItem[]): ChatItem[] {
   const sessionId = history[0]?.sessionId
-  if (!sessionId?.startsWith('codex:') || !incoming.some(codexLivePromptTurn)) return incoming
+  if (!sessionId?.startsWith('codex:') || !incoming.some(codexLiveMessageTurn)) return incoming
   const completed = new Set<string>()
-  const prompts = new Map<string, ChatMessage>()
+  const ordered = new Map<string, ChatMessage>()
   for (const row of history) {
     if (row.kind !== 'message' || row.sessionId !== sessionId || !row.codexTurnId
       || (row.nativeSeq === undefined && row.nativeOrderSeq === undefined)) continue
-    if (row.role === 'user') prompts.set(row.id, row)
+    if (row.role === 'user' || row.role === 'assistant') ordered.set(row.id, row)
     if (row.turnEnd) completed.add(row.codexTurnId)
   }
-  if (!completed.size || !prompts.size) return incoming
+  if (!completed.size || !ordered.size) return incoming
   // A same-ID live row already accounts for that occurrence. Reserve it
   // before falling back to content, even when it arrives after a steer.
   const claimed = new Set(incoming.filter(row => row.sessionId === sessionId
-    && codexLivePromptTurn(row) && prompts.has(row.id)).map(row => row.id))
+    && codexLiveMessageTurn(row) && ordered.has(row.id)).map(row => row.id))
   return incoming.filter(row => {
-    const turn = codexLivePromptTurn(row)
+    const turn = codexLiveMessageTurn(row)
     // Keep exact IDs on the normal attachment enrichment path.
-    if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || prompts.has(row.id)) return true
-    for (const prompt of prompts.values()) {
-      if (prompt.codexTurnId !== turn || claimed.has(prompt.id)) continue
+    if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || ordered.has(row.id)) return true
+    for (const prompt of ordered.values()) {
+      if (prompt.codexTurnId !== turn || prompt.role !== row.role || claimed.has(prompt.id)) continue
+      // Codex disk reconstruction emits item-N IDs. Two distinct native
+      // assistant IDs may legitimately carry the same text in a single turn.
+      if (row.role === 'assistant' && (!prompt.turnEnd || !/^item-\d+$/u.test(prompt.id)
+        || /^item-\d+$/u.test(row.id) || prompt.reasoning !== row.reasoning || row.feedback || row.usage)) continue
       if (row.requestRpcId && prompt.requestRpcId) {
         if (row.requestRpcId !== prompt.requestRpcId) continue
       } else if (row.text !== prompt.text || (!row.text && !row.images?.length && !row.files?.length)

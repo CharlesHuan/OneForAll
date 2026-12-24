@@ -588,6 +588,10 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
+# Buildx records activity before starting a build. Keep HOME read-only.
+RuntimeDirectory={UNIT}-buildx
+RuntimeDirectoryMode=0700
+Environment=BUILDX_CONFIG=/run/{UNIT}-buildx
 ReadWritePaths={ROOT}
 StandardOutput=null
 StandardError=null
