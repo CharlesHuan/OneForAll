@@ -90,7 +90,12 @@ function applyNativeEvent(
     // Official shape: `error: { kind: 'error', error: LlmFailure }` and hook
     // interruptions carry `reason: { reason }` — dig into both.
     const detail = turnEndDetail(reasonData)
-    const settled: ChatItem[] = settleTurnItems(current, turn).map(item => item.turn === turn || (item.kind === 'message' && item.replyGroup === turn)
+    // A Codex turn can stop before producing an assistant row. Keep the
+    // native closing evidence on its prompt without assigning a reply group.
+    const nativeId = sessionId.startsWith('codex:') ? stringValue(event.data.nativeTurnId) : undefined
+    const settled: ChatItem[] = settleTurnItems(current, turn).map(item => item.turn === turn || (item.kind === 'message' && (
+      item.replyGroup === turn || (nativeId && item.role === 'user' && item.codexTurnId === nativeId)
+    ))
       ? { ...item, turnEnd: { reason, time: event.time, ...(detail === undefined ? {} : { detail }) } } : item)
     // User bubbles do not render turn-end state, and context/usage-only rows are hidden.
     // A turn with only those rows still needs a process row to carry the failure.

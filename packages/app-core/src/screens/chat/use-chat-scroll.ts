@@ -100,6 +100,7 @@ export function useChatScroll({
   const programmaticScrollUntilRef = useRef(0)
   const bottomSettleRetriesRef = useRef(0)
   const userScrollingRef = useRef(false)
+  const grewDuringGestureRef = useRef(false)
   const expandedAtHeightRef = useRef<number | undefined>(undefined)
   const hasTrailingScrollRef = useRef(false)
   const pendingScrollStreakRef = useRef(0)
@@ -625,6 +626,7 @@ export function useChatScroll({
     if (!sameSession || height > previous.height) {
       bottomSettleRetriesRef.current = 0
     }
+    if (userScrollingRef.current && sameSession && height > previous.height) grewDuringGestureRef.current = true
     listContentRef.current = { width, height }
     if (height > 0) {
       latestScrollMetricsRef.current = {
@@ -734,9 +736,13 @@ export function useChatScroll({
       programmaticScrollPendingRef.current = false
       bottomSettleRetriesRef.current = 0
     }
-    if (manual) {
-      pinToBottomRef.current = atBottom
-      initialPinRef.current = false
+    if (manual && !atBottom) {
+      // A final streaming delta can increase the distance while the finger
+      // stays still. Only actual upward movement should break that follow.
+      if (movingUp || !grewDuringGestureRef.current) {
+        pinToBottomRef.current = false
+        initialPinRef.current = false
+      }
     } else if (atBottom && !disclosureReadingRef.current && (following || contentOffset.y > prevOffset + 1)) {
       pinToBottomRef.current = true
       initialPinRef.current = false
@@ -752,7 +758,7 @@ export function useChatScroll({
     const topExpandThreshold = Math.max(TOP_EDGE_EXPAND_PX, layoutMeasurement.height * 0.9)
     // VirtualizedList can deliver several old offsets before the prepended
     // rows are measured. Only request another page after the geometry changes.
-    if (isTailSlicedRef.current && manual && movingUp && contentOffset.y <= topExpandThreshold
+    if (isTailSlicedRef.current && manual && movingUp && !atBottom && contentOffset.y <= topExpandThreshold
       && expandedAtHeightRef.current !== contentSize.height) {
       expandedAtHeightRef.current = contentSize.height
       expandTailWindow(false)
@@ -780,11 +786,16 @@ export function useChatScroll({
   }, [lastContentVersion, memoryKey])
 
   const finishListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    // Consume the last native offset as a user gesture. A scrollToEnd here
-    // would cancel a fling before Android delivers onMomentumScrollBegin.
     onListScroll(event)
     userScrollingRef.current = false
-  }, [onListScroll])
+    // Only catch up on content measured during the gesture. The native end
+    // event can still carry the old height. Momentum begin cancels this frame.
+    if (grewDuringGestureRef.current
+      && listContentRef.current.height - event.nativeEvent.layoutMeasurement.height - listOffsetRef.current > BOTTOM_EPSILON_PX) {
+      scheduleScrollToBottom()
+    }
+    grewDuringGestureRef.current = false
+  }, [onListScroll, scheduleScrollToBottom])
 
   const executeSearchScroll = useCallback((index: number, generation: number) => {
     if (scrollIntentGenerationRef.current !== generation || drawerOpenRef?.current) return
@@ -926,6 +937,7 @@ export function useChatScroll({
     restoringPosition.current = false
     disclosureReadingRef.current = false
     userScrollingRef.current = true
+    grewDuringGestureRef.current = false
     expandedAtHeightRef.current = undefined
     // At offset zero Android may never dispatch a smaller offset. Elsewhere
     // wait for the actual direction instead of prepending during a downward drag.
@@ -939,6 +951,7 @@ export function useChatScroll({
     cancelPendingScroll()
     disclosureReadingRef.current = false
     userScrollingRef.current = true
+    grewDuringGestureRef.current = false
   }, [cancelPendingScroll])
   return {
     listRef, displaySections, initialNumToRender: initialTailSize, maintainVisibleContentPosition, viewability, awayFromLatest, newContent,

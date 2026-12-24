@@ -302,6 +302,38 @@ describe('useChatScroll progressive tail expansion state machine', () => {
     expect(scrollToEnd).not.toHaveBeenCalled()
   })
 
+  it('keeps reading mode when a shrinking list clamps the offset to its new bottom', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(320))
+    state.onListContentSizeChange(400, 1000)
+    state.onListScroll(scrollAt(200, 1000))
+    state.onListContentSizeChange(400, 1400)
+    state.onListScroll(scrollAt(200))
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
+  it.each([1400, 1540])('catches the last stream delta at a stationary release (native height %i)', height => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1540)
+    state.onListDragEnd(scrollAt(600, height))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+  })
+
+  it('cancels a pending stream catch-up as soon as a fling begins', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1540)
+    state.onListDragEnd(scrollAt(600))
+    state.onMomentumScrollBegin()
+    state.onListMomentumEnd(scrollAt(270, 1540))
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
   it('prepends once per measured window, never repeatedly on the same scroll geometry', () => {
     const { state, render } = mountTranscript()
     state.onScrollBeginDrag()

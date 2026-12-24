@@ -258,7 +258,10 @@ export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatIte
     if (row.turnEnd) completed.add(row.codexTurnId)
   }
   if (!completed.size || !prompts.size) return incoming
-  const claimed = new Set<string>()
+  // A same-ID live row already accounts for that occurrence. Reserve it
+  // before falling back to content, even when it arrives after a steer.
+  const claimed = new Set(incoming.filter(row => row.sessionId === sessionId
+    && codexLivePromptTurn(row) && prompts.has(row.id)).map(row => row.id))
   return incoming.filter(row => {
     const turn = codexLivePromptTurn(row)
     // Keep exact IDs on the normal attachment enrichment path.
@@ -267,8 +270,14 @@ export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatIte
       if (prompt.codexTurnId !== turn || claimed.has(prompt.id)) continue
       if (row.requestRpcId && prompt.requestRpcId) {
         if (row.requestRpcId !== prompt.requestRpcId) continue
-      } else if (!row.text || row.text !== prompt.text || row.images?.length || row.files?.length
-        || prompt.images?.length || prompt.files?.length) continue
+      } else if (row.text !== prompt.text || (!row.text && !row.images?.length && !row.files?.length)
+        || !sameOptionalArray(row.files, prompt.files, sameChatFile)
+        || !sameOptionalArray(row.images, prompt.images, (a, b) => {
+          // Native history can add metadata to the same inline payload.
+          // A size, name or image count alone is not a matching identity.
+          if (a.uri && b.uri) return a.uri.startsWith('data:image/') && a.uri === b.uri
+          return !!a.attachmentId && a.attachmentId === b.attachmentId
+        })) continue
       // One occurrence in history can only account for one echo.
       claimed.add(prompt.id)
       return false

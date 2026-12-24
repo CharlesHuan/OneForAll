@@ -60,6 +60,8 @@ vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate
 
 import { useAppStore } from '../src/state/store'
 import { mergeHistoryAndLive } from '../src/state/message-helpers'
+import { foldHistory } from '../src/state/event-reducer'
+import { mergeCodexLive } from '../src/services/codex'
 
 const harnessSession: RemoteSession = {
   sessionId: 's-harness', backend: 'harness', updatedAt: 10, running: false, blank: false,
@@ -350,6 +352,30 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     expect(ids()).toContain('steer-2')
   })
 
+  it.each(['interrupted', 'error'])('retires the Codex echo if a turn ended with %s before any assistant output', kind => {
+    const sessionId = codexSession.sessionId
+    const turn = { turn: 1, nativeTurnId: 't' }
+    const events = [
+      { type: 'turn/start', data: turn },
+      { type: 'user/message', data: { id: 'q', source: { kind: 'user' }, content: [{ type: 'text', text: 'question' }] } },
+      { type: 'turn/end', data: { ...turn, reason: { kind } } },
+    ].map((entry, seq) => ({ event: { ...entry, seq, time: seq + 1 } }))
+    const echo: ChatMessage = {
+      kind: 'message', role: 'user', sessionId, id: 'live', turn: 't', text: 'question', createdAt: 2,
+    }
+    const rows = foldHistory(events, sessionId)
+    expect(mergeHistoryAndLive(rows, [echo])).toEqual(rows)
+    if (kind === 'error') expect(rows.at(-1)).toMatchObject({ role: 'assistant', turnEnd: { reason: 'failed' } })
+    const replay = { ...echo, id: 'q', images: [{ attachmentId: 'late' }] }
+    expect(mergeCodexLive(rows, [replay])[0]).toMatchObject({ id: 'q', images: replay.images })
+    const open = foldHistory(events.slice(0, -1), sessionId)
+    expect(mergeHistoryAndLive(open, [echo])).toContain(echo)
+    const mismatched = foldHistory([...events.slice(0, -1), {
+      event: { type: 'turn/end', seq: 3, time: 4, data: { turn: 2, nativeTurnId: 'other', reason: { kind } } },
+    }], sessionId)
+    expect(mergeHistoryAndLive(mismatched, [echo])).toContain(echo)
+  })
+
   it('requires the actual Codex prompt, not just a closed turn, to retire a live row', () => {
     const sessionId = codexSession.sessionId
     const input: ChatMessage = {
@@ -371,8 +397,18 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     expect(ids([input, reply], [{ ...echo, id: 'local:retry', sendState: 'failed' }])).toContain('local:retry')
     expect(ids([{ ...input, requestRpcId: 'first' }, reply], [{ ...echo, requestRpcId: 'second' }])).toContain('live-user')
     expect(ids([input, reply], [{ ...echo, images: [{ attachmentId: 'other' }] }])).toContain('live-user')
+    const uri = 'data:image/png;base64,AAAA'
+    const pictured = { ...input, text: '', images: [{ attachmentId: 'host', uri, sessionId }] }
+    const outgoing = { ...echo, text: '', images: [{ uri }] }
+    expect(ids([pictured, reply], [outgoing])).toEqual(['history-user', 'answer'])
+    expect(ids([pictured, reply], [{ ...outgoing, images: [{ uri: 'data:image/png;base64,AABB' }] }])).toContain('live-user')
+    // An exact live ID already accounts for this one historical prompt.
+    expect(ids([input, reply], [echo, { ...echo, id: input.id }])).toContain('live-user')
     expect(ids([input, reply], [{ ...echo, turn: 'turn-2' }])).toContain('live-user')
     expect(ids([input, { ...reply, turnEnd: undefined }], [echo])).toContain('live-user')
+    const pending = { ...echo, id: 'local:next', turn: undefined, codexTurnId: 'turn-2' }
+    expect(mergeCodexLive([pending], [echo])).toEqual([pending, echo])
+    expect(mergeCodexLive([pending], [{ ...echo, turn: 'turn-2' }])).toHaveLength(1)
   })
 
   it('settles stale pending approvals when reopening an idle ACP or Codex session', async () => {
