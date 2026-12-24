@@ -26,7 +26,7 @@ namespace EvaHubConnect
         static readonly string[] Poses = { "heart", "laptop", "phone", "chat", "key", "check", "alert", "sleep", "find", "down" };
         static readonly string[] Icons = { "laptop", "phone", "chat", "key", "list", "disk", "server", "paw", "folder", "folder-open",
             "trash", "search", "pc-online", "pc-recent", "pc-offline", "pc-paused", "pc-pending", "sun", "moon", "monitor" };
-        internal static readonly Rectangle Peek = new Rectangle(40, 176, 32, 19), Head = new Rectangle(74, 176, 32, 20),
+        internal static readonly Rectangle Peek = new Rectangle(40, 176, 32, 19), Sign = new Rectangle(168, 190, 16, 16),
             Word = new Rectangle(110, 190, 54, 9);
         internal static readonly Size Hamster = new Size(82, 85);
         static readonly Bitmap Sheet = Load();

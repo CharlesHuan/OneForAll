@@ -343,8 +343,8 @@ function withRemoteForegroundService(config) {
     return config
   })
 
-  // The margin is part of the picture: its 54 drawn pixels are the 108 dp canvas, so every density
-  // gets whole device pixels and the head stays inside Android's 66 dp safe circle.
+  // The margin is part of the picture: it is the whole 108 dp canvas, with the hamster and the OFA
+  // lettering inside Android's 66 dp safe circle.
   config = withFinalizedMod(config, ['android', async config => {
     const icons = path.join(config.modRequest.platformProjectRoot, 'app/src/main/res/mipmap-anydpi-v26')
     const launcher = `<?xml version="1.0" encoding="utf-8"?>

@@ -96,9 +96,10 @@ namespace EvaHubConnect
             var bmp = new Bitmap(32,32);
             using (var g = Graphics.FromImage(bmp))
             {
-                if (!Pixel.Draw(g, Pixel.Head, 0, 4, 1)) g.DrawIcon(ApplicationIcon, new Rectangle(0, 0, 32, 32));
+                // The 16 pixel program icon, twice as large. The light covers an ear, the letters stay readable.
+                if (!Pixel.Draw(g, Pixel.Sign, 0, 0, 2)) g.DrawIcon(ApplicationIcon, new Rectangle(0, 0, 32, 32));
                 // The task bar can be dark or light, whatever the window is.
-                Pixel.Box(g, new Rectangle(18, 18, 14, 14), 2, 1, Color.FromArgb(31, 31, 31), tone == "ok" ? Color.FromArgb(76, 195, 90)
+                Pixel.Box(g, new Rectangle(20, 0, 12, 12), 2, 1, Color.FromArgb(31, 31, 31), tone == "ok" ? Color.FromArgb(76, 195, 90)
                     : tone == "info" ? Color.FromArgb(98, 181, 255) : tone == "bad" ? Color.FromArgb(240, 82, 74) : Color.FromArgb(178, 178, 180));
             }
             return bmp;
