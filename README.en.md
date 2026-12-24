@@ -17,9 +17,9 @@
 
 <br />
 
-<a href="docs/chats.png"><img src="docs/chats.png" width="1000" alt="EVA Hub showing conversations from three computers and the full discussion about keyboard search"></a>
+<a href="docs/chats.png"><img src="docs/chats.png" width="1000" alt="The OneForAll web console showing conversations from three computers and the full discussion about keyboard search"></a>
 
-<sub>Three computers, five projects, twelve conversations. Find a thread and copy its handoff prompt. Live Hub UI with sample data.</sub>
+<sub>Three computers, five projects, twelve conversations. Find a thread and copy its handoff prompt. Live web console with sample data.</sub>
 
 </div>
 
@@ -27,7 +27,7 @@
 
 Last night you and Codex figured out how keyboard search should work. Today you’re on a different computer. All you remember is that pressing Esc was supposed to take you back to where you were reading.
 
-**OneForAll** saves the AI conversations you choose on your own server. Search for “reading position” to find the discussion above. Copy the handoff prompt to pick it up with another agent. Even if you lose access to the original account, you can still read the messages you uploaded to **EVA Hub**.
+**OneForAll** saves the AI conversations you choose on your own server. Search for “reading position” to find the discussion above. Copy the handoff prompt to pick it up with another agent. Even if you lose access to the original account, the messages you uploaded are still there to read in your own web console.
 
 - **Archive conversations.** Upload local sessions from Codex, Claude Code, Antigravity and other supported tools on Windows. Find them by device, project or keyword.
 - **Pick up where you left off.** Give another agent the context through MCP. From Android, connect to an online PC to open a workspace, continue a chat or respond to an approval request.
@@ -72,17 +72,17 @@ The agent can use `context_get` to find summaries and recent messages, then `cha
 Grant the PC remote control permission in the Hub. Enable remote access from the Windows tray and wait for the PC to come online. In **Servers and routes** on Android, enter the **relay address** from the installer. Sign in with your remote account and choose the PC and workspace.
 
 <p align="center">
-  <a href="docs/windows.png"><img src="docs/windows.png" width="68%" alt="EVA Hub for Windows with agent setup and chat upload tabs"></a>
-  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="The OFA hamster, server routes and optional ZeroTier settings on Android"></a>
+  <a href="docs/windows.png"><img src="docs/windows.png" width="68%" alt="The Windows client with agent setup and chat upload tabs"></a>
+  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="The pixel hamster, server routes and optional ZeroTier settings on the Android setup screen"></a>
 </p>
 
-<p align="center"><sub>Windows client 2.5.8 in offline preview mode (left) and the Android 0.6.9-clean.7 release running on an emulator (right).</sub></p>
+<p align="center"><sub>Windows client 2.5.10 in offline preview mode (left) and the Android setup screen in a browser preview (right).<br />The web console and both apps come in dark and light. They follow the system unless you choose one.</sub></p>
 
 ### Give each device only the permissions it needs
 
 A workstation can upload chats and accept remote connections. A second computer used for research might need only read access to chats. Vault search, live credential access and writes are separate permissions. Pause or revoke a device from the same page.
 
-<p align="center"><a href="docs/hub.png"><img src="docs/hub.png" width="840" alt="EVA Hub device permissions for memory, shared chats, credentials and remote control"></a></p>
+<p align="center"><a href="docs/hub.png"><img src="docs/hub.png" width="840" alt="Device permissions in the web console for memory, shared chats, credentials and remote control"></a></p>
 <p align="center"><sub>The running Hub console with sample devices, connection states and usage counts.</sub></p>
 
 ## Frequently asked questions
@@ -130,7 +130,7 @@ When moving between repositories, check the source and trust settings first. Imp
 
 | Topic | Start here |
 | --- | --- |
-| Web console, unified MCP endpoint and relay | [EVA Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
+| Web console, unified MCP endpoint and relay | [Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
 | PC permissions, workspaces and file transfers | [Windows client](tools/windows_client) · [Host](apps/host/README.md#local-policy) |
 | Android builds and connectivity | [Android](apps/android) · [Shared packages](packages) · [Build guide](docs/DEPLOY.md#android-build) |
 | Custom feeds, signing and release checks | [GitHub / Gitee / Gitea](docs/DEPLOY.md#publish-clients) · [Source export](docs/DEPLOY.md#export) |
@@ -149,3 +149,5 @@ The first run installs locked dependencies and rebuilds the Host dependency dire
 Mobile line reviews and inbox logic use [DSH Remote](https://github.com/liguobao/ds-harness-remote/tree/6824dfd150424836baed18084ff431b996478987/packages/app-core). Matching session edits to Git paths adapts [Happier’s repository reconciliation](https://github.com/happier-dev/happier/blob/aff2074abfd0087ed3a3da953ccee0d265a194fc/packages/protocol/src/sessionChanges/reconcileWithScmSnapshot.ts) under its [MIT license](licenses/Happier.txt).
 
 OneForAll retains the [MIT license](LICENSE) from [DSH Remote](https://github.com/liguobao/ds-harness-remote), the [Host attribution](apps/host/LICENSE-remote), and the DS-Bot [license](packages/app-core/src/vendor/ds-bot/LICENSE) and [notice](packages/app-core/src/vendor/ds-bot/NOTICE). Third-party components have their own terms. See the [ZeroTier plugin notes](apps/android/plugins/eva-zerotier/README.md) and [third-party licenses](licenses/).
+
+Most line icons come from [Pixelarticons](https://github.com/halfmage/pixelarticons) ([MIT](licenses/Pixelarticons.txt)). Titles use the [Ark Pixel Font](https://github.com/TakWolf/ark-pixel-font) ([OFL 1.1](licenses/Ark-Pixel-Font.txt)).
