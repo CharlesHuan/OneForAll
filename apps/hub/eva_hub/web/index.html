@@ -6,6 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <title>EVA Hub · 统一控制中心</title>
 <link rel="stylesheet" href="/style.css">
+<script defer src="/markdown.js"></script>
 <script defer src="/app.js"></script>
 </head>
 <body>
@@ -24,14 +25,14 @@
       </svg>
       <div>
         <strong>EVA Hub</strong>
-        <span>设备授权 · 共享对话 · 服务器密码库</span>
+        <span>设备授权 · 共享对话 · 密码库</span>
       </div>
     </div>
     <nav id="nav" class="tabs" hidden aria-label="主导航">
       <a href="#devices" id="tab-devices" aria-current="page">设备网络 <span id="badge-pending" class="badge warn" hidden>0</span></a>
       <a href="#remote" id="tab-remote">远程管理</a>
       <a href="#chats" id="tab-chats">共享对话 <span id="badge-chats" class="badge">0</span></a>
-      <a href="#vault" id="tab-vault">密码凭据库 <span id="badge-vault" class="badge">0</span></a>
+      <a href="#vault" id="tab-vault">密码库 <span id="badge-vault" class="badge">0</span></a>
       <a href="#audit" id="tab-audit">安全审计与接入</a>
     </nav>
     <div class="top-actions">
@@ -53,14 +54,14 @@
   <!-- 首次初始化管理口令 -->
   <section id="setup-view" class="center-box card" hidden>
     <h1>初始化 EVA Hub</h1>
-    <p class="sub">首次启动，请设置管理员口令（使用 scrypt 在服务器上保存校验值，不会上传或明文存储）。</p>
+    <p class="sub">首次启动，请设置管理口令。服务器只保存校验值，不保存口令原文。</p>
     <form id="setup-form">
       <label class="field">
-        <span>管理员口令（至少 6 位）</span>
+        <span>管理口令（至少 6 位）</span>
         <input id="setup-code" type="password" required minlength="6" maxlength="256" autocomplete="new-password">
       </label>
       <label class="field">
-        <span>确认管理口令</span>
+        <span>再输入一次</span>
         <input id="setup-code2" type="password" required minlength="6" maxlength="256" autocomplete="new-password">
       </label>
       <p id="setup-error" class="err-msg" role="alert"></p>
@@ -71,27 +72,25 @@
   <!-- 登录页 -->
   <section id="login-view" class="center-box card" hidden>
     <h1>登录 EVA Hub</h1>
-    <p class="sub">统一管理跨电脑设备授权、完整共享对话与服务器加密密码库。</p>
+    <p class="sub">管理设备授权、共享对话和密码库。</p>
     <form id="login-form">
       <label class="field">
-        <span>管理授权码</span>
+        <span>管理口令</span>
         <input id="login-code" type="password" required maxlength="256" autocomplete="current-password">
       </label>
       <p id="login-error" class="err-msg" role="alert"></p>
-      <button id="btn-login" type="submit" class="primary full">登录管理台</button>
+      <button id="btn-login" type="submit" class="primary full">登录</button>
     </form>
   </section>
 
   <!-- 主工作区 -->
   <div id="workspace" hidden>
-    <div id="toast" role="status" hidden></div>
-
     <!-- ==================== TAB 1: 设备网络 ==================== -->
     <section id="view-devices" class="page-wrap">
       <div class="page-head">
         <div>
-          <h1>设备网络（ZeroTier 管理模式）</h1>
-          <p class="sub">所有电脑的 Codex、Claude、Antigravity、DSH 共用单一统一 MCP 入口；可一键暂停/恢复或精细控制每台设备权限。</p>
+          <h1>设备网络</h1>
+          <p class="sub">所有电脑上的 Codex、Claude、Antigravity、DSH 共用一个 MCP 入口。每台设备的权限可以单独设置，也可以随时暂停。</p>
         </div>
         <div class="btn-group">
           <button id="btn-onboard" type="button" class="primary">客户端下载</button>
@@ -115,7 +114,7 @@
           <input id="device-search" type="search" class="search-input" placeholder="搜索设备名、别名、IP、编号或 Agent">
         </div>
         <div id="list-active" class="device-grid"></div>
-        <div id="devices-empty" class="empty-box" hidden>没有匹配的已接入设备。点击右上角「+ 新增设备」即可立即生成统一 MCP Token。</div>
+        <div id="devices-empty" class="empty-box" hidden></div>
       </div>
 
       <details id="history-devices-wrap" class="card fold" hidden>
@@ -266,6 +265,7 @@
           <div id="chat-reader-body" hidden>
             <div class="stage-head">
               <div class="stage-head-inner">
+                <button id="chats-back" type="button" class="sm back-btn">‹ 返回列表</button>
                 <div class="stage-crumb-row">
                   <div id="reader-crumb" class="stage-crumb"></div>
                   <div id="reader-badges" class="reader-badges"></div>
@@ -275,6 +275,7 @@
                   <div class="reader-tabs">
                     <button id="rtab-full" type="button" class="rtab">对话正文 <span id="rtab-msg-cnt"></span></button>
                     <button id="rtab-summary" type="button" class="rtab active">索引与摘要</button>
+                    <button id="btn-raw-text" type="button" class="ghost sm" title="在排版和原始文本之间切换">显示原文</button>
                   </div>
                   <div class="reader-actions">
                     <a id="btn-open-codex" class="codex-open-link" hidden>在 Codex 打开 ↗</a>
@@ -306,8 +307,8 @@
     <section id="view-vault" class="page-wrap" hidden>
       <div class="page-head">
         <div>
-          <h1>服务器共享密码凭据库</h1>
-          <p class="sub">仅 AES-256-GCM 加密存储于 服务端数据目录 · 客户端不保存离线密码库 · 授权设备按条实时读取并全程审计。</p>
+          <h1>密码库</h1>
+          <p class="sub">凭据用 AES-256-GCM 加密，只存在这台服务器上。获准的设备按条实时读取，每次读取都有审计记录。</p>
         </div>
         <div class="btn-group">
           <button id="btn-vault-verify" type="button">校验恢复的密文</button>
@@ -320,8 +321,8 @@
 
       <div class="vault-toolbar card">
         <input id="vault-q" type="search" class="search-input grow" placeholder="按名称、别名、项目、账号或域名搜索…">
-        <select id="vault-cat"><option value="">全部分类</option></select>
-        <select id="vault-policy">
+        <select id="vault-cat" aria-label="分类"><option value="">全部分类</option></select>
+        <select id="vault-policy" aria-label="访问策略">
           <option value="">全部策略</option>
           <option value="device_read">授权设备可直读</option>
           <option value="scoped">按项目临时授权</option>
@@ -333,8 +334,12 @@
       </div>
 
       <div class="vault-split">
-        <div id="vault-list" class="vault-list"></div>
+        <div class="vault-side">
+          <div id="vault-list" class="vault-list"></div>
+          <div id="vault-more" class="list-more" hidden></div>
+        </div>
         <div id="vault-detail-card" class="card vault-detail">
+          <button id="vault-back" type="button" class="sm back-btn">‹ 返回列表</button>
           <div id="vault-detail-empty" class="empty-box">选择一条凭据查看元数据、解密密码、历史版本与设备读取审计记录。</div>
           <div id="vault-detail-body" hidden></div>
         </div>
@@ -383,8 +388,8 @@
         </div>
 
         <div class="card">
-          <h2>修改管理员口令</h2>
-          <p class="sub">口令使用 scrypt 哈希存储于服务器，不会同步至其他设备。</p>
+          <h2>修改管理口令</h2>
+          <p class="sub">服务器只保存校验值，不会同步到其他设备。</p>
           <form id="pw-form" class="stack-form">
             <label class="field"><span>当前管理口令</span><input id="pw-cur" type="password" required></label>
             <label class="field"><span>新管理口令（至少 6 位）</span><input id="pw-new" type="password" required minlength="6"></label>
@@ -398,22 +403,26 @@
         <div class="section-head">
           <h2>实时安全审计流水</h2>
           <div class="btn-group">
-            <select id="audit-cat">
+            <select id="audit-cat" aria-label="事件类型">
               <option value="">全部事件</option>
               <option value="vault">密码库访问与变更</option>
               <option value="device">设备审批/暂停/撤销</option>
-              <option value="remote">EVA Remote 远程管理</option>
-              <option value="release">客户端发布源配置</option>
-              <option value="mcp">MCP 权限拦截</option>
-              <option value="auth">管理台登录</option>
+              <option value="chat">共享对话删改</option>
+              <option value="memory">记忆读写</option>
+              <option value="remote">远程管理</option>
+              <option value="release">发布与更新</option>
+              <option value="mcp">工具调用被拦截</option>
+              <option value="auth">登录与口令</option>
             </select>
           </div>
         </div>
         <div id="audit-table" class="audit-list"></div>
+        <div id="audit-more" class="list-more" hidden></div>
       </div>
     </section>
   </div>
 </main>
+<div id="toast" role="status" hidden></div>
 
 <!-- 服务器更新与客户端首次下载使用独立的权限和状态。 -->
 <dialog id="dlg-hub-update" class="modal" aria-labelledby="hub-update-title">
@@ -612,7 +621,7 @@
       <p id="prov-err" class="err-msg"></p>
       <div class="modal-actions">
         <button type="button" id="prov-cancel">取消</button>
-        <button type="submit" class="primary">创建并生成 Token</button>
+        <button type="submit" id="prov-submit" class="primary">创建并生成 Token</button>
       </div>
     </div>
     <div id="prov-result-area" hidden>
@@ -634,7 +643,7 @@
 <dialog id="dlg-relay-account" class="modal" aria-labelledby="relay-account-title">
   <form id="relay-account-form" method="dialog">
     <h2 id="relay-account-title">设置手机登录账号</h2>
-    <p class="sub">在手机端使用此账号登录内置中继。EVA Hub 管理员口令保持不变。</p>
+    <p class="sub">在手机端使用此账号登录内置中继。EVA Hub 的管理口令保持不变。</p>
     <label class="field"><span>登录账号</span><input id="relay-login" type="text" required maxlength="254" autocomplete="username" spellcheck="false"></label>
     <label class="field"><span>密码（至少 12 个字符）</span><input id="relay-password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
     <label class="field"><span>确认密码</span><input id="relay-password-again" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
@@ -749,7 +758,7 @@
 <!-- 弹窗：新建 / 编辑密码凭据 -->
 <dialog id="dlg-vault" class="modal wide">
   <form id="vault-form">
-    <h2 id="vf-title">新建密码凭据</h2>
+    <h2 id="vf-title">新建凭据</h2>
     <input type="hidden" id="vf-id">
     <input type="hidden" id="vf-ver">
     <div class="form-grid">
@@ -768,7 +777,7 @@
       </label>
     </div>
     <p class="sub" id="vf-scoped-help" hidden>填项目名和小写 HTTPS 地址，可带端口，不含路径。保存后在详情中按设备授权。查询 GitHub Actions 时，项目填 owner/repo，目标填 https://api.github.com:443，在 API Token 栏填写仅有该仓库 Actions 读取权限的令牌。</p>
-    <label class="field" id="vf-confirm-policy" hidden><span>取消按需授权将改变设备可见范围，请再次输入管理员口令</span><input id="vf-passcode" type="password" autocomplete="off"></label>
+    <label class="field" id="vf-confirm-policy" hidden><span>取消按需授权将改变设备可见范围，请再次输入管理口令</span><input id="vf-passcode" type="password" autocomplete="off"></label>
     <label class="field"><span>中文俗称 / 检索别名（逗号分隔）</span><input id="vf-aliases" placeholder="如：项目服务, 订阅访问码"></label>
     <div class="form-grid">
       <label class="field"><span>验证状态</span>
@@ -813,7 +822,7 @@
       <label class="field"><span>有效期（分钟）</span><input id="vg-minutes" type="number" min="1" max="60" value="10"></label>
       <p id="vg-hint" class="sub"></p>
     </div>
-    <label class="field"><span>再次输入管理员口令</span><input id="vg-passcode" type="password" required autocomplete="off"></label>
+    <label class="field"><span>再次输入管理口令</span><input id="vg-passcode" type="password" required autocomplete="off"></label>
     <p id="vg-error" class="err-msg" role="alert"></p>
     <div class="modal-actions"><button type="button" id="vg-cancel">取消</button><button type="submit" class="primary" id="vg-submit">确认授权</button></div>
   </form>
@@ -836,7 +845,7 @@
 <!-- 弹窗：设备对话同步状态与双模式提示词 -->
 <dialog id="dlg-sync" class="modal wide">
   <h2>多设备对话同步状态与一键同步</h2>
-  <p class="sub">Windows 电脑可直接打开 <code>EVA-Hub-Connect.exe</code> 切到「对话选择与一键同步」页勾选任意本地对话点一下同步；也可以复制下方提示词发给任意 Agent 直接同步。</p>
+  <p class="sub">Windows 电脑可直接打开 <code>EVA-Hub-Connect.exe</code> 切到「本地对话 · 上传」页，勾选要同步的对话后点「一键上传选中对话」；也可以复制下方提示词发给任意 Agent 直接同步。</p>
   <div id="sync-status-list" class="compact-list"></div>
   <div class="secret-box">
     <div class="secret-box-head">

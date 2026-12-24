@@ -213,7 +213,8 @@ def list_audit(
     limit: int = 80,
     offset: int = 0,
 ) -> dict[str, Any]:
-    limit = max(1, min(int(limit), 200))
+    # write_audit keeps 5000 events, so this is the whole log.
+    limit = max(1, min(int(limit), 5000))
     offset = max(0, int(offset))
     clauses = []
     params: list[Any] = []

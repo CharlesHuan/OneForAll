@@ -28,6 +28,10 @@ const SCOPE_DEFS = [
   ['vault_write', '密码库写入更新', '新增/更新服务器加密凭据（保留历史）'],
   ['remote_control', '远程控制授权 (EVA Remote)', '允许设备接收远程控制配置，远程使用 Codex / Antigravity'],
 ];
+const SCOPE_SHORT = {
+  memory: '读记忆', memory_write: '写记忆', chat_read: '读对话', chat_write: '传对话',
+  vault_catalog: '查密码目录', vault_read: '读密码', vault_write: '改密码', remote_control: '远控',
+};
 const SOURCE_NAMES = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude Code', dsh: 'DSH', other: '其他' };
 const POLICY_META = {
   device_read: { label: '授权设备可直读', cls: 'ok' },
@@ -45,17 +49,43 @@ const STATUS_NAMES = {
   denied: '已拒绝', revoked: '已永久撤销', expired: '已过期',
 };
 
+// An approved device is described by when it was last seen, the others by their status.
+const ONLINE_META = { online: ['在线', 'ok'], recent: ['30 分钟内在线', ''], offline: ['离线', 'muted'] };
+const LIST_PAGE = 100;
+
 const SYNC_STATUS_LABELS = {
   ok: '已同步', partial: '部分同步', missing: '本机无记录', never: '未上报', error: '同步失败',
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let activeMcpClient = 'antigravity';
 
+// The server answers devices and agents in English. These answers can reach an administrator as well.
+const ERROR_TEXT = {
+  'Invalid device name.': '设备名只能包含中英文、数字、空格、点、下划线和短横线，最多 64 个字符。',
+  'Select at least one permission scope.': '请至少勾选一项权限。',
+  'At least one scope must be enabled.': '请至少保留一项权限，或改用「暂停访问」。',
+  'Device not found.': '找不到这台设备，请刷新后重试。',
+  'Vault entry not found.': '找不到这条凭据，可能已被删除。',
+  'Target version not found.': '找不到这个历史版本，请刷新后重试。',
+  'Entry name is required.': '请填写名称。',
+  'Chat not found.': '找不到这条对话，可能已被删除。',
+  conflict: '内容刚被其他操作修改过，请刷新后重试。',
+  version_conflict: '这条凭据刚被其他操作修改过，请关闭窗口，重新打开后再编辑。',
+  'rate limit exceeded': '操作过于频繁，请稍后再试。',
+  'invalid origin or ui header': '请直接打开控制台地址，不要通过其他网页跳转。',
+  'already initialized': '管理口令已经设置过，请刷新页面后登录。',
+  'Use localhost or configure EVA_HUB_ADMIN_CODE_FILE.': '请在服务器本机通过 localhost 设置，或配置 EVA_HUB_ADMIN_CODE_FILE。',
+  'rows must be a JSON array': '内容必须是 JSON 数组，或包含 rows 数组的对象。',
+  'internal error': '服务器内部出错，请查看 Hub 日志。',
+};
+
 let state = {
   overview: null,
   devices: [],
   deviceSnapshot: '',
   deviceDrafts: new Map(),
+  deviceOpen: new Set(),
+  chatRaw: false,
   chatFilter: { q: '', projectId: '', device: '', source: '', completeness: '', archived: 'all' },
   chatTree: null,
   folderOpenState: new Map(),   // key: `${device}::${folderName}` -> boolean
@@ -66,39 +96,65 @@ let state = {
   chatNextSeq: null,
   chatLoadedMsgs: [],
   vaultSelectedId: '',
+  vaultItems: [],
+  vaultHide: null,
+  vaultHideAt: 0,
   vaultRevealTimer: null,
+  auditItems: [],
+  tokenSaved: true,
+  tokenPending: false,
   confirmAction: null,
   toastTimer: null,
 };
 
+const topDialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
+
 function showToast(msg, bad = false) {
   const t = $('toast');
+  // An open dialog covers the rest of the page, so the message has to be inside it.
+  (topDialog() || document.body).append(t);
   t.textContent = msg;
   t.className = bad ? 'bad' : '';
   t.hidden = false;
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
 }
+// The sign-in page already says that the session has expired.
+function showError(err, what = '') {
+  if (err?.status !== 401) showToast(what + (err?.message || err), true);
+}
+document.addEventListener('close', event => {
+  if (event.target.contains($('toast'))) document.body.append($('toast'));
+  // Its content waits for the next sign-in, so nothing is cleared.
+  if (event.target === held.dialog) event.stopPropagation();
+}, true);
 
 async function api(path, body = {}, opts = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeout || 15000);
   try {
-    const resp = await fetch(path, {
-      method: opts.method || 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', 'X-EVA-UI': '1' },
-      body: opts.method === 'GET' ? undefined : JSON.stringify(body),
-    });
+    let resp;
+    try {
+      resp = await fetch(path, {
+        method: opts.method || 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json', 'X-EVA-UI': '1' },
+        body: opts.method === 'GET' ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new Error(ctrl.signal.aborted ? 'EVA Hub 没有及时响应，请稍后重试。' : '连不上 EVA Hub，请检查网络后重试。');
+    }
     if (resp.status === 401 && !opts.allow401) {
-      enterAuthScreen('login');
-      throw new Error('401');
+      const err = new Error('登录已过期，请重新登录。');
+      err.status = 401;
+      enterAuthScreen('login', err.message);
+      throw err;
     }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      const err = new Error(data.error || `HTTP ${resp.status}`);
+      const err = new Error(ERROR_TEXT[data.error] || data.error || `服务器返回错误 ${resp.status}，请稍后重试。`);
       err.status = resp.status;
       throw err;
     }
@@ -135,30 +191,117 @@ $('cf-ok').onclick = async () => {
   try {
     await fn();
   } catch (err) {
-    if (err?.message !== '401') showToast('操作失败：' + (err?.message || err), true);
+    showError(err, '操作失败：');
   }
 };
 
-function clearVaultReveal() {
-  clearTimeout(state.vaultRevealTimer);
-  state.vaultRevealTimer = null;
+/* Escape closes a dialog at once. Ask first while it holds something that would be lost.
+ * A question without text means that the dialog cannot be closed right now. */
+const formStart = new WeakMap();
+const formValues = form => JSON.stringify([...form.elements].map(f => f.type === 'checkbox' ? f.checked : f.value));
+function openForm(dialog) {
+  const form = dialog.querySelector('form');
+  dialog.showModal();
+  formStart.set(form, formValues(form));
+}
+const closeQuestions = new Map();
+function askBeforeClosing(dialog, event) {
+  const question = closeQuestions.get(dialog)?.();
+  if (!question) return;
+  event.preventDefault();
+  if (question.length) askConfirm(...question, true, () => dialog.close());
+}
+// The page listens, because the focus can be outside of the dialog, for example after its button is gone.
+document.addEventListener('keydown', event => {
+  const dialog = topDialog();
+  if (event.key !== 'Escape' || event.isComposing || !dialog) return;
+  if (dialog !== $('dlg-confirm')) return askBeforeClosing(dialog, event);
+  // Left to the browser, one Escape may close the question together with the dialog it is about.
+  event.preventDefault();
+  $('cf-cancel').click();
+});
+const formChanged = dialog => {
+  const form = dialog.querySelector('form');
+  return formStart.get(form) !== formValues(form) && ['放弃已填写的内容？', '关闭后，窗口里还没保存的内容不会保留。'];
+};
+for (const form of document.querySelectorAll('dialog form')) {
+  const dialog = form.closest('dialog');
+  closeQuestions.set(dialog, () => formChanged(dialog));
+  dialog.addEventListener('cancel', event => { if (event.target === dialog) askBeforeClosing(dialog, event); });
 }
 
-function enterAuthScreen(mode) {
+/* The page keeps a decrypted secret only while it is on screen, and for 30 seconds at most. */
+const REVEAL_MS = 30000;
+let vaultRevealSeq = 0;
+function clearVaultReveal() {
+  ++vaultRevealSeq;
+  clearTimeout(state.vaultRevealTimer);
+  state.vaultRevealTimer = null;
+  const hide = state.vaultHide;
+  state.vaultHide = null;
+  if (hide) hide();
+}
+// Browsers slow down the timers of a page in the background.
+document.addEventListener('visibilitychange', () => {
+  if (state.vaultHide && Date.now() >= state.vaultHideAt) clearVaultReveal();
+});
+
+/* The session can end while somebody fills in a form, or before a new token has been copied. Nothing of it stays
+ * in the page then: the texts wait here for the next sign-in, for ten minutes at most. */
+const HOLD_MS = 600000;
+const held = { dialog: null, texts: new Map(), until: 0, timer: null };
+function holdForm(dialog) {
+  for (const field of dialog.querySelectorAll('textarea, input:not([type=checkbox], [type=radio], [type=file])')) {
+    if (field.value) held.texts.set(field, field.value);
+    field.value = '';
+  }
+  held.dialog = dialog;
+  held.until = Date.now() + HOLD_MS;
+  clearTimeout(held.timer);
+  held.timer = setTimeout(dropHeldForm, HOLD_MS);
+}
+function dropHeldForm() {
+  const { dialog } = held;
+  const note = state.tokenSaved ? '没保存的内容已超过 10 分钟，已经清除。'
+    : '没复制的 Token 已超过 10 分钟，已经清除。请撤销刚创建的设备，再重新创建。';
+  clearTimeout(held.timer);
+  held.dialog = null;
+  held.texts.clear();
+  // It has been closed long ago. Now it is cleaned up as usual.
+  dialog.dispatchEvent(new Event('close'));
+  $('login-error').textContent = note;
+  return note;
+}
+function returnHeldForm() {
+  const { dialog } = held;
+  if (!dialog) return;
+  // The timers of a sleeping computer are late.
+  if (Date.now() >= held.until) return showToast(dropHeldForm(), true);
+  clearTimeout(held.timer);
+  held.dialog = null;
+  for (const [field, text] of held.texts) field.value = text;
+  held.texts.clear();
+  dialog.querySelector('.err-msg')?.replaceChildren();
+  dialog.showModal();
+  showToast(state.tokenSaved ? '刚才填写的内容还在，可以继续。' : '新设备的 Token 还没有复制，请先保存。');
+}
+
+function enterAuthScreen(mode, note = '') {
   clearVaultReveal();
+  clearVaultDetail();
   nodeJobs.clear();
   state.confirmAction = null;
-  $('dlg-confirm').close();
-  $('dlg-handoff').close();
-  $('dlg-hub-update').close();
-  $('dlg-release-config').close();
-  $('dlg-onboard').close();
-  $('dlg-relay-account').close();
-  $('dlg-relay-rename').close();
-  $('dlg-remote-provision').close();
-  $('dlg-route').close();
-  $('dlg-node').close();
-  $('dlg-mobile-pair').close();
+  // A typed passcode never waits for the next sign-in.
+  $('vf-passcode').value = $('vg-passcode').value = '';
+  const dialogs = [...document.querySelectorAll('dialog[open]')];
+  const forms = dialogs.filter(dialog => dialog !== $('dlg-confirm'));
+  if (note && forms.length === 1 && closeQuestions.get(forms[0])?.()) holdForm(forms[0]);
+  if (note && held.dialog) note += '没保存的内容会保留 10 分钟。';
+  for (const dialog of dialogs) dialog.close();
+  $('pw-form').reset();
+  $('pw-msg').textContent = '';
+  $('toast').hidden = true;
+  $('login-error').textContent = note;
   $('loading-box').hidden = true;
   $('workspace').hidden = true;
   $('nav').hidden = true;
@@ -182,6 +325,7 @@ function enterWorkspace() {
   $('clock-status').hidden = false;
   switchTab();
   if (pendingHubUpdate()) openHubUpdate();
+  returnHeldForm();
 }
 
 /* ==================== Bootstrap & Auth ==================== */
@@ -235,7 +379,8 @@ $('login-form').addEventListener('submit', async e => {
     $('login-code').value = '';
     enterWorkspace();
   } catch (err) {
-    $('login-error').textContent = err.status === 429 ? '尝试过于频繁，请稍后再试。' : '管理授权码不正确。';
+    $('login-error').textContent = err.status === 401 ? '管理口令不正确。' :
+      err.status === 429 ? '尝试过于频繁，请稍后再试。' : err.message;
     $('login-code').select();
   } finally {
     $('btn-login').disabled = false;
@@ -243,8 +388,13 @@ $('login-form').addEventListener('submit', async e => {
 });
 
 $('btn-logout').onclick = async () => {
-  try { await api('/api/logout', {}, { allow401: true }); } catch {}
-  enterAuthScreen('login');
+  try {
+    await api('/api/logout', {}, { allow401: true });
+  } catch (err) {
+    if (err.status !== 401) return showToast('没有退出成功，登录仍然有效。' + err.message, true);
+  }
+  // Loading the page again also removes everything the console has shown from memory.
+  location.reload();
 };
 
 /* ==================== Tabs & Overview ==================== */
@@ -287,7 +437,7 @@ async function loadOverview() {
     renderEndpoints(ov);
     populateVaultCategories(ov.default_categories || [], ov.vault.categories || []);
   } catch (err) {
-    if (err.message !== '401') showToast('状态刷新失败：' + err.message, true);
+    showError(err, '状态刷新失败：');
   }
 }
 
@@ -307,9 +457,9 @@ function renderKpis(ov) {
   };
   const memState = memoryStatus(ov.memory_bridge);
   $('kpi-row').replaceChildren(
-    kpi('已接入设备', ov.devices.approved, `在线 ${ov.devices.online} · 已暂停 ${ov.devices.paused} · 待审批 ${ov.devices.pending}`),
+    kpi('已接入设备', ov.devices.approved + ov.devices.paused, `在线 ${ov.devices.online} · 已暂停 ${ov.devices.paused} · 待审批 ${ov.devices.pending}`),
     kpi('共享对话总数', ov.chats.all || 0, `有正文 ${ov.chats.full || 0} · 索引摘要 ${ov.chats.summary || 0}`),
-    kpi('服务器密码库条目', ov.vault.active_entries || 0, `含密文 ${ov.vault.with_secret || 0} · 直读 ${ov.vault.policies?.device_read || 0} · 仅管理员 ${ov.vault.policies?.proxy_only || 0}`),
+    kpi('密码库条目', ov.vault.active_entries || 0, `含密文 ${ov.vault.with_secret || 0} · 直读 ${ov.vault.policies?.device_read || 0} · 仅管理员 ${ov.vault.policies?.proxy_only || 0}`),
     kpi('统一 MCP 网关', '运行中', memState)
   );
 }
@@ -380,14 +530,32 @@ function renderScopeMatrix(container, scopes, onChange, withSelectAll = false) {
   return { getChecked };
 }
 
+/* A refresh builds the lists again. Give the focus back to the same control of the same entry. */
+function keepFocus(box, render) {
+  const active = document.activeElement;
+  const entry = active?.closest?.('[data-key]');
+  const controls = node => [...node.querySelectorAll('button,input,select,summary,a[href]')];
+  const index = entry && box.contains(entry) ? controls(entry).indexOf(active) : -1;
+  render();
+  if (index < 0 || box.contains(document.activeElement)) return;
+  const next = [...box.querySelectorAll('[data-key]')].find(node => node.dataset.key === entry.dataset.key);
+  const control = next && controls(next)[index];
+  if (control?.tagName === active.tagName) control.focus({ preventScroll: true });
+}
+
 function buildDeviceCard(d) {
   const card = el('article', `dev-card ${d.status}`);
+  card.dataset.key = d.id;
   const top = el('div', 'dev-top');
   const left = el('div');
   const titleRow = el('div', 'dev-title-row');
-  titleRow.append(el('span', `dot ${d.online_state}`), el('h3', '', d.display_name));
+  const dot = el('span', `dot ${d.online_state}`);
+  dot.setAttribute('aria-hidden', 'true');
+  titleRow.append(dot, el('h3', '', d.display_name));
   if (d.alias && d.alias !== d.name) titleRow.append(el('span', 'pill muted', d.name));
-  const stPill = el('span', 'pill ' + (d.status === 'approved' ? 'ok' : d.status === 'paused' || d.status === 'pending' ? 'warn' : 'muted'), STATUS_NAMES[d.status] || d.status);
+  const [stText, stClass] = d.status === 'approved' && ONLINE_META[d.online_state] ||
+    [STATUS_NAMES[d.status] || d.status, d.status === 'approved' ? 'ok' : d.status === 'paused' || d.status === 'pending' ? 'warn' : 'muted'];
+  const stPill = el('span', 'pill ' + stClass, stText);
   titleRow.append(stPill);
   left.append(titleRow);
   if (d.note) left.append(el('p', 'sub', d.note));
@@ -412,7 +580,7 @@ function buildDeviceCard(d) {
   else agentWrap.append(el('span', 'muted-inline', '等待 Agent 接入'));
   addFact('已识别 Agent', '', agentWrap);
   card.append(facts);
-  if (d.status !== 'pending') card.append(remoteStatus(d));
+  if (d.status !== 'pending') card.append(remoteStatus(d, true));
 
   if (d.status === 'pending' && d.replaces_id) {
     const mergeTip = el('div', 'callout ok');
@@ -425,14 +593,28 @@ function buildDeviceCard(d) {
 
   const key = `${d.id}:${d.rev}`;
   const draft = state.deviceDrafts.get(key) || { scopes: { ...d.scopes }, alias: d.alias || '', note: d.note || '' };
-  const scopeWrap = el('div');
+  // Somebody has to choose the permissions of a new device. Those of the others open on demand.
+  const isNew = d.status === 'pending';
+  const scopeWrap = el('details', 'dev-scopes');
+  scopeWrap.open = isNew || state.deviceOpen.has(d.id);
+  scopeWrap.ontoggle = () => state.deviceOpen[scopeWrap.open ? 'add' : 'delete'](d.id);
+  const scopeSummary = el('summary');
+  const scopeTags = el('span', 'agent-tags');
+  const granted = Object.keys(SCOPE_SHORT).filter(name => d.scopes[name]);
+  if (isNew) scopeTags.append(el('span', 'muted-inline', '勾选后点「批准接入」'));
+  else if (granted.length) scopeTags.append(...granted.map(name => el('span', 'agent-tag', SCOPE_SHORT[name])));
+  else scopeTags.append(el('span', 'muted-inline', '未开启任何权限'));
+  const unsaved = el('span', 'pill warn', '有未保存的修改');
+  scopeSummary.append(el('strong', '', isNew ? '选择权限' : '权限与备注'), scopeTags, unsaved);
   const scopeBox = el('div', 'scope-grid');
-  scopeWrap.append(scopeBox);
+  scopeWrap.append(scopeSummary, scopeBox);
   const saveBtn = el('button', 'primary', d.status === 'pending' ? (d.replaces_id ? '批准并合并旧记录' : '批准接入') : '保存权限与备注');
 
   const metaRow = el('div', 'dev-meta-edit');
   const aliasIn = el('input'); aliasIn.type = 'text'; aliasIn.placeholder = '中文别名（如：主力开发机）'; aliasIn.value = draft.alias;
+  aliasIn.setAttribute('aria-label', '中文别名');
   const noteIn = el('input'); noteIn.type = 'text'; noteIn.placeholder = '设备备注（可选）'; noteIn.value = draft.note;
+  noteIn.setAttribute('aria-label', '设备备注');
   metaRow.append(aliasIn, noteIn);
 
   const syncDirty = (curScopes) => {
@@ -445,13 +627,14 @@ function buildDeviceCard(d) {
       SCOPE_DEFS.some(([k]) => !!d.scopes[k] !== !!curScopes[k]);
     const canDisableRemote = d.status === 'approved' && d.scopes.remote_control && Object.values(d.scopes).filter(Boolean).length === 1;
     saveBtn.disabled = (!hasScope && !canDisableRemote) || !changed;
+    unsaved.hidden = isNew || !changed;
   };
   const matrix = renderScopeMatrix(scopeBox, draft.scopes, syncDirty, true);
   aliasIn.oninput = noteIn.oninput = () => syncDirty(matrix.getChecked());
   syncDirty(matrix.getChecked());
 
+  scopeWrap.append(metaRow);
   card.append(scopeWrap);
-  card.append(metaRow);
 
   const foot = el('div', 'dev-foot');
   const infoText = el('small', 'muted-inline', `创建于 ${fmtTime(d.created_at)} · 更新于 ${fmtTime(d.updated_at)}`);
@@ -479,7 +662,8 @@ function buildDeviceCard(d) {
     const latest = state.deviceDrafts.get(key) || { scopes: matrix.getChecked(), alias: aliasIn.value, note: noteIn.value };
     decideDevice(d, 'approve', latest.scopes, latest.alias, latest.note);
   };
-  btns.append(saveBtn);
+  if (isNew) btns.append(saveBtn);
+  else metaRow.append(saveBtn);
   foot.append(infoText, btns);
   card.append(foot);
 
@@ -498,7 +682,7 @@ async function decideDevice(d, action, scopes = null, alias = null, note = null)
     showToast(action === 'pause' ? '已暂停设备访问（立即生效）' : action === 'resume' ? '已恢复设备启用' : '设备授权已更新');
     await Promise.all([loadDevices(true), loadOverview()]);
   } catch (err) {
-    showToast('操作失败：' + err.message, true);
+    showError(err, '操作失败：');
     loadDevices(true);
   }
 }
@@ -512,6 +696,8 @@ function filterDeviceCards() {
     if (ok) visible++;
   }
   $('devices-empty').hidden = visible > 0;
+  $('devices-empty').textContent = q ? '没有匹配的设备，换个关键词试试。' :
+    '还没有接入设备。点上方「客户端下载」给新电脑安装客户端，或点「后台直签 Token」手动添加。';
 }
 $('device-search').oninput = filterDeviceCards;
 
@@ -537,36 +723,40 @@ async function loadDevices(force = false) {
     $('cnt-active').textContent = String(active.length);
     $('cnt-history').textContent = String(history.length);
 
-    if (pending.length) $('list-pending').replaceChildren(...pending.map(buildDeviceCard));
-    else $('list-pending').replaceChildren(el('div', 'empty-box', '暂无待审批设备。新电脑运行接入脚本后将自动出现在这里。'));
+    keepFocus($('view-devices'), () => {
+      if (pending.length) $('list-pending').replaceChildren(...pending.map(buildDeviceCard));
+      else $('list-pending').replaceChildren(el('div', 'empty-box', '暂无待审批设备。新电脑运行接入脚本后将自动出现在这里。'));
 
-    $('list-active').replaceChildren(...active.map(buildDeviceCard));
-    filterDeviceCards();
+      $('list-active').replaceChildren(...active.map(buildDeviceCard));
+      filterDeviceCards();
 
-    $('history-devices-wrap').hidden = !history.length;
-    $('list-history').replaceChildren(...history.map(d => {
-      const row = el('div', 'compact-row');
-      const left = el('div');
-      left.append(el('strong', '', d.display_name), el('small', 'sub', `${fmtId(d.id)} · ${d.apply_ip} · ${fmtTime(d.updated_at)}`));
-      const right = el('div', 'btn-group');
-      right.append(el('span', 'pill muted', STATUS_NAMES[d.status] || d.status));
-      const delBtn = el('button', 'ghost sm', '移除');
-      delBtn.onclick = async () => {
-        try {
-          await api('/api/admin/devices/delete', { id: d.id });
-          state.deviceSnapshot = '';
-          showToast('已清理历史记录');
-          loadDevices(true);
-        } catch (err) {
-          showToast('清理失败：' + err.message, true);
-        }
-      };
-      right.append(delBtn);
-      row.append(left, right);
-      return row;
-    }));
+      $('history-devices-wrap').hidden = !history.length;
+      $('list-history').replaceChildren(...history.map(d => {
+        const row = el('div', 'compact-row');
+        row.dataset.key = d.id;
+        const left = el('div');
+        left.append(el('strong', '', d.display_name), el('small', 'sub', `${fmtId(d.id)} · ${d.apply_ip} · ${fmtTime(d.updated_at)}`));
+        const right = el('div', 'btn-group');
+        right.append(el('span', 'pill muted', STATUS_NAMES[d.status] || d.status));
+        const delBtn = el('button', 'ghost sm', '移除');
+        delBtn.onclick = async () => {
+          try {
+            await api('/api/admin/devices/delete', { id: d.id });
+            state.deviceSnapshot = '';
+            showToast('已清理历史记录');
+            await loadDevices(true);
+            $('history-devices-wrap').querySelector('summary').focus();
+          } catch (err) {
+            showError(err, '清理失败：');
+          }
+        };
+        right.append(delBtn);
+        row.append(left, right);
+        return row;
+      }));
+    });
   } catch (err) {
-    if (err.message !== '401') showToast('加载设备失败：' + err.message, true);
+    showError(err, '加载设备失败：');
   }
 }
 $('btn-refresh-devices').onclick = () => { loadDevices(true); loadOverview(); };
@@ -585,12 +775,28 @@ $('btn-provision').onclick = () => {
     vault_catalog: true, vault_read: true, vault_write: false,
     remote_control: false,
   });
-  $('dlg-provision').showModal();
+  openForm($('dlg-provision'));
 };
-$('prov-cancel').onclick = $('prov-done').onclick = () => $('dlg-provision').close();
+$('prov-cancel').onclick = () => $('dlg-provision').close();
+const tokenQuestion = () => !state.tokenSaved &&
+  ['还没有复制 Token，确定关闭？', 'Token 只显示这一次。关闭后无法再查看，只能撤销这台设备后重新创建。'];
+$('prov-done').onclick = () => {
+  const question = tokenQuestion();
+  if (question) askConfirm(...question, true, () => $('dlg-provision').close());
+  else $('dlg-provision').close();
+};
+closeQuestions.set($('dlg-provision'), () => state.tokenPending ? [] :
+  $('prov-result-area').hidden ? formChanged($('dlg-provision')) : tokenQuestion());
+$('dlg-provision').onclose = () => {
+  state.tokenSaved = true;
+  $('prov-token-out').value = $('prov-cfg-out').value = '';
+};
 $('provision-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('prov-err').textContent = '';
+  // The answer holds the only copy of the token. Until then the form neither closes nor asks for a second one.
+  const waiting = on => { state.tokenPending = $('prov-submit').disabled = $('prov-cancel').disabled = on; };
+  waiting(true);
   try {
     const res = await api('/api/admin/devices/provision', {
       name: $('prov-name').value.trim(),
@@ -599,6 +805,7 @@ $('provision-form').addEventListener('submit', async e => {
       scopes: provMatrix.getChecked(),
     });
     const url = preferredMcp(state.overview);
+    state.tokenSaved = false;
     $('prov-token-out').value = res.token;
     $('prov-cfg-out').value = JSON.stringify({
       mcpServers: {
@@ -613,15 +820,29 @@ $('provision-form').addEventListener('submit', async e => {
     }, null, 2);
     $('prov-input-area').hidden = true;
     $('prov-result-area').hidden = false;
+    $('prov-copy-token').focus();
+    // The session has ended in the meantime, so the token waits for the next sign-in as well.
+    if (!$('dlg-provision').open) holdForm($('dlg-provision'));
     state.deviceSnapshot = '';
     loadDevices(true);
     loadOverview();
   } catch (err) {
     $('prov-err').textContent = err.message;
+  } finally {
+    waiting(false);
   }
 });
-$('prov-copy-token').onclick = () => copyText($('prov-token-out').value, '已复制统一 Token');
-$('prov-copy-cfg').onclick = () => copyText($('prov-cfg-out').value, '已复制统一 MCP 配置');
+const copyToken = async (field, message) => {
+  if (await copyText(field.value, message)) state.tokenSaved = true;
+  else { field.focus(); field.select(); }
+};
+$('prov-copy-token').onclick = () => copyToken($('prov-token-out'), '已复制统一 Token');
+$('prov-copy-cfg').onclick = () => copyToken($('prov-cfg-out'), '已复制统一 MCP 配置');
+// Copied by hand, it is saved only if all of it was selected.
+$('prov-result-area').addEventListener('copy', ({ target }) => {
+  const token = $('prov-token-out').value;
+  if (token && target.value?.slice(target.selectionStart, target.selectionEnd).includes(token)) state.tokenSaved = true;
+});
 
 /* ==================== EVA Remote ==================== */
 const REMOTE_STATES = {
@@ -633,7 +854,7 @@ const REMOTE_MODES = {
   none: '无服务', windows_service: 'Windows 服务', user_daemon: '用户守护进程', legacy_harness: '旧版 Harness',
 };
 
-function remoteStatus(d) {
+function remoteStatus(d, brief = false) {
   const r = d.remote || {};
   const [label, color] = REMOTE_STATES[r.state] || REMOTE_STATES.disabled;
   const box = el('div', 'remote-status');
@@ -642,12 +863,12 @@ function remoteStatus(d) {
   if (r.installed || r.last_heartbeat) head.append(el('span', '', REMOTE_MODES[r.service_mode] || '无服务'));
   if (r.last_heartbeat) head.append(el('span', 'muted-inline', '最近心跳 ' + fmtTime(r.last_heartbeat)));
   box.append(head);
-  if (r.last_heartbeat || r.installed || r.client_version || r.remote_version) {
+  if (!brief && (r.last_heartbeat || r.installed || r.client_version || r.remote_version)) {
     const facts = el('dl', 'dev-facts');
     const updates = { idle: '空闲', downloading: '下载中', updating: '更新中', failed: '失败', pending: '等待中' };
     const update = updates[r.update_state] || r.update_state || '—';
     for (const [title, value] of [
-      ['Client / Remote 版本', `${r.client_version || '—'} / ${r.remote_version || '—'}`],
+      ['客户端 / 远控引擎版本', `${r.client_version || '—'} / ${r.remote_version || '—'}`],
       [['disabled', 'offline'].includes(r.state) ? '上次线路' : '当前线路', r.active_route_label || r.active_route_id || '未连接'],
       ['已连接客户端 / 运行任务', `${r.connected_clients || 0} / ${r.active_tasks || 0}`],
       ['更新状态', `${update} · ${r.can_update ? '允许更新' : '暂缓更新'}`],
@@ -700,6 +921,7 @@ function openMobilePair(deviceId, origins) {
 
 function remoteDevice(d, relay, origins) {
   const card = el('article', 'dev-card ' + d.status);
+  card.dataset.key = 'device:' + d.id;
   const top = el('div', 'dev-top');
   const title = el('div', 'dev-title-row');
   title.append(el('h3', '', d.display_name), el('code', 'dev-id', fmtId(d.id)));
@@ -735,7 +957,7 @@ function remoteDevice(d, relay, origins) {
           await api('/api/admin/remote/relay/auto-provision', { device_id: d.id, realm_id: relay.realm_id });
           showToast('已下发内置中继授权，设备将在下次拉取配置时领取，10 分钟内有效。');
         } catch (err) {
-          if (err.message !== '401') showToast(err.message, true);
+          showError(err);
         } finally {
           authorize.disabled = false;
         }
@@ -762,6 +984,7 @@ function remoteDevice(d, relay, origins) {
 
 function relayDeviceRow(device) {
   const row = el('tr');
+  row.dataset.key = 'relay:' + device.device_id;
   const name = el('td');
   name.append(el('strong', '', device.name), el('code', 'muted-inline', device.device_id));
   const role = device.role === 'host' ? '主机' : '客户端';
@@ -776,7 +999,7 @@ function relayDeviceRow(device) {
     $('relay-rename-id').textContent = device.device_id;
     $('relay-name').value = device.name;
     $('relay-rename-error').textContent = '';
-    $('dlg-relay-rename').showModal();
+    openForm($('dlg-relay-rename'));
     $('relay-name').select();
   };
   const revoke = el('button', 'danger sm', '撤销');
@@ -830,7 +1053,7 @@ function renderRelay(relay, routes) {
     $('relay-account-error').textContent = '';
     $('relay-account-title').textContent = $('btn-relay-account').textContent;
     checkRelayAccount();
-    $('dlg-relay-account').showModal();
+    openForm($('dlg-relay-account'));
   };
 }
 
@@ -903,6 +1126,7 @@ $('relay-rename-form').onsubmit = async e => {
 
 function routeRow(route, managed) {
   const row = el('div', 'remote-route');
+  row.dataset.key = 'route:' + route.id;
   const title = el('div', 'dev-title-row');
   const kind = [...$('route-kind').options].find(option => option.value === route.kind);
   title.append(el('strong', '', route.name), el('span', 'pill', kind?.text || route.kind),
@@ -942,7 +1166,7 @@ function routeRow(route, managed) {
 
 $('node-add').onclick = () => {
   $('node-error').textContent = '';
-  $('dlg-node').showModal();
+  openForm($('dlg-node'));
 };
 $('node-cancel').onclick = () => $('dlg-node').close();
 $('dlg-node').onclose = () => $('node-form').reset();
@@ -1074,6 +1298,7 @@ function nodeUpdatePanel(node) {
 
 function nodeRow(node) {
   const row = el('div', 'remote-route');
+  row.dataset.key = 'node:' + node.realm_id;
   const info = el('div');
   const labels = {ok: '已同步', inactive: '未启用', pending: '同步中', retry: '同步失败，等待重试'};
   info.append(el('strong', '', node.name), el('p', 'sub', node.endpoint),
@@ -1090,7 +1315,7 @@ function nodeRow(node) {
   sync.onclick = async () => {
     sync.disabled = true;
     try { await submit('sync'); }
-    catch (error) { showToast(error.message, true); }
+    catch (error) { showError(error); }
     finally { sync.disabled = false; }
   };
   const renew = el('button', 'sm', '重新签发');
@@ -1099,7 +1324,7 @@ function nodeRow(node) {
   remove.onclick = () => askConfirm('移除中继节点？', '撤销该节点上的电脑授权并删除相关线路。保留节点运行环境，再次配对前需在节点本机解绑。', true, async () => {
     try { await submit('remove'); }
     catch (error) {
-      if (error.message === '401') throw error;
+      if (error.status === 401) throw error;
       askConfirm('无法确认远端撤销，是否仅忘记本地记录？',
         '仅在节点已自行解绑或永久销毁时使用。仍在运行的节点可能继续允许远控。临时断网请取消，待节点恢复后重试。', true, async () => {
           const endpoint = window.prompt('请完整输入该节点的地址，确认已在节点本机解除授权。\n' + node.endpoint);
@@ -1123,36 +1348,39 @@ let remoteLoadSeq = 0;
 async function loadRemote() {
   const seq = ++remoteLoadSeq;
   try {
-    const { devices, routes, relay, nodes = [], routes_managed: managed } = await api('/api/admin/remote/overview');
+    const data = await api('/api/admin/remote/overview');
     if (seq !== remoteLoadSeq || $('view-remote').hidden || $('workspace').hidden) return;
-    const active = devices.filter(d => d.status === 'approved' || d.status === 'paused');
-    const enabled = active.filter(d => d.status === 'approved' && d.scopes.remote_control);
-    const online = enabled.filter(d => ['online', 'busy'].includes(d.remote?.state));
-    const installed = active.filter(d => d.remote?.installed);
-    const live = routes.filter(r => r.enabled);
-    if (relay) relay.hasRoute = live.some(r => r.realm_id === relay.realm_id);
-    renderRelay(relay, routes);
-    $('node-panel').hidden = managed && !nodes.length;
-    $('node-add').hidden = managed;
-    for (const id of nodeJobs.keys()) {
-      if (!nodes.some(n => n.realm_id === id)) nodeJobs.delete(id);
-    }
-    $('node-list').replaceChildren(...nodes.map(nodeRow));
-    $('btn-new-route').hidden = managed;
-    if (managed) $('btn-relay-route').hidden = true;
-    $('route-realm').defaultValue = relay?.realm_id || 'remote';
-    $('remote-summary').textContent = `已开启 ${enabled.length} 台 · 已安装 ${installed.length} 台 · 在线 ${online.length} 台 · 已启用线路 ${live.length} 条`;
-    $('remote-realms').replaceChildren(...[...new Set(live.map(r => r.realm_id))].map(realm => new Option(realm, realm)));
-    if ($('dlg-remote-provision').open) checkProvisionRealm();
-    const empty = managed ? '请在外部配置文件中添加线路后重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
-    $('remote-routes').replaceChildren(...(routes.length ? routes.map(route => routeRow(route, managed)) :
-      [el('div', 'empty-box', empty)]));
-    const origins = live.filter(r => r.realm_id === relay?.realm_id);
-    $('remote-devices').replaceChildren(...(active.length ? active.map(d => remoteDevice(d, relay, origins)) :
-      [el('div', 'empty-box', '暂无已接入设备。请先在「设备网络」中批准设备申请。')]));
+    keepFocus($('view-remote'), () => renderRemote(data));
   } catch (err) {
-    if (err.message !== '401') showToast('读取远程状态失败：' + err.message, true);
+    showError(err, '读取远程状态失败：');
   }
+}
+function renderRemote({ devices, routes, relay, nodes = [], routes_managed: managed }) {
+  const active = devices.filter(d => d.status === 'approved' || d.status === 'paused');
+  const enabled = active.filter(d => d.status === 'approved' && d.scopes.remote_control);
+  const online = enabled.filter(d => ['online', 'busy'].includes(d.remote?.state));
+  const installed = active.filter(d => d.remote?.installed);
+  const live = routes.filter(r => r.enabled);
+  if (relay) relay.hasRoute = live.some(r => r.realm_id === relay.realm_id);
+  renderRelay(relay, routes);
+  $('node-panel').hidden = managed && !nodes.length;
+  $('node-add').hidden = managed;
+  for (const id of nodeJobs.keys()) {
+    if (!nodes.some(n => n.realm_id === id)) nodeJobs.delete(id);
+  }
+  $('node-list').replaceChildren(...nodes.map(nodeRow));
+  $('btn-new-route').hidden = managed;
+  if (managed) $('btn-relay-route').hidden = true;
+  $('route-realm').defaultValue = relay?.realm_id || 'remote';
+  $('remote-summary').textContent = `已开启 ${enabled.length} 台 · 已安装 ${installed.length} 台 · 在线 ${online.length} 台 · 已启用线路 ${live.length} 条`;
+  $('remote-realms').replaceChildren(...[...new Set(live.map(r => r.realm_id))].map(realm => new Option(realm, realm)));
+  if ($('dlg-remote-provision').open) checkProvisionRealm();
+  const empty = managed ? '请在外部配置文件中添加线路后重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
+  $('remote-routes').replaceChildren(...(routes.length ? routes.map(route => routeRow(route, managed)) :
+    [el('div', 'empty-box', empty)]));
+  const origins = live.filter(r => r.realm_id === relay?.realm_id);
+  $('remote-devices').replaceChildren(...(active.length ? active.map(d => remoteDevice(d, relay, origins)) :
+    [el('div', 'empty-box', '暂无已接入设备。请先在「设备网络」中批准设备申请。')]));
 }
 $('btn-refresh-remote').onclick = loadRemote;
 
@@ -1170,7 +1398,7 @@ function openRoute(route = {}) {
   $('route-allow-http').checked = route.allow_http ?? false;
   $('route-ca').value = route.ca_pem || '';
   $('route-notes').value = route.notes || '';
-  $('dlg-route').showModal();
+  openForm($('dlg-route'));
 }
 $('btn-new-route').onclick = () => openRoute();
 $('route-cancel').onclick = () => $('dlg-route').close();
@@ -1213,7 +1441,7 @@ function openRemoteProvision(d, builtInRealm) {
   $('remote-prov-realm').value = [...$('remote-realms').options].find(o => o.value !== builtInRealm)?.value || $('remote-realms').options[0]?.value || '';
   checkProvisionRealm();
   $('remote-prov-error').textContent = '';
-  $('dlg-remote-provision').showModal();
+  openForm($('dlg-remote-provision'));
 }
 $('remote-prov-cancel').onclick = () => $('dlg-remote-provision').close();
 $('dlg-remote-provision').onclose = () => $('remote-prov-form').reset();
@@ -1284,9 +1512,45 @@ function compactRelativeTime(ts) {
   return full.slice(0, 4) === fmtTime(nowSec).slice(0, 4) ? full.slice(5) : full;
 }
 
+/* On a phone the list and the text take turns, on a wider screen both are visible. So what an answer may change depends on
+ * what is open, not on which of the two is in front. And an answer brings the text to the front only if somebody has
+ * chosen it and has not gone back to the list since. */
+const TEXTS = { chats: 'chat-reader-body', vault: 'vault-detail-body' };
+const listScroll = {}, chosen = {};
+const isVisible = id => $(id).getClientRects().length > 0;
+function chooseEntry(view) {
+  if (!$('view-' + view).classList.contains('reading')) listScroll[view] = window.scrollY;
+  chosen[view] = true;
+}
+function showReading(view) {
+  if (chosen[view]) $('view-' + view).classList.add('reading');
+  chosen[view] = false;
+  if (isVisible(view + '-back')) window.scrollTo(0, 0);
+}
+function showList(view) {
+  const box = $('view-' + view);
+  chosen[view] = false;
+  if (!box.classList.contains('reading')) return;
+  const narrow = isVisible(view + '-back');
+  box.classList.remove('reading');
+  if (!narrow) return;
+  window.scrollTo(0, listScroll[view] || 0);
+  box.querySelector('.selected button, button.selected')?.focus({ preventScroll: true });
+}
+// Once both are visible, the open text is in front as well. It stays there when the window gets narrow again.
+window.addEventListener('resize', () => {
+  for (const [view, text] of Object.entries(TEXTS)) {
+    if (!$(text).hidden && getComputedStyle($(view + '-back')).display === 'none') $('view-' + view).classList.add('reading');
+  }
+});
+$('chats-back').onclick = () => showList('chats');
+$('vault-back').onclick = () => { clearVaultReveal(); showList('vault'); };
+
 function clearChatReader() {
+  ++chatOpenSeq;
+  showList('chats');
   $('btn-link-project').disabled = true;
-  state.chatSelectedKey = '';
+  selectChatRow('');
   state.chatDetail = null;
   state.chatLoadedMsgs = [];
   state.chatNextSeq = null;
@@ -1393,7 +1657,7 @@ async function loadChats() {
     $('sync-warn-dot').hidden = !hasSyncWarn;
   } catch (err) {
     if (mySeq !== chatLoadSeq) return;
-    if (err.message !== '401') showToast('加载对话目录失败：' + err.message, true);
+    showError(err, '加载对话目录失败：');
   }
 }
 
@@ -1500,6 +1764,7 @@ function renderCodexFolderTree(folders, total) {
 
       for (const item of visible) {
         const itemWrap = el('div', 'thread-item' + (item.chat_key === state.chatSelectedKey ? ' selected' : ''));
+        itemWrap.dataset.key = item.chat_key;
         const row = el('button', 'thread-row');
         row.type = 'button';
         const top = el('div', 'thread-top');
@@ -1567,12 +1832,20 @@ function updateFolderDatalist(folders) {
   dl.replaceChildren(...names.map(n => { const o = el('option'); o.value = n; return o; }));
 }
 
-async function openChatReader(chatKey, startSeq = 1) {
-  const prevKey = state.chatSelectedKey;
-  const mySeq = ++chatOpenSeq;
+function selectChatRow(chatKey) {
   state.chatSelectedKey = chatKey;
-  state.chatLoadedMsgs = [];
-  state.chatNextSeq = null;
+  for (const row of $('codex-folder-tree').querySelectorAll('.thread-item')) row.classList.toggle('selected', row.dataset.key === chatKey);
+}
+
+/** Somebody has chosen a conversation. An answer that needs it once more calls readChat. */
+function openChatReader(chatKey, startSeq = 1) {
+  chooseEntry('chats');
+  return readChat(chatKey, startSeq);
+}
+
+async function readChat(chatKey, startSeq = 1) {
+  const mySeq = ++chatOpenSeq;
+  selectChatRow(chatKey);
   try {
     const detail = await api('/api/admin/chats/get', { chat_key: chatKey, mode: 'full', start_seq: startSeq, limit: 60 });
     if (mySeq !== chatOpenSeq) return;
@@ -1587,6 +1860,7 @@ async function openChatReader(chatKey, startSeq = 1) {
 
     $('chat-reader-empty').hidden = true;
     $('chat-reader-body').hidden = false;
+    showReading('chats');
 
     const folderLabel = (detail.project || '').trim() || '未归类';
     $('reader-crumb').replaceChildren(
@@ -1626,7 +1900,6 @@ async function openChatReader(chatKey, startSeq = 1) {
     renderSummaryPane(detail);
     renderMessagesPane();
     switchReaderTab(detail.completeness === 'full' ? 'full' : 'summary');
-    if (state.chatTree) renderCodexFolderTree(state.chatTree.folders || [], state.chatTree.total || 0);
   } catch (err) {
     if (mySeq !== chatOpenSeq) return;
     if (err.status === 404) {
@@ -1636,21 +1909,48 @@ async function openChatReader(chatKey, startSeq = 1) {
       loadChats();
       loadOverview();
     } else {
-      state.chatSelectedKey = prevKey;
-      if (err.message !== '401') showToast('读取对话失败：' + err.message, true);
+      const expected = chosen.chats || isVisible(TEXTS.chats);
+      chosen.chats = false;
+      // The conversation on the right is still the one before, so the list marks that one.
+      selectChatRow(state.chatDetail?.chat_key || '');
+      if (expected) showError(err, '读取对话失败：');
     }
   }
+}
+
+/* What people typed and what tools printed stays as it is. Agents answer in Markdown. */
+function messageText(text, formatted = true) {
+  try {
+    if (formatted && !state.chatRaw && text.length <= MARKDOWN_LIMIT) {
+      const box = el('div', 'msg-content md');
+      box.append(renderMarkdown(text));
+      return box;
+    }
+  } catch { /* The plain text below is always complete, even if markdown.js could not be loaded. */ }
+  return el('pre', 'msg-content', text);
+}
+$('btn-raw-text').onclick = () => {
+  state.chatRaw = !state.chatRaw;
+  $('btn-raw-text').textContent = state.chatRaw ? '显示排版' : '显示原文';
+  if (!state.chatDetail) return;
+  renderSummaryPane(state.chatDetail);
+  renderMessagesPane();
+};
+if (typeof renderMarkdown === 'undefined') {
+  $('btn-raw-text').textContent = '刷新恢复排版';
+  $('btn-raw-text').title = '排版没有加载，下面是完整的原文';
+  $('btn-raw-text').onclick = () => location.reload();
 }
 
 function renderSummaryPane(detail) {
   const pane = $('reader-summary-pane');
   const cards = [];
   const sCard = el('div', 'summary-card');
-  sCard.append(el('h3', '', '结构化摘要'), el('pre', 'summary-pre', detail.summary || '（该对话暂无摘要，可切换至「对话正文」查看或由 Agent 补充摘要）'));
+  sCard.append(el('h3', '', '结构化摘要'), messageText(detail.summary || '（该对话暂无摘要，可切换至「对话正文」查看或由 Agent 补充摘要）'));
   cards.push(sCard);
   if (detail.handoff_notes) {
     const hCard = el('div', 'summary-card');
-    hCard.append(el('h3', '', '跨设备交接说明'), el('pre', 'summary-pre', detail.handoff_notes));
+    hCard.append(el('h3', '', '跨设备交接说明'), messageText(detail.handoff_notes));
     cards.push(hCard);
   }
   const mCard = el('div', 'summary-card');
@@ -1674,7 +1974,7 @@ function renderMessagesPane() {
       const head = el('div', 'msg-head');
       const roleLabel = { user: '用户', assistant: '助手', system: '系统', tool: '工具' }[m.role] || m.role;
       head.append(el('span', '', `#${m.seq} · ${roleLabel}${m.author ? ' (' + m.author + ')' : ''}`), el('span', '', m.created_at ? fmtTime(m.created_at) : ''));
-      b.append(head, el('pre', 'msg-content', m.content));
+      b.append(head, messageText(m.content, m.role === 'assistant'));
       return b;
     }));
   }
@@ -1695,21 +1995,22 @@ $('btn-load-more-msgs').onclick = async () => {
   if (!state.chatDetail || !state.chatNextSeq) return;
   const detail = state.chatDetail;
   const next = state.chatNextSeq;
+  const current = () => detail === state.chatDetail && next === state.chatNextSeq && state.chatSelectedKey === detail.chat_key;
   try {
     const res = await api('/api/admin/chats/get', {
       chat_key: detail.chat_key, mode: 'full', start_seq: next, limit: 60,
     });
-    if (detail !== state.chatDetail || next !== state.chatNextSeq) return;
+    if (!current()) return;
     if (res.snapshot_revision !== detail.snapshot_revision || res.message_count !== detail.message_count ||
         res.synced_at !== detail.synced_at || res.updated_at !== detail.updated_at) {
-      showToast('对话已更新，正在重新加载。');
-      return openChatReader(detail.chat_key);
+      if (isVisible(TEXTS.chats)) showToast('对话已更新，正在重新加载。');
+      return readChat(detail.chat_key);
     }
     state.chatLoadedMsgs.push(...(res.messages || []));
     state.chatNextSeq = res.pagination?.next_seq || null;
     renderMessagesPane();
   } catch (err) {
-    showToast('加载更多消息失败：' + err.message, true);
+    if (current() && isVisible(TEXTS.chats)) showError(err, '加载更多消息失败：');
   }
 };
 
@@ -1754,7 +2055,7 @@ function openHandoff() {
   project.disabled = !current.project;
   project.setCustomValidity('');
   $('handoff-copy').disabled = false;
-  $('dlg-handoff').showModal();
+  openForm($('dlg-handoff'));
 }
 
 async function copyHandoff(keys, query, project) {
@@ -1810,34 +2111,35 @@ $('btn-link-project').onclick = () => {
       showToast(id ? '分组已关联项目' : '已解除关联');
       if (state.chatFilter.projectId) state.chatFilter.projectId = id;
       await loadChats();
-      await openChatReader(chat.chat_key);
-    } catch (err) { showToast(err.message, true); }
+      if (state.chatSelectedKey === chat.chat_key) await readChat(chat.chat_key);
+    } catch (err) { showError(err); }
   };
-  $('dlg-link-project').showModal();
+  openForm($('dlg-link-project'));
 };
 
 $('btn-move-folder').onclick = () => {
   if (!state.chatDetail) return;
   $('folder-input').value = state.chatDetail.project || '';
-  $('dlg-folder').showModal();
+  openForm($('dlg-folder'));
   $('folder-input').focus();
 };
 $('folder-cancel').onclick = () => $('dlg-folder').close();
 $('folder-form').addEventListener('submit', async e => {
   e.preventDefault();
-  if (!state.chatDetail) return;
+  const key = state.chatDetail?.chat_key;
+  if (!key) return;
   try {
     await api('/api/admin/chats/action', {
       action: 'move_folder',
-      chat_key: state.chatDetail.chat_key,
+      chat_key: key,
       project: $('folder-input').value.trim(),
     });
     $('dlg-folder').close();
     showToast('已更新所属文件夹');
     await loadChats();
-    await openChatReader(state.chatDetail.chat_key);
+    if (state.chatSelectedKey === key) await readChat(key);
   } catch (err) {
-    showToast('更新文件夹失败：' + err.message, true);
+    showError(err, '更新文件夹失败：');
   }
 });
 
@@ -1915,14 +2217,15 @@ function confirmDeleteFolder(folder) {
 
 $('btn-archive-chat').onclick = async () => {
   if (!state.chatDetail) return;
+  const key = state.chatDetail.chat_key;
   const act = state.chatDetail.archived ? 'unarchive' : 'archive';
   try {
-    await api('/api/admin/chats/action', { action: act, chat_key: state.chatDetail.chat_key });
+    await api('/api/admin/chats/action', { action: act, chat_key: key });
     showToast(act === 'archive' ? '已归档对话' : '已取消归档');
     await loadChats();
-    openChatReader(state.chatDetail.chat_key);
+    if (state.chatSelectedKey === key) readChat(key);
   } catch (err) {
-    if (err?.message !== '401') showToast('归档操作失败：' + err.message, true);
+    showError(err, '归档操作失败：');
   }
 };
 $('btn-delete-chat').onclick = () => {
@@ -2014,19 +2317,39 @@ function populateVaultCategories(defaults, statsCats) {
   if (vcur) vf.value = vcur;
 }
 
-async function loadVault() {
+/* Lists come in pages. Say so, instead of ending without a word after the first one. */
+function showMore(box, shown, total, onMore) {
+  const focused = box.contains(document.activeElement);
+  box.hidden = shown >= total;
+  const button = el('button', 'sm', '加载更多');
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    await onMore();
+    button.disabled = false;
+  };
+  box.replaceChildren(el('span', 'muted-inline', `已显示 ${shown} 条，共 ${total} 条`), button);
+  if (focused && !box.hidden) button.focus({ preventScroll: true });
+}
+/* What is shown is read again together with the next page. New, changed and deleted entries move all the others, so
+ * a page read on its own would repeat some and leave out others. */
+const loadList = (path, query, shown, more) =>
+  api(path, { ...query, limit: Math.max(LIST_PAGE, shown.length + (more ? LIST_PAGE : 0)) });
+
+let vaultLoadSeq = 0;
+async function loadVault(more = false) {
+  const seq = ++vaultLoadSeq;
   try {
     const [stats, res] = await Promise.all([
       api('/api/admin/vault/stats', {}),
-      api('/api/admin/vault/search', {
+      loadList('/api/admin/vault/search', {
         q: $('vault-q').value.trim(),
         category: $('vault-cat').value,
         policy: $('vault-policy').value,
         include_archived: $('vault-show-archived').checked,
-        limit: 100,
-        offset: 0,
-      }),
+      }, state.vaultItems, more),
     ]);
+    if (seq !== vaultLoadSeq) return;
     const mk = (l, v, s) => { const c = el('div', 'kpi'); c.append(el('span', '', l), el('strong', '', String(v)), el('small', '', s)); return c; };
     $('vault-stats-bar').replaceChildren(
       mk('有效凭据', stats.active_entries || 0, `已加密存储密文 ${stats.with_secret || 0} 条`),
@@ -2035,7 +2358,8 @@ async function loadVault() {
       mk('仅历史目录', stats.policies?.catalog_only || 0, '仅供检索参考')
     );
 
-    const items = res.items || [];
+    const items = state.vaultItems = res.items;
+    showMore($('vault-more'), items.length, res.total, () => loadVault(true));
     const list = $('vault-list');
     if (!items.length) {
       list.replaceChildren(el('div', 'empty-box', '暂无匹配的凭据条目。可点击右上角「+ 新建凭据」或「导入旧目录 JSON」。'));
@@ -2043,6 +2367,7 @@ async function loadVault() {
       list.replaceChildren(...items.map(it => {
         const b = el('button', 'vault-row' + (it.id === state.vaultSelectedId ? ' selected' : ''));
         b.type = 'button';
+        b.dataset.id = it.id;
         const head = el('div', 'vault-row-head');
         const pm = POLICY_META[it.access_policy] || POLICY_META.catalog_only;
         head.append(el('strong', '', it.name), el('span', `pill ${pm.cls}`, pm.label));
@@ -2058,7 +2383,7 @@ async function loadVault() {
       }));
     }
   } catch (err) {
-    if (err.message !== '401') showToast('加载密码库失败：' + err.message, true);
+    showError(err, '加载密码库失败：');
   }
 }
 
@@ -2080,7 +2405,9 @@ async function vaultAuthorization(d, revoke) {
     try {
       const res = await api('/api/admin/devices/list');
       devices = res.devices.filter(item => item.status === 'approved' && item.scopes?.vault_catalog);
-    } catch (err) { showToast(err.message, true); return; }
+    } catch (err) { showError(err); return; }
+    // Somebody may have left the entry in the meantime.
+    if (state.vaultSelectedId !== d.id || !isVisible(TEXTS.vault)) return;
     if (!devices.length) { showToast('请先批准设备并开启密码库目录检索。', true); return; }
     select.replaceChildren(...devices.map(item => new Option(`${item.display_name} · ${item.id}`, item.id)));
     const update = () => {
@@ -2109,23 +2436,54 @@ async function vaultAuthorization(d, revoke) {
     $('vg-submit').disabled = true;
     try {
       const result = await api(d ? '/api/admin/vault/grant' : '/api/admin/vault/verify-restore', payload);
+      const { open } = dialog;
       dialog.close();
       showToast(d ? mode + '成功' : `校验通过，共 ${result.checked} 份密文`);
-      if (d) openVaultDetail(d.id);
+      if (d) reloadVault(d.id, open);
     } catch (err) { $('vg-error').textContent = err.message; }
     finally { $('vg-submit').disabled = false; }
   };
-  dialog.showModal();
+  openForm(dialog);
 }
 $('btn-vault-verify').onclick = () => vaultAuthorization();
 $('vg-cancel').onclick = () => $('dlg-vault-grant').close();
 $('dlg-vault-grant').onclose = () => { $('vg-passcode').value = ''; };
 
-async function openVaultDetail(entryId) {
-  clearVaultReveal();
+let vaultOpenSeq = 0;
+function selectVaultRow(entryId) {
   state.vaultSelectedId = entryId;
+  for (const row of $('vault-list').children) row.classList.toggle('selected', row.dataset.id === entryId);
+}
+function clearVaultDetail() {
+  clearVaultReveal();
+  ++vaultOpenSeq;
+  $('vault-detail-body').hidden = true;
+  $('vault-detail-body').replaceChildren();
+  $('vault-detail-empty').hidden = false;
+  showList('vault');
+  selectVaultRow('');
+}
+
+/** Somebody has chosen an entry. An answer that needs it once more calls readVaultDetail. */
+function openVaultDetail(entryId) {
+  chooseEntry('vault');
+  return readVaultDetail(entryId);
+}
+
+/** After a change. The entry comes to the front if its form is still open. If not, it is read again only if it is what is open. */
+function reloadVault(entryId, form = false) {
+  loadVault();
+  if (form) openVaultDetail(entryId);
+  else if (state.vaultSelectedId === entryId) readVaultDetail(entryId);
+}
+
+async function readVaultDetail(entryId) {
+  clearVaultReveal();
+  const seq = ++vaultOpenSeq;
+  selectVaultRow(entryId);
   try {
     const d = await api('/api/admin/vault/detail', { id: entryId });
+    if (seq !== vaultOpenSeq) return;
     $('vault-detail-empty').hidden = true;
     const body = $('vault-detail-body');
     body.hidden = false;
@@ -2143,8 +2501,7 @@ async function openVaultDetail(entryId) {
     const delBtn = el('button', 'danger sm', '删除');
     delBtn.onclick = () => askConfirm('永久删除该凭据？', `将从服务器加密库中删除《${d.name}》及其所有历史版本。`, true, async () => {
       await api('/api/admin/vault/delete', { id: d.id });
-      state.vaultSelectedId = '';
-      body.hidden = true; $('vault-detail-empty').hidden = false;
+      if (state.vaultSelectedId === d.id) clearVaultDetail();
       showToast('已删除凭据');
       loadVault(); loadOverview();
     });
@@ -2177,17 +2534,26 @@ async function openVaultDetail(entryId) {
     spHead.append(el('strong', '', d.has_secret ? '加密凭据内容（AES-256-GCM 仅存服务器）' : '尚未录入密文（仅目录元数据）'));
     const spBody = el('div');
     if (d.has_secret) {
-      const revealBtn = el('button', 'primary sm', '解密查看（30s 自动隐藏）');
+      const revealBtn = el('button', 'primary sm', '解密查看（30 秒后自动隐藏）');
       revealBtn.onclick = async () => {
+        const shown = !!state.vaultHide;
+        clearVaultReveal();
+        if (shown) return;
+        const request = vaultRevealSeq;
         try {
           const r = await api('/api/admin/vault/reveal', { id: d.id, reason: '管理后台查看' });
+          // The administrator has moved on while the answer was on its way.
+          if (request !== vaultRevealSeq || !spBody.isConnected) return;
           renderRevealedSecret(spBody, r.secret);
-          clearVaultReveal();
-          state.vaultRevealTimer = setTimeout(() => {
-            spBody.replaceChildren(el('small', 'sub', '已超时自动重新遮蔽。'));
-          }, 30000);
+          revealBtn.textContent = '立即隐藏';
+          state.vaultHide = () => {
+            spBody.replaceChildren(el('small', 'sub', '已重新隐藏。需要时再点「解密查看」。'));
+            revealBtn.textContent = '解密查看（30 秒后自动隐藏）';
+          };
+          state.vaultHideAt = Date.now() + REVEAL_MS;
+          state.vaultRevealTimer = setTimeout(clearVaultReveal, REVEAL_MS);
         } catch (err) {
-          showToast('解密失败：' + err.message, true);
+          showError(err, '解密失败：');
         }
       };
       spHead.append(revealBtn);
@@ -2208,7 +2574,7 @@ async function openVaultDetail(entryId) {
       rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略取当时与现在中更严格的一种，当时或现在已归档的仍为归档。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
-        openVaultDetail(d.id);
+        reloadVault(d.id);
       });
       row.append(rb);
       verList.append(row);
@@ -2223,8 +2589,8 @@ async function openVaultDetail(entryId) {
     for (const a of d.recent_audit || []) {
       const row = el('div', 'compact-row');
       const left = el('div');
-      left.append(el('strong', '', `${a.actor_name} · ${a.action}`), el('small', 'sub', `${fmtTime(a.at)} · ${a.ip || ''}${a.agent ? ' · ' + a.agent : ''}${a.reason ? ' · 用途：' + a.reason : ''}`));
-      row.append(left, el('span', 'pill ' + (a.status === 'ok' ? 'ok' : 'danger'), a.status));
+      left.append(el('strong', '', `${a.actor_name} · ${auditAction('vault', a.action)}`), el('small', 'sub', `${fmtTime(a.at)} · ${a.ip || ''}${a.agent ? ' · ' + a.agent : ''}${a.reason ? ' · 用途：' + auditReason(a) : ''}`));
+      row.append(left, el('span', 'pill ' + (a.status === 'ok' ? 'ok' : 'danger'), AUDIT_STATUS[a.status] || a.status));
       audList.append(row);
     }
     audWrap.append(audList);
@@ -2246,9 +2612,13 @@ async function openVaultDetail(entryId) {
       grants.push(panel);
     }
     body.replaceChildren(head, kv, ...grants, secretPanel, verWrap, audWrap);
-    loadVault(); // refresh selection highlight
+    showReading('vault');
   } catch (err) {
-    showToast('读取凭据详情失败：' + err.message, true);
+    if (seq !== vaultOpenSeq || err.status === 401) return;
+    const expected = chosen.vault || isVisible(TEXTS.vault);
+    clearVaultDetail();
+    if (expected) showError(err, '读取凭据详情失败：');
+    if (err.status === 404) loadVault();
   }
 }
 
@@ -2278,7 +2648,7 @@ function renderRevealedSecret(container, secret) {
 }
 
 function openVaultModal(existing = null) {
-  $('vf-title').textContent = existing ? '编辑密码凭据' : '新建密码凭据';
+  $('vf-title').textContent = existing ? '编辑凭据' : '新建凭据';
   $('vf-id').value = existing?.id || '';
   $('vf-ver').value = existing?.version ?? '';
   $('vf-name').value = existing?.name || '';
@@ -2313,7 +2683,7 @@ function openVaultModal(existing = null) {
   $('vf-secret-replace').checked = false;
   $('vf-reason').value = '';
   $('vf-err').textContent = '';
-  $('dlg-vault').showModal();
+  openForm($('dlg-vault'));
 }
 $('btn-vault-new').onclick = () => openVaultModal(null);
 $('vf-cancel').onclick = () => $('dlg-vault').close();
@@ -2355,23 +2725,31 @@ $('vault-form').addEventListener('submit', async e => {
   // Without new content the server refuses this instead of keeping the old secret unnoticed.
   if ($('vf-secret-replace').checked) payload.replace_secret = true;
   try {
-    const res = await api('/api/admin/vault/upsert', payload);
+    const { entry } = await api('/api/admin/vault/upsert', payload);
+    const { open } = $('dlg-vault');
     $('dlg-vault').close();
     showToast('凭据已加密保存到服务器');
-    openVaultDetail(res.entry.id);
+    reloadVault(entry.id, open);
     loadOverview();
   } catch (err) {
     $('vf-err').textContent = err.message;
+    if (err.status === 409 && payload.id) reloadVault(payload.id, $('dlg-vault').open);
   }
 });
 
-$('btn-vault-import').onclick = () => { $('import-json').value = ''; $('import-err').textContent = ''; $('dlg-import').showModal(); };
+$('btn-vault-import').onclick = () => { $('import-json').value = ''; $('import-err').textContent = ''; openForm($('dlg-import')); };
 $('import-cancel').onclick = () => $('dlg-import').close();
+$('dlg-import').onclose = () => $('import-form').reset();
 $('import-form').addEventListener('submit', async e => {
   e.preventDefault();
   $('import-err').textContent = '';
   try {
-    const parsed = JSON.parse($('import-json').value);
+    let parsed;
+    try { parsed = JSON.parse($('import-json').value); }
+    catch (err) {
+      const at = /line (\d+) column (\d+)/.exec(err.message);
+      throw new Error('JSON 格式有误' + (at ? `，请检查第 ${at[1]} 行第 ${at[2]} 列附近。` : '，请检查括号、引号和逗号。'));
+    }
     const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.rows) ? parsed.rows : null);
     if (!rows) throw new Error('JSON 必须是数组或包含 rows 数组的对象');
     const res = await api('/api/admin/vault/import', { rows });
@@ -2383,9 +2761,10 @@ $('import-form').addEventListener('submit', async e => {
   }
 });
 
-$('vault-q').oninput = () => { clearTimeout(vaultSearchTimer); vaultSearchTimer = setTimeout(loadVault, 220); };
-$('vault-cat').onchange = $('vault-policy').onchange = $('vault-show-archived').onchange = loadVault;
-$('btn-refresh-vault').onclick = loadVault;
+const searchVault = () => { state.vaultItems = []; $('vault-list').scrollTop = 0; loadVault(); };
+$('vault-q').oninput = () => { clearTimeout(vaultSearchTimer); vaultSearchTimer = setTimeout(searchVault, 220); };
+$('vault-cat').onchange = $('vault-policy').onchange = $('vault-show-archived').onchange = searchVault;
+$('btn-refresh-vault').onclick = () => loadVault();
 
 /* ==================== TAB 4: Audit & MCP Config + One-Click Self-Onboarding ==================== */
 const CLIENT_LABELS = {
@@ -2827,9 +3206,10 @@ function editReleaseSource(result) {
     ? '系统更新需要签名验证。保存后会更改客户端下载源，返回系统更新后还需单独确认信任。'
     : 'Hub 会先验证 Windows 和 Android 安装包，通过后再保存配置。';
   fillReleaseForm(releaseDraft || result);
+  releaseDraft = null;
   $('release-config-error').textContent = '';
   $('release-import-note').textContent = '推荐从发布页下载 updates.json，核对后导入。仓库和验证信息会自动填好。';
-  releaseEditor.showModal();
+  openForm(releaseEditor);
   releaseEditor.scrollTop = 0;
 }
 
@@ -2862,14 +3242,8 @@ $('release-config-file').onchange = async event => {
     if (file === event.target.files[0]) event.target.value = '';
   }
 };
-$('release-config-cancel').onclick = () => {
-  releaseDraft = null;
-  releaseEditor.close();
-};
-releaseEditor.oncancel = event => {
-  if (releaseSubmit.disabled) event.preventDefault();
-  else releaseDraft = null;
-};
+$('release-config-cancel').onclick = () => releaseEditor.close();
+closeQuestions.set(releaseEditor, () => releaseSubmit.disabled ? [] : formChanged(releaseEditor));
 releaseEditor.onclose = () => {
   if (!releaseEditor.open) releaseForm.reset();
 };
@@ -2898,6 +3272,7 @@ releaseForm.onsubmit = async event => {
     releaseEditor.close();
     return loadDownloads(false, undefined, true, result);
   } catch (err) {
+    releaseDraft = null;
     if (!releaseEditor.open) return;
     error.textContent = {
       400: '配置无效，请检查仓库地址、私网范围和验证信息。',
@@ -3240,10 +3615,70 @@ releaseDialog.addEventListener('close', () => {
   }
 });
 
-async function loadAudit() {
+const AUDIT_CATEGORIES = {
+  auth: '登录', device: '设备', vault: '密码库', chat: '共享对话', memory: '记忆', mcp: '工具调用', remote: '远程管理', release: '发布与更新',
+};
+const AUDIT_ACTIONS = {
+  auth: { login: '登录控制台', bootstrap_setup: '首次设置管理口令', change_password: '修改管理口令' },
+  device: {
+    apply: '申请接入', approve: '批准或修改权限', deny: '拒绝接入', pause: '暂停访问', resume: '恢复访问',
+    revoke: '永久撤销', provision: '后台直签 Token', delete_history: '清理设备记录',
+  },
+  vault: {
+    read_secret: '设备读取密码', web_reveal: '后台查看密码', create: '新建凭据', update: '修改凭据', delete: '删除凭据',
+    rollback: '回滚版本', verify_restore: '校验恢复的密文', confirm_access: '核对管理口令', scoped_query: '查看授权条目',
+    scoped_use: '查询 Actions 状态', scoped_read: '一次性读取密码', grant_query: '授权查看目录', grant_use: '授权查询 Actions',
+    grant_read: '授权一次性读取', grant_revoke: '撤销临时授权',
+  },
+  chat: {
+    delete: '删除对话', delete_folder: '删除分组', delete_batch: '批量删除对话', link_project: '关联项目', workspace_snapshot: '上报工作区状态',
+  },
+  memory: { context_get: '接手对话时读取' },
+  remote: {
+    route_upsert: '保存线路', route_delete: '删除线路', provision: '下发注册码', relay_account: '设置手机登录账号',
+    relay_device_rename: '重命名中继设备', relay_device_revoke: '撤销中继设备', relay_auto_provision: '授权内置中继',
+    node_pair: '配对节点', node_sync: '同步节点授权', node_remove: '移除节点', node_forget: '忘记节点', node_check: '检查节点更新',
+    node_upgrade: '升级节点',
+  },
+  release: { configure_source: '配置客户端发布源', trust_hub_source: '信任系统更新来源', update_hub: '更新 EVA Hub' },
+};
+const AUDIT_STATUS = {
+  ok: '成功', denied: '已拒绝', rate_limited: '已限流', error: '出错', failed: '失败', not_found: '未找到',
+};
+// A name the page does not know yet is still worth more than nothing.
+const auditAction = (category, action) =>
+  AUDIT_ACTIONS[category]?.[action] || `${AUDIT_CATEGORIES[category] || category} · ${action}`;
+const MEMORY_STATES = {
+  ok: '找到相关记忆', empty: '没有相关记忆', partial: '只读到部分记忆', unavailable: '记忆服务没有响应',
+};
+function auditReason({ category, action, reason }) {
+  if (category === 'memory') return MEMORY_STATES[reason] || reason;
+  if (category === 'release' && reason) return action === 'configure_source' ? releaseFailure(reason) : '任务编号 ' + reason;
+  const scope = name => SCOPE_DEFS.find(([key]) => key === name)?.[1] || name;
+  const parts = { true: '开', false: '关' };
+  return String(reason || '')
+    .replace(/^missing scope (\w+)$/, (_, name) => '缺少权限：' + scope(name))
+    .replace(/\s*\[policy=(\w+)\]$/, (all, policy) => POLICY_META[policy] ? `（${POLICY_META[policy].label}）` : all)
+    .replace(/^status=(\w+)(?=;|$)/, (_, status) => STATUS_NAMES[status] || status)
+    .replace(/; (memory|memory_write|remote_control)=(True|False)/g, (_, name, on) => ` · ${scope(name)}：${parts[on.toLowerCase()]}`)
+    .replace(/; merged_replaced=(\w+)/, (_, id) => ' · 已合并旧记录 ' + fmtId(id))
+    .replace(/^device=(\S+) expires=(\d+)$/, (_, id, at) => `设备 ${fmtId(id)} · ${fmtTime(Number(at))} 到期`)
+    .replace(/^one_time_read$/, '一次性读取')
+    .replace(/^replaces=(\w+)$/, (_, id) => '批准后接替已有设备 ' + fmtId(id))
+    .replace(/^checked=(\d+)$/, '共校验 $1 条')
+    .replace(/^restored (v\d+) -> (v\d+)$/, '恢复 $1 的内容，存为 $2')
+    .replace(/^device is paused by administrator$/, '设备已被暂停')
+    .replace(/^(?:device=(.+), )?deleted=(\d+)$/, (_, device, n) => (device ? (device === 'all' ? '全部设备' : device) + ' · ' : '') + `共 ${n} 条`);
+}
+
+let auditLoadSeq = 0;
+async function loadAudit(more = false) {
+  const seq = ++auditLoadSeq;
   try {
-    const res = await api('/api/admin/audit/list', { category: $('audit-cat').value, limit: 100, offset: 0 });
-    const items = res.items || [];
+    const res = await loadList('/api/admin/audit/list', { category: $('audit-cat').value }, state.auditItems, more);
+    if (seq !== auditLoadSeq) return;
+    const items = state.auditItems = res.items;
+    showMore($('audit-more'), items.length, res.total, () => loadAudit(true));
     if (!items.length) {
       $('audit-table').replaceChildren(el('div', 'empty-box', '暂无安全审计记录。'));
       return;
@@ -3253,19 +3688,17 @@ async function loadAudit() {
       row.append(
         el('span', 'mono', fmtTime(a.at)),
         el('strong', '', `${a.actor_name}${a.agent ? ' · ' + a.agent : ''}`),
-        el('span', 'pill muted', a.category === 'release' && a.action === 'configure_source'
-          ? '配置客户端发布源' : `${a.category}:${a.action}`),
-        el('span', '', [a.target_name, a.reason, a.ip].filter(Boolean).join(' · ')),
-        el('span', 'pill ' + (a.status === 'ok' ? 'ok' : 'danger'), a.status)
+        el('span', 'pill muted', auditAction(a.category, a.action)),
+        el('span', '', [a.target_name, auditReason(a), a.ip].filter(Boolean).join(' · ')),
+        el('span', 'pill ' + (a.status === 'ok' ? 'ok' : 'danger'), AUDIT_STATUS[a.status] || a.status)
       );
       return row;
     }));
   } catch (err) {
-    if (err.message !== '401') showToast('加载审计日志失败：' + err.message, true);
+    showError(err, '加载审计日志失败：');
   }
 }
-$('audit-cat').onchange = loadAudit;
-$('btn-refresh-audit').onclick = loadAudit;
+$('audit-cat').onchange = $('btn-refresh-audit').onclick = () => { state.auditItems = []; loadAudit(); };
 
 $('pw-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -3273,9 +3706,9 @@ $('pw-form').addEventListener('submit', async e => {
   try {
     await api('/api/admin/password/change', { current_code: $('pw-cur').value, new_code: $('pw-new').value });
     $('pw-cur').value = $('pw-new').value = '';
-    showToast('管理员口令已更新');
+    showToast('管理口令已更新');
   } catch (err) {
-    $('pw-msg').textContent = err.message;
+    $('pw-msg').textContent = err.status === 401 ? '' : err.message;
   }
 });
 

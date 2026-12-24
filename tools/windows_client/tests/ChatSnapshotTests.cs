@@ -222,6 +222,7 @@ static class ChatSnapshotTests
 
     static void SkipRules()
     {
+        Check(ChatSyncEngine.SourceName("claude") == "Claude Code" && ChatSyncEngine.SourceName("new-tool") == "new-tool");
         var local = new LocalChatItem { Source = "codex", Project = "P", UpdatedAt = 123 };
         var cloud = new CloudChatItem { Project = "P", UpdatedAt = 123, Completeness = "full", MessageCount = 80 };
         Check(!cloud.IsCurrentFor(local, "full", ""));

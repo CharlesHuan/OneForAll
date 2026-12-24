@@ -35,7 +35,7 @@ function $(id) {
   });
   return nodes.get(id);
 }
-const syncOnboardViews = () => {};
+const syncOnboardViews = () => {}, openForm = dialog => dialog.showModal(), formChanged = () => false, closeQuestions = new Map();
 const calls = [], profiles = [];
 let response, timer;
 function setTimeout(fn) { timer = fn }

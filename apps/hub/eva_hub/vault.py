@@ -160,7 +160,10 @@ class VaultManager:
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
-        limit = max(1, min(int(limit), 100))
+        # The console reads its list from the start, however long it has become. Devices get pages.
+        limit = max(1, int(limit))
+        if device_id is not None:
+            limit = min(limit, 100)
         offset = max(0, int(offset))
         query = (query or "").strip()[:120]
         clauses: list[str] = []
@@ -532,7 +535,7 @@ class VaultManager:
                 raise RuntimeError("version_conflict")
             if existing:
                 if existing["access_policy"] == "scoped" and policy != "scoped" and not confirm_policy:
-                    raise PermissionError("取消按需授权前请再次输入管理员口令。")
+                    raise PermissionError("取消按需授权前请再次输入管理口令。")
                 # Nothing stored for the old project or target may follow an entry that is scoped
                 # before or after this change to the new one.
                 moved = "scoped" in (existing["access_policy"], policy) and (
