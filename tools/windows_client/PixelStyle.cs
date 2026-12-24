@@ -339,6 +339,7 @@ namespace EvaHubConnect
         {
             get
             {
+                if (SystemInformation.HighContrast) return SystemColors.Window.GetBrightness() < 0.5f;
                 try { return Equals(Registry.GetValue(Themes, "AppsUseLightTheme", 1), 0); }
                 catch (IOException) { return false; }
                 catch (System.Security.SecurityException) { return false; }
@@ -500,7 +501,8 @@ namespace EvaHubConnect
         }
     }
 
-    // With a high contrast theme the controls keep the drawing of Windows.
+    // The window keeps its own colours with a high contrast theme, too, so its controls draw themselves there as well: Windows
+    // knows neither the pictures nor the chosen tab. Only menus are left to it (see PixelMenu).
     internal sealed class PixelButton : Button
     {
         internal int Cell = 2;
@@ -515,41 +517,23 @@ namespace EvaHubConnect
         public override Size GetPreferredSize(Size proposed) { return base.GetPreferredSize(proposed) + new Size(PictureSpace, 0); }
         protected override void OnMouseEnter(EventArgs e) { over = true; base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { over = false; base.OnMouseLeave(e); }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (SystemInformation.HighContrast) base.OnPaint(e);
-            else Pixel.Button(e.Graphics, this, over && Enabled, over && Capture);
-        }
+        protected override void OnPaint(PaintEventArgs e) { Pixel.Button(e.Graphics, this, over && Enabled, over && Capture); }
     }
 
     internal sealed class PixelCheck : CheckBox
     {
         internal int Cell = 2;
         internal PixelCheck() { DoubleBuffered = ResizeRedraw = true; }
-        public override Size GetPreferredSize(Size proposed)
-        {
-            return SystemInformation.HighContrast ? base.GetPreferredSize(proposed) : Pixel.ChoiceSize(this, Cell);
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (SystemInformation.HighContrast) base.OnPaint(e);
-            else Pixel.Choice(e.Graphics, this, Checked, false, Cell, Focused && ShowFocusCues);
-        }
+        public override Size GetPreferredSize(Size proposed) { return Pixel.ChoiceSize(this, Cell); }
+        protected override void OnPaint(PaintEventArgs e) { Pixel.Choice(e.Graphics, this, Checked, false, Cell, Focused && ShowFocusCues); }
     }
 
     internal sealed class PixelRadio : RadioButton
     {
         internal int Cell = 2;
         internal PixelRadio() { DoubleBuffered = ResizeRedraw = true; }
-        public override Size GetPreferredSize(Size proposed)
-        {
-            return SystemInformation.HighContrast ? base.GetPreferredSize(proposed) : Pixel.ChoiceSize(this, Cell);
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (SystemInformation.HighContrast) base.OnPaint(e);
-            else Pixel.Choice(e.Graphics, this, Checked, true, Cell, Focused && ShowFocusCues);
-        }
+        public override Size GetPreferredSize(Size proposed) { return Pixel.ChoiceSize(this, Cell); }
+        protected override void OnPaint(PaintEventArgs e) { Pixel.Choice(e.Graphics, this, Checked, true, Cell, Focused && ShowFocusCues); }
     }
 
     internal sealed class PixelBar : ProgressBar
@@ -577,7 +561,6 @@ namespace EvaHubConnect
         {
             DropDownStyle = ComboBoxStyle.DropDownList;
             FlatStyle = FlatStyle.Flat;
-            if (SystemInformation.HighContrast) return;
             DrawMode = DrawMode.OwnerDrawFixed;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
@@ -615,7 +598,7 @@ namespace EvaHubConnect
             HideSelection = false;
             BorderStyle = BorderStyle.None;
             DoubleBuffered = true;
-            OwnerDraw = !SystemInformation.HighContrast;
+            OwnerDraw = true;
             strip = new Strip(this);
         }
 
@@ -654,7 +637,7 @@ namespace EvaHubConnect
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if (OwnerDraw) strip.Follow();
+            strip.Follow();
         }
 
         protected override void OnSizeChanged(EventArgs e)
@@ -706,7 +689,7 @@ namespace EvaHubConnect
     {
         internal static void Dress(ToolStrip menu)
         {
-            if (SystemInformation.HighContrast) return;
+            if (SystemInformation.HighContrast) return; // WinForms then draws every menu in the colours of the system
             menu.Renderer = new ToolStripProfessionalRenderer(new PixelMenu()) { RoundedEdges = false };
             menu.ForeColor = Pixel.Ink;
         }
