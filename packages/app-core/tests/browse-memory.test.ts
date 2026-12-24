@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { encryptFrame, decryptFrame, fromBase64Url } from '@dsh-remote/crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
-import type { RemoteSession, WorkspaceView } from '../src/types'
+import type { ChatMessage, RemoteSession, WorkspaceView } from '../src/types'
 
 const {files, keys} = vi.hoisted(() => ({files: new Map<string, string>(), keys: new Map<string, string>()}))
 vi.mock('expo-file-system/legacy', () => ({
@@ -64,6 +65,44 @@ it('restores encrypted scoped drafts and sanitized message snapshots without raw
   expect((entry.messages![0] as any).images[1].uri).toBe('file:///safe.png')
   expect(data.entries[b.browseKey(scope+'other-account','codex:s')]).toBeUndefined()
   await b.clearBrowseMemory(); const c = await load(); expect(c.useBrowseMemory.getState().entries).toEqual({})
+})
+
+it.each(['picked', 'echoed'])('reconciles a %s Codex image after encrypted storage and a cold restart', async source => {
+  const a = await load()
+  const sessionId = 'codex:images'
+  const scope = 'images-scope'
+  const sent = { uri: 'file:///shot.png', name: 'shot.png', mediaType: 'image/png' as const, data: 'QUJD', width: 1, height: 1, bytes: 3 }
+  const dataUri = 'data:image/png;base64,' + sent.data
+  const live: ChatMessage = {
+    id: 'local:1', role: 'user', kind: 'message', sessionId, text: 'same caption', createdAt: 1,
+    ...(source === 'picked' ? { codexTurnId: 't', promptImages: [sent], images: [{ name: sent.name, uri: sent.uri }] }
+      : { id: 'live', turn: 't', images: [{ name: sent.name, uri: dataUri }] }),
+  }
+  a.saveSessionMessagesSnapshot(scope, sessionId, [live])
+  await a.flushBrowseMemory(true)
+  const stored = files.get('file:///app/remote-browse.enc')!
+  const digest = createHash('sha256').update(dataUri).digest('base64url')
+  expect(stored).not.toContain(digest)
+  const b = await load()
+  const cached = b.getCachedSessionMessages(scope, sessionId)!
+  expect(cached).toHaveLength(1)
+  expect(JSON.stringify(cached)).not.toContain(sent.data)
+  const { mergeHistoryAndLive } = await import('../src/state/message-helpers')
+  const history: ChatMessage = {
+    kind: 'message', role: 'user', sessionId, text: live.text, createdAt: 1, id: 'item-1',
+    nativeSeq: 2, codexTurnId: 't', turnEnd: { reason: 'completed', time: 2 },
+    images: [{ uri: dataUri, name: sent.name, attachmentId: 'history-image' }],
+  }
+  expect(mergeHistoryAndLive([history], cached)).toEqual([history])
+  expect(cached[0]).toMatchObject({ images: [{ contentSha256: digest }] })
+  const other = { ...history, images: [{ ...history.images![0], uri: 'data:image/png;base64,QUJE' }] }
+  expect(mergeHistoryAndLive([other], cached)).toHaveLength(2)
+  const legacy = { ...live, promptImages: undefined, images: [{ name: sent.name }] }
+  expect(mergeHistoryAndLive([history], [legacy])).toHaveLength(2)
+  expect(mergeHistoryAndLive([{ ...history, codexTurnId: 'different' }], cached)).toHaveLength(2)
+  expect(a.sanitizeCachedMessage({ ...live, role: 'assistant' })).not.toHaveProperty('images.0.contentSha256')
+  expect(a.sanitizeCachedMessage({ ...live, sessionId: 'other' })).not.toHaveProperty('images.0.contentSha256')
+  await b.clearBrowseMemory()
 })
 
 it('persists subagent routing fields across reloads so cached sessions keep their durable parent address', async () => {

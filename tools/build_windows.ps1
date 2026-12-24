@@ -209,7 +209,7 @@ try {
         version = $hostVersion; built_at = $built; sha256 = Get-KitHash $zip; size_bytes = [IO.FileInfo]::new($zip).Length
         artifact_name = 'eva-remote-bundle.zip'; download_path = '/download/remote/eva-remote-bundle.zip'
         min_client_version = '2.5.2'; requires_idle = $true
-        changelog = 'Keep the bundled Windows supervisor in sync with the updated client.'
+        changelog = 'Preserve Codex turn IDs and image digests across history pages to prevent duplicate prompts on mobile.'
     })
     if ($IncludeNode) {
         $meta = Join-Path $stage 'runtime.json'

@@ -552,6 +552,9 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
       }) ?? textMatches[0] ?? -1
       if (optimistic >= 0) {
         const local = next[optimistic]
+        if (local?.kind === 'message' && local.codexTurnOpener !== undefined) {
+          item = { ...item, codexTurnOpener: local.codexTurnOpener }
+        }
         // Retain the actual echoed bytes for history matching when available.
         if (local?.kind === 'message' && local.images !== undefined && !item.images?.length) {
           item = { ...item, images: local.images, promptImages: local.promptImages }

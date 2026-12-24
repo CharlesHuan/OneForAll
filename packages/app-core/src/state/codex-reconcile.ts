@@ -3,7 +3,7 @@ import { browseKey, browseScope, saveSessionMessagesSnapshot } from '../services
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
 import type { ChatItem, RemoteSession } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes } from './message-helpers'
+import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { withActiveCodexTurn } from './session-state'
 
@@ -133,7 +133,7 @@ export async function reconcileActiveCodexSession(
       // Reconcile each observed prompt only once. A second text match could
       // consume a separate, identical steer beyond this history page.
       const unmatched = tailExisting.filter(item => codexLivePromptTurn(item) && !foldedIds.has(item.id))
-      nextCandidate = settleTurnItems([...olderPrefix, ...mergeHistoryAndLive(folded, preserved), ...unmatched])
+      nextCandidate = settleTurnItems(positionCodexOpeners([...olderPrefix, ...mergeHistoryAndLive(folded, preserved), ...unmatched]))
     } else {
       nextCandidate = settleTurnItems(existing.map(item =>
         item.kind === 'message' && item.streaming ? { ...item, streaming: false }
