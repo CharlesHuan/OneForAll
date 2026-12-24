@@ -21,7 +21,7 @@ import { resolveHarnessSendMode } from '../screens/chat/composer-gate'
 import type { ChatItem, RemoteSession } from '../types'
 import { acpClientForBackend } from './acp-backend-helpers'
 import { withCodexPermissionState } from './codex-session-state'
-import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, reconcileCodexEchoes } from './message-helpers'
+import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { isRecord, record, stringValue, withActiveCodexTurn } from './session-state'
 import type { AppState } from './store-state'
@@ -166,6 +166,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
         // Retry material travels with the row (not a module map) so image rows
         // stay resendable across reconnects and cannot leak after cleanup.
         promptImages: images,
+        ...(session.backend === 'codex' ? { codexTurnOpener: selectedTurn === undefined } : {}),
         ...(!runningAtSend && (session.backend === undefined || session.backend === 'harness')
           ? { submittedWhileIdle: true } : {}),
       }
@@ -220,7 +221,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
               const matched = reconcileCodexEchoes(rows, [accepted])
               const next = matched.history.slice()
               next.splice(index, 1, ...matched.live)
-              return { messages: { ...state.messages, [session.sessionId]: next } }
+              return { messages: { ...state.messages, [session.sessionId]: positionCodexOpeners(next) } }
             })
           }
           const promptInput = [

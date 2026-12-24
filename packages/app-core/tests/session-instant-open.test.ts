@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, ChatMessage, HistoryEntry, RemoteSession } from '../src/types'
 import { browseKey, browseScope, saveSessionMessagesSnapshot, useBrowseMemory } from '../src/services/browse-memory'
@@ -59,7 +60,7 @@ vi.mock('../src/services/login', () => ({}))
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate } }))
 
 import { useAppStore } from '../src/state/store'
-import { mergeHistoryAndLive } from '../src/state/message-helpers'
+import { mergeHistoryAndLive, prependHistory } from '../src/state/message-helpers'
 import { foldHistory } from '../src/state/event-reducer'
 import { mergeCodexLive } from '../src/services/codex'
 import { formatUploadedFilesReferencePrompt } from '../src/screens/chat-files'
@@ -454,6 +455,76 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
       await vi.waitFor(() => expect(store().selectedSession?.running).toBe(false))
       expect(store().messages[sessionId]![2]).toMatchObject({ files })
     }
+  })
+
+  it.each(['resume', 'open', 'restart'].flatMap(path => [false, true].map(replay => ({ path, replay }))))(
+    'places the Codex opener before its reply across split image pages after $path with echo=$replay', async ({ path, replay }) => {
+      const sessionId = codexSession.sessionId
+      const store = useAppStore.getState
+      const image = { uri: 'file:///shot.png', mediaType: 'image/png' as const, data: 'AAAA'.repeat(35000), bytes: 105000, width: 1, height: 1 }
+      const url = 'data:image/png;base64,' + image.data
+      const contentSha256 = createHash('sha256').update(url).digest('base64url')
+      const text = 'read image'
+      const records = [
+        { type: 'turn/start', data: { turn: 1, nativeTurnId: 't' } },
+        { type: 'user/message', data: { id: 'item-1', codexTurnId: 't', codexTurnOpener: true, source: { kind: 'user' }, content: [
+          { type: 'text', text }, { type: 'image', contentSha256, attachment: { attachmentId: 'history-image', bytes: image.bytes } },
+        ] } },
+        { type: 'assistant/message', data: { turn: 1, codexTurnId: 't', step: 1, message: {
+          id: 'item-2', role: 'assistant', content: [{ type: 'text', text: 'reply' }],
+        } } },
+        { type: 'turn/end', data: { turn: 1, nativeTurnId: 't', reason: { kind: 'completed' } } },
+      ].map((entry, seq) => ({ type: 'event', event: { ...entry, seq: seq + 1, time: seq + 1 } }))
+      let published = false
+      codex.request.mockImplementation(async (method: string, params: { beforeSeq?: number }) => {
+        if (method === 'thread/read') return { thread: { id: 's-codex', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+        if (method === 'dsh/sessionHistory') {
+          const before = params.beforeSeq
+          return { header: { id: sessionId }, hasMore: published && before !== 2,
+            records: !published ? [] : before === 2 ? records.slice(0, 1) : before === 3 ? records.slice(1, 2) : records.slice(2) }
+        }
+        if (method === 'turn/start') return { turn: { id: 't' } }
+        return {}
+      })
+      expect(await store().openSession(codexSession)).toBe(true)
+      expect(await store().sendMessage(text, [image])).toBe('sent')
+      if (replay) store().handleCodexFrame({ method: 'item/completed', params: {
+        turnId: 't', threadId: 's-codex', item: { type: 'userMessage', id: 'live', content: [{ type: 'text', text }, { type: 'image', url }] },
+      } })
+      if (path === 'restart') {
+        saveSessionMessagesSnapshot(browseScope(store()), sessionId, store().messages[sessionId]!)
+        useAppStore.setState({ messages: {}, selectedSession: undefined })
+      }
+      published = true
+      if (path === 'resume') {
+        await store().resumeConnection()
+        await vi.waitFor(() => expect(store().selectedSession?.running).toBe(false))
+      } else expect(await store().openSession(codexSession, { fillCompletedTurn: false })).toBe(true)
+      const rows = () => store().messages[sessionId]!
+      expect(rows().map(row => row.kind === 'message' && row.role)).toEqual(['user', 'assistant'])
+      await store().loadOlderHistory()
+      expect(rows().map(row => row.id)).toEqual(['item-1', 'item-2'])
+      expect(rows()[0]).toMatchObject({ codexTurnId: 't', images: [{ contentSha256, attachmentId: 'history-image' }] })
+      await store().loadOlderHistory()
+      expect(rows().map(row => row.id)).toEqual(['item-1', 'item-2'])
+    })
+
+  it('keeps same-turn steers and unproven image matches separate when prepending a Codex page', () => {
+    const sessionId = codexSession.sessionId
+    const reply: ChatMessage = { kind: 'message', sessionId, id: 'answer', role: 'assistant', text: 'ok',
+      codexTurnId: 't', createdAt: 3, nativeSeq: 3, turnEnd: { reason: 'completed', time: 4 } }
+    const prompt: ChatMessage = { ...reply, role: 'user', text: 'read this', turnEnd: undefined,
+      id: 'item-1', nativeSeq: 2, codexTurnOpener: true, images: [{ contentSha256: 'A'.repeat(43) }] }
+    const live = { ...prompt, id: 'live', nativeSeq: undefined }
+    const steer = { ...live, id: 'steer', codexTurnOpener: false }
+    expect(mergeHistoryAndLive([reply], [steer])).toEqual([reply, steer])
+    expect(prependHistory([prompt], [steer, reply])).toContain(steer)
+    expect(prependHistory([prompt], [live, reply])).toEqual([prompt, reply])
+    expect(prependHistory([prompt], [live, { ...reply, turnEnd: undefined }])).toContain(live)
+    expect(prependHistory([prompt], [live, { ...reply, sessionId: 'codex:other' }])).toContain(live)
+    expect(prependHistory([prompt], [live, { ...reply, codexTurnId: 'other' }])).toContain(live)
+    const other = { ...live, images: [{ contentSha256: 'B'.repeat(43) }] }
+    expect(prependHistory([prompt], [other, reply])).toContain(other)
   })
 
   it.each(['memory', 'disk'])('aligns Codex upload references after a %s read and retains sizes on the next open', async source => {

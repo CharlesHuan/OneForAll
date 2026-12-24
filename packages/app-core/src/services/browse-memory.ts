@@ -64,6 +64,37 @@ const MAX_TEXT_CHARS = 32768
 const capText = (text?: string): string | undefined =>
   text && text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text
 
+// Expo's Android module exposes a synchronous MessageDigest implementation.
+// Avoid hashing megabytes of base64 on the JS interpreter during snapshots.
+interface ImageDigestModule {
+  digestString(algorithm: 'SHA-256', value: string, options: { encoding: 'base64' }): string
+}
+function nativeImageDigestModule(): ImageDigestModule | undefined {
+  try {
+    const expo = require('expo') as typeof import('expo')
+    return expo.requireOptionalNativeModule<ImageDigestModule>('ExpoCrypto') ?? undefined
+  } catch {
+    return undefined
+  }
+}
+let nativeImageDigest: ImageDigestModule | undefined | null
+
+function digestImageData(prefix: string, data: string): string {
+  if (nativeImageDigest === undefined) nativeImageDigest = nativeImageDigestModule() ?? null
+  if (nativeImageDigest?.digestString) {
+    try {
+      const encoded = nativeImageDigest.digestString('SHA-256', prefix + data, { encoding: 'base64' })
+      if (/^[a-zA-Z0-9+/]{43}=$/u.test(encoded)) {
+        return encoded.slice(0, -1).replace(/\+/gu, '-').replace(/\//gu, '_')
+      }
+    } catch {
+      // Older native modules may only supply digestStringAsync.
+      nativeImageDigest = null
+    }
+  }
+  return textSha256Base64Url(prefix, data)
+}
+
 // Repeated snapshots share immutable image objects while responses stream.
 // Do not keep the image or URI alive after the message leaves memory.
 const imageDigests = new WeakMap<ChatImage | PromptImage, string>()
@@ -75,8 +106,8 @@ export function codexImageDigest(image: ChatImage, sent?: PromptImage): string |
   if (!source) return image.contentSha256
   const cached = imageDigests.get(source)
   if (cached) return cached
-  const digest = inline ? textSha256Base64Url(inline)
-    : textSha256Base64Url(`data:${picked!.mediaType};base64,`, picked!.data)
+  const digest = inline ? digestImageData('', inline)
+    : digestImageData(`data:${picked!.mediaType};base64,`, picked!.data)
   imageDigests.set(source, digest)
   return digest
 }

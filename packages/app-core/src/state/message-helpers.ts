@@ -243,6 +243,28 @@ export function codexLivePromptTurn(row: ChatItem): string | undefined {
   return row.codexTurnId ?? row.turn
 }
 
+/** A byte-limited page can contain the reply but omit its opening prompt. */
+export function positionCodexOpeners(rows: ChatItem[]): ChatItem[] {
+  if (!rows[0]?.sessionId?.startsWith('codex:')) return rows
+  let result = rows
+  for (const row of rows) {
+    if (row.kind !== 'message' || !row.codexTurnOpener) continue
+    const turn = codexLivePromptTurn(row)
+    if (!turn) continue
+    // Never infer an opener from a steer, a retry, or equal message text.
+    const sameTurn = (item: ChatItem) => item.kind === 'message' && item.sessionId === row.sessionId
+      && item.codexTurnId === turn && (item.nativeOrderSeq !== undefined || item.nativeSeq !== undefined)
+    if (result.some(item => sameTurn(item) && item.kind === 'message' && item.role === 'user' && item.codexTurnOpener !== false)) continue
+    const first = result.findIndex(sameTurn)
+    const from = result.indexOf(row)
+    if (first < 0 || from <= first) continue
+    if (result === rows) result = rows.slice()
+    result.splice(from, 1)
+    result.splice(first, 0, row)
+  }
+  return result
+}
+
 function codexLiveMessageTurn(row: ChatItem): string | undefined {
   if (row.kind === 'message' && row.role === 'assistant' && !row.streaming
     && row.nativeSeq === undefined && row.nativeOrderSeq === undefined) return row.codexTurnId ?? row.turn
@@ -275,7 +297,16 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
     if (row.role === 'user' || row.role === 'assistant') ordered.set(row.id, row)
     if (row.turnEnd) completed.add(row.codexTurnId)
   }
-  if (!completed.size || !ordered.size) return { history, live: incoming }
+  if (!ordered.size) return { history, live: incoming }
+  // On prepend, the ordered reply and its turn/end can already be visible
+  // on the newer page. A live delta or another session is never evidence.
+  for (const row of incoming) {
+    if (row.kind === 'message' && row.role === 'assistant' && row.sessionId === sessionId
+      && row.codexTurnId && row.turnEnd && (row.nativeSeq !== undefined || row.nativeOrderSeq !== undefined)) {
+      completed.add(row.codexTurnId)
+    }
+  }
+  if (!completed.size) return { history, live: incoming }
   const uploads = new Map<string, ChatFile[]>()
   // A same-ID live row already accounts for that occurrence. Reserve it
   // before falling back to content, even when it arrives after a steer.
@@ -287,6 +318,8 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
     if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || ordered.has(row.id)) return true
     for (const prompt of ordered.values()) {
       if (prompt.codexTurnId !== turn || prompt.role !== row.role || claimed.has(prompt.id)) continue
+      if (row.codexTurnOpener !== undefined && prompt.codexTurnOpener !== undefined
+        && row.codexTurnOpener !== prompt.codexTurnOpener) continue
       // Codex disk reconstruction emits item-N IDs. Two distinct native
       // assistant IDs may legitimately carry the same text in a single turn.
       if (row.role === 'assistant' && (!prompt.turnEnd || !/^item-\d+$/u.test(prompt.id)
@@ -301,8 +334,10 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
           if (a.uri?.startsWith('data:image/') && b.uri) return a.uri === b.uri
           const sent = row.promptImages?.[index]
           if (sent && sent.uri === a.uri && b.uri) return b.uri === `data:${sent.mediaType};base64,${sent.data}`
-          if (row.role === 'user' && a.contentSha256 && b.uri?.startsWith('data:image/')) {
-            return a.contentSha256 === codexImageDigest(b)
+          if (row.role === 'user' && (a.contentSha256 || b.contentSha256)) {
+            const left = codexImageDigest(a, sent)
+            const right = codexImageDigest(b)
+            if (left && right) return left === right
           }
           return !!a.attachmentId && a.attachmentId === b.attachmentId
         })) continue
@@ -410,7 +445,7 @@ export function mergeHistoryAndLive(
     if (right === undefined) return -1
     return left - right
   })
-  return insertTerminalLocalMessages(ordered, terminalLocals)
+  return insertTerminalLocalMessages(positionCodexOpeners(ordered), terminalLocals)
 }
 
 /** Reconcile durable `userQuestions` projection rows into the session's chat items. */
@@ -899,6 +934,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
         && a.text === b.text
         && a.replyGroup === b.replyGroup
         && a.codexTurnId === b.codexTurnId
+        && a.codexTurnOpener === b.codexTurnOpener
         && a.reasoning === b.reasoning
         && a.streaming === b.streaming
         && a.streamingPhase === b.streamingPhase

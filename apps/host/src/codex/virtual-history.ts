@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { coalesceCodexSubAgentActivities, projectCodexModel, projectCodexThread } from '@dsh-remote/client-core'
 import type { CodexPermissionSnapshot } from '@dsh-remote/protocol'
 import type { HarnessSessionGeneration } from '../harness-version.js'
@@ -111,6 +112,7 @@ export function projectCodexNativeHistory(
     const turn = record(rawTurn)
     const turnItems = coalesceCodexSubAgentActivities(array(turn.items))
     const toolImages = turnItems.flatMap(toolOutputImageBlocks)
+    const openerIndex = turnItems.findIndex(item => item.type === 'userMessage')
     let imageOwner = -1
     for (let index = 0;index < turnItems.length;index += 1) {
       if (turnItems[index]!.type === 'agentMessage') imageOwner = index
@@ -142,10 +144,12 @@ export function projectCodexNativeHistory(
         itemIndex === imageOwner ? toolImages : [],
         cacheToolImages,
       )) {
+        // An image prompt can fill a page by itself, without turn/start.
+        const prompt = event.type === 'user/message'
         const eventSeq = append(
           event.type,
-          event.type === 'assistant/message' && typeof turn.id === 'string'
-            ? { ...record(event.data), codexTurnId: turn.id }
+          (prompt || event.type === 'assistant/message') && nativeTurnId !== undefined
+            ? { ...record(event.data), codexTurnId: nativeTurnId, ...(prompt ? { codexTurnOpener: itemIndex === openerIndex } : {}) }
             : event.data,
           normalizeTime(item.createdAt) || time,
           event.view,
@@ -390,6 +394,15 @@ function messageContent(
 ): JsonRecord[] {
   const source = item.content ?? item.input
   const blocks = contentBlocks(source, attachmentSeed)
+  // Hash the normalized data URI once before pagination can strip its bytes.
+  // Attachment IDs include the item ID, which can change on a disk read.
+  if (item.type === 'userMessage') {
+    for (const block of blocks) {
+      if (block.type === 'image' && typeof block.url === 'string') {
+        block.contentSha256 = createHash('sha256').update(block.url).digest('base64url')
+      }
+    }
+  }
   const images = contentBlocks(supplementalImages, `${attachmentSeed}:tool-output`)
   if (blocks.length > 0 || images.length > 0) {
     return [...(blocks.length > 0 ? blocks : [{ type: 'text', text: fallbackText ?? '' }]), ...images]

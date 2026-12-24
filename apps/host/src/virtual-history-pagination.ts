@@ -36,6 +36,9 @@ const SCALAR_IDENTITY_KEYS = [
   'id',
   'role',
   'turn',
+  'codexTurnId',
+  'codexTurnOpener',
+  'nativeTurnId',
   'step',
   'toolCallId',
   'callId',
@@ -317,6 +320,8 @@ function collectAttachmentStubs(
         type: value.type,
         attachment: safeAttachment,
         ...(typeof value.mediaType === 'string' ? { mediaType: value.mediaType } : {}),
+        ...(typeof value.contentSha256 === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value.contentSha256)
+          ? { contentSha256: value.contentSha256 } : {}),
         truncated: true,
       })
     }

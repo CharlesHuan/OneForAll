@@ -13,11 +13,11 @@ export function foldHistory(events: HistoryEntry[], sessionId: string, captureCo
   let codexTurnId: string | undefined
   for (const entry of events) {
     const event = entry.event
-    // Codex history user rows have no turn of their own. Never infer one
-    // across a page boundary when the opening marker is missing.
+    // Older Codex Hosts did not stamp each prompt. Fall back to an opener
+    // only on this page, and prefer explicit native IDs on split pages.
     if (event.type === 'turn/start' && sessionId.startsWith('codex:')) codexTurnId = stringValue(event.data.nativeTurnId)
     if (event.type === 'turn/end') codexTurnId = undefined
-    const scoped = event.type === 'user/message' && codexTurnId
+    const scoped = event.type === 'user/message' && codexTurnId && !event.data.codexTurnId
       ? { ...event, data: { ...event.data, codexTurnId } } : event
     items = applyNativeEvent(items, scoped, sessionId, entry.view, captureContext)
   }
@@ -339,6 +339,7 @@ function addUserMessage(current: ChatItem[], data: UnknownRecord, sessionId: str
   const message: ChatMessage = {
     kind: 'message', id, sessionId, role: 'user', text, createdAt: now(data),
     ...(typeof data.codexTurnId === 'string' ? { codexTurnId: data.codexTurnId } : {}),
+    ...(typeof data.codexTurnOpener === 'boolean' ? { codexTurnOpener: data.codexTurnOpener } : {}),
     ...(rpcId === undefined ? {} : { requestRpcId: rpcId }),
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),
@@ -812,6 +813,7 @@ function messageImages(data: UnknownRecord, sessionId: string): NonNullable<Chat
     const attachmentId = stringValue(block.attachmentId) ?? stringValue(attachment.attachmentId)
     const uri = imageDataUri(block)
     if (uri === undefined && attachmentId === undefined) return []
+    const digest = sessionId.startsWith('codex:') ? stringValue(block.contentSha256) : undefined
     // Image attachments have been recorded under several field names across
     // Harness releases; accept whichever variant the Host persisted.
     const name = firstString(block, ['name']) ?? firstString(attachment, ['name', 'fileName'])
@@ -823,6 +825,7 @@ function messageImages(data: UnknownRecord, sessionId: string): NonNullable<Chat
     const height = firstNumber(block, ['height']) ?? firstNumber(attachment, ['height', 'imageHeight'])
     return [{
       ...(attachmentId === undefined ? {} : { attachmentId, sessionId }),
+      ...(digest && /^[A-Za-z0-9_-]{43}$/u.test(digest) ? { contentSha256: digest } : {}),
       ...(uri === undefined ? {} : { uri }),
       ...(name === undefined ? {} : { name }),
       ...(mediaType === undefined ? {} : { mediaType }),

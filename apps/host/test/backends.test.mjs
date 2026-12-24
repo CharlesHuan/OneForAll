@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -15,6 +16,7 @@ import { parseAcpCall } from '../src/acp/method-policy.ts'
 import { CodexAppServerClient } from '../src/codex/app-server.ts'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from '../src/codex/desktop-groups.ts'
 import { CodexRemoteDomain, codexBinaryCandidates } from '../src/codex/domain.ts'
+import { paginateCodexNativeHistory, projectCodexNativeHistory } from '../src/codex/virtual-history.ts'
 import { RpcRouter } from '../src/rpc-router.ts'
 import { RpcError } from '../src/safe-error.ts'
 import { createRpcRequest, decodeMessage, encodeMessage, rpcErrorPayloadSchema } from '../src/vendor/protocol/index.ts'
@@ -137,6 +139,65 @@ test('Codex stdio client initializes a local subprocess, correlates RPCs and awa
   await client.close()
   assert.equal(client.isReady(), false)
   assert.ok(child.exitCode !== null || child.signalCode !== null)
+})
+
+for (const kib of [100, 3072]) {
+  test(`Codex preserves a ${kib} KiB image prompt's identity on an isolated history page`, () => {
+    const url = 'data:image/png;base64,' + Buffer.alloc(kib * 1024, 17).toString('base64')
+    const digest = createHash('sha256').update(url).digest('base64url')
+    const history = projectCodexNativeHistory({
+      id: 'thread',
+      turns: [{ id: 'native-turn', status: 'completed', items: [
+        { id: 'item-1', type: 'userMessage', content: [{ type: 'text', text: 'look' }, { type: 'image', url }] },
+        { id: 'item-2', type: 'agentMessage', text: 'reply' },
+        { id: 'item-3', type: 'userMessage', content: [{ type: 'text', text: 'continue' }] },
+      ] }],
+    }, 'codex:thread')
+    const latest = paginateCodexNativeHistory(history, { maxMessages: 16 })
+    assert.equal(latest.hasMore, true)
+    assert.deepEqual(latest.records.map(row => row.event.type), ['assistant/message', 'user/message', 'step/end', 'turn/end'])
+    assert.equal(latest.records[0].event.data.codexTurnId, 'native-turn')
+    assert.equal(latest.records[1].event.data.codexTurnOpener, false)
+    assert.equal(latest.records.at(-1).event.data.nativeTurnId, 'native-turn')
+    const older = paginateCodexNativeHistory(history, { beforeSeq: latest.records[0].event.seq, maxMessages: 60 })
+    assert.deepEqual(older.records.map(row => row.event.type), ['user/message'])
+    const prompt = JSON.parse(JSON.stringify(older)).records[0].event.data
+    assert.equal(prompt.id, 'item-1')
+    assert.equal(prompt.codexTurnId, 'native-turn')
+    assert.equal(prompt.codexTurnOpener, true)
+    const image = prompt.content[1]
+    assert.equal(image.contentSha256, digest)
+    assert.equal(image.attachment.bytes, kib * 1024)
+    assert.equal(typeof image.attachment.attachmentId, 'string')
+    assert.equal('data' in image, kib === 100)
+    assert.equal('url' in image, kib === 100)
+  })
+}
+
+test('Codex preserves distinct user image digests even in a minimal page stub', () => {
+  const pictures = ['QUJD', 'QUJE'].map(data => ({ type: 'image', mediaType: 'image/png', data }))
+  const digests = pictures.map(image => createHash('sha256').update('data:image/png;base64,' + image.data).digest('base64url'))
+  const history = projectCodexNativeHistory({
+    id: 'thread',
+    turns: [{ id: 'native-turn', status: 'completed', items: [
+      { id: 'first', type: 'userMessage', content: 'look' },
+      { id: 'reply', type: 'agentMessage', content: pictures },
+      { id: 'second', type: 'userMessage', content: [
+        ...pictures, ...Array.from({ length: 20 }, () => ({ type: 'text', text: 'x'.repeat(400) })),
+      ] },
+    ] }],
+  }, 'codex:thread', 'v3')
+  const answer = history.entries.find(row => row.event.type === 'assistant/message').event
+  assert.equal(answer.data.message.content[0].contentSha256, undefined)
+  const page = paginateCodexNativeHistory(history, {
+    beforeSeq: answer.seq + 2, maxBytes: 1600, hardMaxBytes: 1600,
+  })
+  assert.equal(page.records.length, 1)
+  const prompt = page.records[0].event.data
+  assert.equal(prompt.truncated, true)
+  assert.equal(prompt.codexTurnId, 'native-turn')
+  assert.equal(prompt.codexTurnOpener, false)
+  assert.deepEqual(prompt.content.filter(block => block.type === 'image').map(block => block.contentSha256), digests)
 })
 
 test('Codex catalog matches the shared Windows and Python title, scope, archive and grouping cases', async t => {

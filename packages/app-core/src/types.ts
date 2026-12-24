@@ -286,6 +286,7 @@ export interface ChatItemBase {
 
 export interface ChatMessage extends ChatItemBase {
   codexTurnId?: string
+  codexTurnOpener?: boolean
   kind: 'message'
   role: 'user' | 'assistant' | 'system'
   text: string
