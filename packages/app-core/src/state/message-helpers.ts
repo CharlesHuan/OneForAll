@@ -295,7 +295,7 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
       } else if (row.text !== prompt.text || (!row.text && !row.images?.length && !row.files?.length)
         || !sameCodexFiles(row, prompt)
         || !sameOptionalArray(row.images, prompt.images, (a, b, index) => {
-          // The picker URI may be file:// while the Host returns data://.
+          // The picker can use a local URI while history carries a data URI.
           // Compare the submitted payload, never a name or dimensions alone.
           if (a.uri?.startsWith('data:image/') && b.uri) return a.uri === b.uri
           const sent = row.promptImages?.[index]

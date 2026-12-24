@@ -444,6 +444,12 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     const rows = store().messages[sessionId]!
     expect(rows.map(row => row.id)).toEqual(['item-1', 'answer-1', 'item-2', 'answer-2'])
     expect(rows[2]).toMatchObject(kind === 'upload' ? { files } : { images: [{ uri: 'data:image/png;base64,AAAA' }] })
+    if (kind === 'upload') {
+      useAppStore.setState({ selectedSession: { ...codexSession, running: true } })
+      await store().resumeConnection()
+      await vi.waitFor(() => expect(store().selectedSession?.running).toBe(false))
+      expect(store().messages[sessionId]![2]).toMatchObject({ files })
+    }
   })
 
   it.each(['memory', 'disk'])('aligns Codex upload references after a %s read and retains sizes on the next open', async source => {
@@ -528,6 +534,8 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     const outgoing = { ...echo, text: '', images: [{ uri }] }
     expect(ids([pictured, reply], [outgoing])).toEqual(['history-user', 'answer'])
     expect(ids([pictured, reply], [{ ...outgoing, images: [{ uri: 'data:image/png;base64,AABB' }] }])).toContain('live-user')
+    const picked = { uri: 'file:///shot.png', mediaType: 'image/png' as const, data: 'AABB', bytes: 3, width: 1, height: 1 }
+    expect(ids([pictured, reply], [{ ...outgoing, images: [{ uri: picked.uri }], promptImages: [picked] }])).toContain('live-user')
     // An exact live ID already accounts for this one historical prompt.
     expect(ids([input, reply], [echo, { ...echo, id: input.id }])).toContain('live-user')
     expect(ids([input, reply], [{ ...echo, turn: 'turn-2' }])).toContain('live-user')

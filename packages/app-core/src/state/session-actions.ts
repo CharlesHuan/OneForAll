@@ -602,6 +602,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           // A rebuilt Codex page can share only a turn ID with an uploaded
           // file. Let the exact reference matcher preserve its byte count.
           if (session.backend === 'codex' && item.kind === 'message' && item.role === 'user'
+            && item.nativeSeq === undefined && item.nativeOrderSeq === undefined
             && item.files?.length && items.some(row => row.kind === 'message' && row.role === 'user'
               && row.codexTurnId && row.codexTurnId === (item.codexTurnId ?? item.turn))) return [item]
           // A non-overlapping page starts a new tail. Retain live rows and pending interactions.
