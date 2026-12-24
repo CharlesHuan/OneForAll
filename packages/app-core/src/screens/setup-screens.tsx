@@ -557,7 +557,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
           </View>
 
           <GroupCard style={styles.loginNetwork}>
-            <GroupRow first icon={Server} label={labels.title} detail={serverUrl || labels.prompt}
+            <GroupRow first icon={Server} label={labels.title} detail={serverUrl || labels.manual}
               disabled={busy || oauthFlowBusy} onPress={() => setServerExpanded(true)} />
             {zeroTier && <ZeroTierRows native={zeroTier} onOnline={() => {
               if (serverUrl && !busy && !oauthFlowBusy && !email && !password && !challenge && providersPhase !== 'ready') {
@@ -565,6 +565,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
               }
             }} />}
           </GroupCard>
+          {!serverUrl && <Text style={styles.scanHint}>{labels.scan}</Text>}
           {!!serverUrl && <View style={styles.loginCard}>
             {providersPhase === 'loading'
               ? <View style={styles.loginLoading}><ActivityIndicator color={colors.primary} /></View>
@@ -1905,6 +1906,7 @@ function createStyles(colors: ThemeColors) {
   wordmarkSub: { ...type.caption, color: colors.muted, letterSpacing: 2, marginTop: 2, fontWeight: '600' },
   heroLead: { ...type.small, color: colors.muted, textAlign: 'center', marginTop: spacing.xs, maxWidth: 340 },
   loginNetwork: { width: '100%', maxWidth: 400, alignSelf: 'center', marginTop: spacing.lg },
+  scanHint: { ...type.small, color: colors.muted, width: '100%', maxWidth: 400, alignSelf: 'center', marginTop: spacing.md, paddingHorizontal: spacing.lg },
   loginCard: { width: '100%', maxWidth: 400, alignSelf: 'center', marginTop: spacing.xxl, gap: spacing.sm, paddingHorizontal: spacing.lg },
   loginLoading: { minHeight: 172, alignItems: 'center', justifyContent: 'center' },
   providerButton: { minHeight: 52, borderRadius: radius.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 52, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
