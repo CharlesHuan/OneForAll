@@ -63,6 +63,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent / "client_kit"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/markdown.js": ("markdown.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 KIT_DOWNLOADS = {
@@ -1277,7 +1278,7 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                 if not isinstance(passcode, str) or not self.runtime.verify_admin(passcode):
                     write_audit(self.runtime.db, actor_type="admin_web", actor_id="admin", actor_name="管理员",
                                 ip=ip, category="vault", action="confirm_access", status="denied")
-                    self._send_json(403, {"error": "请重新核对管理员口令。"})
+                    self._send_json(403, {"error": "管理口令不正确，请重新输入。"})
                     return
                 self.runtime.limiter.clear((ip, "login"))
                 if not confirm_policy:
@@ -1357,7 +1358,7 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                 cur = str(body.get("current_code") or "")
                 nxt = str(body.get("new_code") or "")
                 if not self.runtime.verify_admin(cur):
-                    self._send_json(401, {"error": "当前管理口令不正确"})
+                    self._send_json(403, {"error": "当前管理口令不正确。"})
                     return
                 self.runtime.set_admin_passcode(nxt)
                 write_audit(

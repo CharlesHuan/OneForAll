@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import socket
 import ssl
@@ -21,7 +22,7 @@ from eva_hub.config import HubConfig
 from eva_hub.crypto import VaultCipher, hash_admin_code, sha256_hex, verify_admin_code
 from eva_hub.db import Database
 from eva_hub.devices import DeviceManager, list_audit
-from eva_hub.server import EvaHubServer
+from eva_hub.server import WEB_DIR, EvaHubServer
 from eva_hub.vault import VaultManager
 
 
@@ -958,6 +959,24 @@ class TestEndToEndHTTPSServer(unittest.TestCase):
         change = {"id": ident, "name": "CI", "access_policy": "proxy_only"}
         admin("upsert", change, 403)
         admin("upsert", {**change, "passcode": password})
+
+    def test_console_files_and_wrong_current_passcode(self) -> None:
+        page = (WEB_DIR / "index.html").read_text("utf-8")
+        files = re.findall(r'<(?:script|link)\b[^>]* (?:src|href)="([^"]+)"', page)
+        self.assertIn("/app.js", files)
+        for path in files:
+            self.assertEqual(_http_call(self.web_base + path, method="GET")[0], 200, path)
+
+        code, _, headers = _http_call(self.web_base + "/api/bootstrap/setup", body={"code": "AdminPass#2026"},
+                                      headers=self._web_headers())
+        self.assertEqual(code, 200)
+        web = self._web_headers(headers["Set-Cookie"].split(";", 1)[0])
+        change = {"current_code": "typing-error", "new_code": "NextPass#2026"}
+        # 401 means that the session is over, and the console signs out.
+        self.assertEqual(_http_call(self.web_base + "/api/admin/password/change", body=change, headers=web)[0], 403)
+        self.assertEqual(_http_call(self.web_base + "/api/admin/overview", body={}, headers=web)[0], 200)
+        change["current_code"] = "AdminPass#2026"
+        self.assertEqual(_http_call(self.web_base + "/api/admin/password/change", body=change, headers=web)[0], 200)
 
     def test_full_zerotier_pause_resume_chat_and_vault_flow(self) -> None:
         # 1. Bootstrap admin passcode via Web Console API

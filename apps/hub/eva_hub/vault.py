@@ -532,7 +532,7 @@ class VaultManager:
                 raise RuntimeError("version_conflict")
             if existing:
                 if existing["access_policy"] == "scoped" and policy != "scoped" and not confirm_policy:
-                    raise PermissionError("取消按需授权前请再次输入管理员口令。")
+                    raise PermissionError("取消按需授权前请再次输入管理口令。")
                 # Nothing stored for the old project or target may follow an entry that is scoped
                 # before or after this change to the new one.
                 moved = "scoped" in (existing["access_policy"], policy) and (
