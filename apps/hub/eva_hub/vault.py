@@ -8,6 +8,8 @@ Design invariants:
    sliding-window rate limiting, and writes an immutable audit log.
 3. Non-admin MCP clients cannot downgrade a `proxy_only` entry to `device_read`.
 4. Every update snapshots the prior encrypted version into `vault_versions` for 1-click rollback.
+5. A change that fills in secret fields never opens the stored ones it leaves out to more devices.
+   Scoped entries do not take them along to another project or target either.
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ from .rate_limit import RateLimiter
 
 
 VALID_POLICIES = ("device_read", "proxy_only", "catalog_only", "scoped")
+# From open to hidden. A rollback keeps the stricter of the stored and the current policy.
+_STRICTNESS = ("device_read", "catalog_only", "proxy_only", "scoped")
 VALID_STATES = ("active", "unverified", "historical")
 DEFAULT_CATEGORIES = (
     "服务器与 SSH",
@@ -53,6 +57,11 @@ def _clean_aliases(raw: Any) -> list[str]:
         if s and s not in out:
             out.append(s)
     return out
+
+
+def _readers(policy: str) -> int:
+    """How far a policy lets devices read a secret: not at all, with a grant, or always."""
+    return {"scoped": 1, "device_read": 2}.get(policy, 0)
 
 
 def _merge_secret(stored: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
@@ -503,6 +512,12 @@ class VaultManager:
                 secret_obj["extra_fields"] = {
                     str(ek)[:80]: str(ev)[:4000] for ek, ev in list(data["secret"]["extra_fields"].items())[:30]
                 }
+        # Never guess here: a request to replace that is ignored would leave the old secret in place.
+        replace_secret = data.get("replace_secret")
+        if replace_secret is not None and not isinstance(replace_secret, bool):
+            raise ValueError(f"「{name}」的 replace_secret 只能是 true 或 false。")
+        if replace_secret and not secret_supplied:
+            raise ValueError(f"「{name}」要求整体替换凭据，但没有填写新内容。")
 
         ts = now_ts()
         with self.db.transaction() as conn:
@@ -524,12 +539,19 @@ class VaultManager:
                     (existing["project"], existing["target"]) != (project, target))
                 if moved and existing["has_secret"] and not secret_supplied:
                     raise ValueError("更换项目或目标时请重新填写凭据，避免把旧凭据转给其他服务。")
+                # Nor may it reach devices that could not read it before, unless the administrator
+                # changes just the policy or the archive state, which is a decision about all of it.
+                archived = int(bool(data.get("archived", existing["archived"])))
+                opened = _readers(policy) > _readers(existing["access_policy"]) or (
+                    existing["archived"] and not archived and _readers(policy) > 0)
                 # Security invariant: devices cannot modify proxy_only entries or change policy to device_read.
                 if not is_admin:
                     if existing["access_policy"] == "proxy_only":
                         raise PermissionError("Only administrator can modify proxy_only entries.")
                     if policy == "device_read" and existing["access_policy"] != "device_read":
                         raise PermissionError("Only administrator can upgrade access_policy to device_read.")
+                    if archived != existing["archived"]:
+                        raise PermissionError("Only administrator can archive or restore vault entries.")
                 new_version = existing["version"] + 1
                 conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
                 # Snapshot old version before mutating.
@@ -554,8 +576,9 @@ class VaultManager:
                         existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
                     )
                 if secret_supplied:
-                    # An empty object or replace_secret starts over. So does moving a scoped entry.
-                    if moved or data["secret"] == {} or data.get("replace_secret") is True:
+                    # An empty object or replace_secret starts over. So does a change that would hand
+                    # the fields left out here to another service or to more devices.
+                    if moved or opened or replace_secret or data["secret"] == {}:
                         plain = {}
                     plain = _merge_secret(plain, secret_obj or {})
                 # Always encrypt under the new version's AAD.
@@ -564,7 +587,6 @@ class VaultManager:
                     self.cipher.encrypt_secret(existing["id"], new_version, plain) if has_secret else (None, None)
                 )
 
-                archived = int(bool(data.get("archived", existing["archived"])))
                 conn.execute(
                     """UPDATE vault_entries
                        SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
@@ -657,11 +679,12 @@ class VaultManager:
             ).fetchone()
             if not ver:
                 raise LookupError("Target version not found.")
-            # Restore what the entry said, not who may read it: the current access policy and
-            # archive state stay, so a rollback cannot widen access. For the same reason a version
-            # that was stored as scoped is scoped again, even if the restriction was lifted since.
+            # Restore what the entry said, not who may read it. The current restrictions stay, and so
+            # do those the version was stored with, even if they were lifted since. Devices that could
+            # not read its secret then, or cannot now, need a new decision by the administrator.
             meta = {**_meta_from_row(cur), **json.loads(ver["meta_snapshot"])}
-            policy = "scoped" if meta["access_policy"] == "scoped" else cur["access_policy"]
+            policy = max(meta["access_policy"], cur["access_policy"], key=_STRICTNESS.index)
+            archived = int(bool(meta["archived"] or cur["archived"]))
             if policy == "scoped":
                 try:
                     vault_access.validate_scope(meta["project"], meta["target"])
@@ -699,7 +722,7 @@ class VaultManager:
                 """UPDATE vault_entries
                    SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
                        access_policy=?, verified_state=?, notes_public=?,
-                       has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, updated_at=?, updated_by=?
+                       has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, archived=?, updated_at=?, updated_by=?
                    WHERE id=?""",
                 (
                     meta["name"],
@@ -715,6 +738,7 @@ class VaultManager:
                     ct,
                     nonce,
                     new_version,
+                    archived,
                     ts,
                     actor_name,
                     entry_id,
@@ -813,6 +837,11 @@ class VaultManager:
             }
             if "secret" in row and isinstance(row["secret"], dict):
                 payload["secret"] = row["secret"]
+            elif row.get("secret"):
+                # Leaving it out would open the old secret instead, if the row also changes the policy.
+                raise ValueError(f'「{name}」的 secret 需要写成对象，例如 {{"password": "…"}}。')
+            if row.get("replace_secret"):
+                payload["replace_secret"] = row["replace_secret"]
 
             if key in existing_map:
                 # Only change what this row mentions. A row without a policy must not

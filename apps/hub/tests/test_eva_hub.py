@@ -494,6 +494,104 @@ class TestVaultAndChatsCore(unittest.TestCase):
             result = self.vault.import_catalog_rows([{"name": name, "account": "root", "category": c} for c in ("一", "二")])
             self.assertEqual((result["created"], result["updated"], result["skipped"]), (*expected, 0))
 
+    def _device_reads(self, ident):
+        """What a device gets to see that has not read anything yet, or None."""
+        try:
+            return self.vault.read_secret(ident, actor_type="device", actor_id=secrets.token_hex(8), actor_name="Laptop",
+                                          reason="CI")["secret"]
+        except PermissionError:
+            return None
+
+    def test_vault_fields_left_out_never_reach_more_devices(self) -> None:
+        one, policies = "https://one.example", ("device_read", "scoped", "catalog_only", "proxy_only")
+        opens = {("proxy_only", "scoped"), ("proxy_only", "device_read"), ("catalog_only", "scoped"),
+                 ("catalog_only", "device_read"), ("scoped", "device_read")}
+        for old in policies:
+            for new in policies:
+                with self.subTest(old=old, new=new):
+                    entry, admin = self._vault_entry(target=one, access_policy=old)
+                    secret = self._vault_secret(entry["id"])
+                    self.vault.upsert_entry({"id": entry["id"], "access_policy": new, "secret": {"password": "pw-2"}},
+                                            **admin, confirm_policy=True)
+                    kept = {} if (old, new) in opens else secret
+                    self.assertEqual(self._vault_secret(entry["id"]), {**kept, "password": "pw-2"})
+                    # The policy alone is a decision about everything that is stored.
+                    entry, _ = self._vault_entry(target=one, access_policy=old)
+                    self.vault.upsert_entry({"id": entry["id"], "access_policy": new}, **admin, confirm_policy=True)
+                    self.assertEqual(self._vault_secret(entry["id"]), secret)
+        # Taking an entry out of the archive opens it too, if its policy lets devices read it.
+        for policy in policies:
+            with self.subTest(archived=policy):
+                entry, admin = self._vault_entry(target=one, access_policy=policy)
+                secret = self._vault_secret(entry["id"])
+                for change in ({"archived": True}, {"archived": False}, {"archived": True}):
+                    self.vault.upsert_entry({"id": entry["id"], **change}, **admin)
+                    self.assertEqual(self._vault_secret(entry["id"]), secret)
+                self.vault.upsert_entry({"id": entry["id"], "archived": False, "secret": {"password": "pw-2"}}, **admin)
+                kept = {} if policy in ("device_read", "scoped") else secret
+                self.assertEqual(self._vault_secret(entry["id"]), {**kept, "password": "pw-2"})
+
+    def test_vault_import_replaces_the_whole_secret_on_request(self) -> None:
+        # Only the administrator could read the entry. A row opens it and brings a new password.
+        for policy in ("proxy_only", "catalog_only"):
+            for extra in ({}, {"replace_secret": False}, {"replace_secret": True}):
+                with self.subTest(policy=policy, extra=extra):
+                    entry, _ = self._vault_entry(name=f"{policy} {extra}", access_policy=policy)
+                    self.assertIsNone(self._device_reads(entry["id"]))
+                    self.vault.import_catalog_rows([{"name": entry["name"], "account": "root", "access_policy": "device_read",
+                                                     "secret": {"password": "pw-2"}, **extra}])
+                    self.assertEqual(self._device_reads(entry["id"]), {"password": "pw-2"})
+        # With the policy left as it is, the row decides whether the other fields stay.
+        entry, _ = self._vault_entry(access_policy="proxy_only")
+        row = {"name": entry["name"], "account": "root", "secret": {"password": "pw-2"}}
+        secret = self._vault_secret(entry["id"])
+        self.vault.import_catalog_rows([row])
+        self.assertEqual(self._vault_secret(entry["id"]), {**secret, "password": "pw-2"})
+        self.vault.import_catalog_rows([{**row, "replace_secret": True}])
+        self.assertEqual(self._vault_secret(entry["id"]), {"password": "pw-2"})
+        # A request that cannot be carried out is reported with the entry it belongs to, not ignored.
+        for unclear in ({"replace_secret": True, "secret": None}, {"replace_secret": "true"}, {"replace_secret": 1},
+                        {"secret": "pw-3"}):
+            with self.assertRaisesRegex(ValueError, entry["name"]):
+                self.vault.import_catalog_rows([{**row, "access_policy": "device_read", **unclear}])
+        after = self.vault.get_entry_detail(entry["id"])
+        self.assertEqual((after["version"], after["access_policy"]), (3, "proxy_only"))
+
+    def test_vault_rollback_keeps_the_stricter_restriction(self) -> None:
+        strictness = ("device_read", "catalog_only", "proxy_only", "scoped")
+        for stored in strictness:
+            for now in strictness:
+                with self.subTest(stored=stored, now=now):
+                    entry, admin = self._vault_entry(target="https://one.example", access_policy=stored)
+                    secret = self._vault_secret(entry["id"])
+                    self.vault.upsert_entry({"id": entry["id"], "access_policy": now, "secret": {"password": "pw-2"}},
+                                            **admin, confirm_policy=True)
+                    back = self.vault.rollback_version(entry["id"], 1, actor_name="admin")
+                    self.assertEqual(back["access_policy"], max(stored, now, key=strictness.index))
+                    self.assertEqual(self._vault_secret(entry["id"]), secret)
+                    self.assertEqual(self._device_reads(entry["id"]), secret if stored == now == "device_read" else None)
+        # Version 2 was archived, so devices could not read it.
+        entry, admin = self._vault_entry()
+        for archived in (True, False):
+            self.vault.upsert_entry({"id": entry["id"], "archived": archived}, **admin)
+        self.assertFalse(self.vault.rollback_version(entry["id"], 1, actor_name="admin")["archived"])
+        self.assertTrue(self.vault.rollback_version(entry["id"], 2, actor_name="admin")["archived"])
+        self.assertIsNone(self._device_reads(entry["id"]))
+
+    def test_devices_cannot_change_the_archive_state_of_a_vault_entry(self) -> None:
+        entry, admin = self._vault_entry()
+        device = dict(actor_type="device", actor_id="dev1", actor_name="Laptop", is_admin=False)
+        change = {"id": entry["id"], "name": entry["name"]}
+        # Sending back what the entry says already is not a change.
+        self.vault.upsert_entry({**change, "archived": False, "notes_public": "x"}, **device)
+        with self.assertRaises(PermissionError):
+            self.vault.upsert_entry({**change, "archived": True}, **device)
+        self.vault.upsert_entry({**change, "archived": True}, **admin)
+        with self.assertRaises(PermissionError):
+            self.vault.upsert_entry({**change, "archived": False}, **device)
+        self.assertTrue(self.vault.get_entry_detail(entry["id"])["archived"])
+        self.assertIsNone(self._device_reads(entry["id"]))
+
     def test_vault_import_leaves_an_entry_alone_that_changed_meanwhile(self) -> None:
         for extra in ({}, {"secret": {"password": "from the import"}}, {"access_policy": "device_read"}):
             entry, admin = self._vault_entry(target="https://one.example")
