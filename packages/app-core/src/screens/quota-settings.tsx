@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text } from 'react-native'
 import { strings } from '../locales/i18n'
+import { formatAntigravityGroupTitle, selectAntigravityGroup } from '../services/antigravity-usage'
 import { formatSyncPercent } from '../services/quota-format'
 import { DEFAULT_DEEPSEEK_BALANCE_URL, formatBalance, useEvaSyncQuotaStore } from '../state/eva-sync-quota'
 import { useAppStore } from '../state/store'
@@ -21,7 +22,9 @@ export function QuotaSettings() {
   const antigravityAvailable = useAppStore(state => state.antigravityAvailable)
   const hostKey = useAppStore(state => state.selectedDevice?.deviceId) ?? 'default'
   const codexWeeklyPercent = useEvaSyncQuotaStore(state => state.codexWeeklyPercent)
+  const codexHostKey = useEvaSyncQuotaStore(state => state.codexHostKey)
   const codexLoading = useEvaSyncQuotaStore(state => state.codexLoading)
+  const antigravityUsage = useEvaSyncQuotaStore(state => state.antigravityUsage)
   const antigravityWeeklyPercent = useEvaSyncQuotaStore(state => state.antigravityWeeklyPercent)
   const antigravity5hPercent = useEvaSyncQuotaStore(state => state.antigravity5hPercent)
   const antigravityHostKey = useEvaSyncQuotaStore(state => state.antigravityHostKey)
@@ -79,8 +82,10 @@ export function QuotaSettings() {
   }
 
   const antigravityKnown = antigravityReady && antigravityHostKey === hostKey && antigravityWeeklyPercent !== undefined
-  const antigravityDetail = antigravityKnown
-    ? strings.quota.antigravityDetail(formatSyncPercent(antigravity5hPercent), formatSyncPercent(antigravityWeeklyPercent))
+  // The row has room for one of the two groups of models, the page behind it shows both.
+  const antigravityGroup = antigravityKnown ? selectAntigravityGroup(antigravityUsage) : undefined
+  const antigravityDetail = antigravityGroup !== undefined
+    ? `${formatAntigravityGroupTitle(antigravityGroup.name)} · ${strings.quota.antigravityDetail(formatSyncPercent(antigravity5hPercent), formatSyncPercent(antigravityWeeklyPercent))}`
     : !antigravityReady ? strings.quota.antigravityOffline
       : antigravityError === undefined ? strings.quota.antigravityRead
         : antigravityError === 'hostUpdate' ? strings.quota.needsUpdate : strings.quota.readFailed
@@ -97,7 +102,7 @@ export function QuotaSettings() {
           icon={Gauge}
           label="Codex"
           detail={strings.quota.codexDetail}
-          value={codexLoading ? undefined : codexReady ? formatSyncPercent(codexWeeklyPercent) : strings.quota.notConnected}
+          value={codexLoading ? undefined : codexReady ? formatSyncPercent(codexHostKey === hostKey ? codexWeeklyPercent : undefined) : strings.quota.notConnected}
           accessory={codexLoading ? busy : undefined}
           chevron={false}
           onPress={codexReady ? () => void useEvaSyncQuotaStore.getState().refreshCodexQuota(hostKey, true) : undefined}

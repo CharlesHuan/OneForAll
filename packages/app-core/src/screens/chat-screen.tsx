@@ -1021,7 +1021,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const { colors } = useTheme()
-  const quota = useEvaSyncDisplay(session?.backend ?? 'harness')
+  const quota = useEvaSyncDisplay(session?.backend ?? 'harness', sessionModels?.current.model ?? null)
   const styles = useThemedStyles(createStyles)
   // Landscape phones are short: keep the composer compact when the IME is up
   // and let the list use a readable centred column on wide windows.
@@ -1921,7 +1921,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
       {quota.available && (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${quota.kind === 'balance' ? strings.quota.balance : strings.quota.weekly} ${quota.syncText}`}
+          accessibilityLabel={`${quota.label} ${quota.syncText}`}
           accessibilityHint={strings.quota.refresh}
           onPress={quota.refresh}
           hitSlop={8}

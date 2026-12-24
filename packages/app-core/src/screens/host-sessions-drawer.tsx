@@ -883,7 +883,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const { colors } = useTheme()
   const insets = useSafeAreaInsets()
   const quota = useEvaSyncDisplay(backend)
-  const quotaLabel = quota.kind === 'balance' ? strings.quota.balance : strings.quota.weekly
   const styles = useThemedStyles(createStyles)
 
   useEffect(() => {
@@ -1853,14 +1852,14 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           {quota.available && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${quotaLabel} ${quota.syncText}`}
+              accessibilityLabel={`${quota.label} ${quota.syncText}`}
               accessibilityHint={strings.quota.refresh}
               onPress={quota.refresh}
               hitSlop={8}
               style={({ pressed }) => [styles.hostHeroQuota, pressed && styles.pressedFade]}
             >
               <View style={styles.hostHeroQuotaLine}>
-                <Text style={styles.hostFooterStatusText} numberOfLines={1}>{quotaLabel}</Text>
+                <Text style={styles.hostFooterStatusText} numberOfLines={2}>{quota.label}</Text>
                 <Text style={styles.hostHeroQuotaText} numberOfLines={1}>{quota.syncText}</Text>
               </View>
               <PixelBattery percent={quota.syncPercent} colors={colors} />
@@ -2862,7 +2861,7 @@ const createStyles = (colors: ThemeColors) =>
     hostHeroStatus: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     hostHeroQuota: { marginTop: 3, gap: 3 },
     hostHeroQuotaLine: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm },
-    hostHeroQuotaText: { ...type.caption, fontSize: 12.5, fontWeight: '700', color: colors.ink, ...tabularNumsStyle },
+    hostHeroQuotaText: { ...type.caption, flexShrink: 0, fontSize: 12.5, fontWeight: '700', color: colors.ink, ...tabularNumsStyle },
     drawerErrorBanner: { marginHorizontal: spacing.md, marginTop: spacing.sm, marginBottom: spacing.xs },
     iconBtn: { width: 34, height: 34, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     iconBtnRound: { width: 36, height: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: UNIT, borderColor: colors.separator, ...floatingShadow(colors) },
@@ -2967,7 +2966,7 @@ const createStyles = (colors: ThemeColors) =>
     hostFooterName: { ...type.bodyStrong, fontSize: 13.5, lineHeight: 18, color: colors.ink, flexShrink: 1 },
     hostFooterStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
     hostFooterDot: { width: 6, height: 6, borderRadius: 1 },
-    hostFooterStatusText: { ...type.caption, fontSize: 12, color: colors.muted },
+    hostFooterStatusText: { ...type.caption, flexShrink: 1, fontSize: 12, color: colors.muted },
     footerSettingsBtn: {
       width: 36,
       height: 36,
