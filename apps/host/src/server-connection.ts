@@ -781,7 +781,7 @@ export class HostServerConnection {
       await this.identities.requestTrust(phone, this.api.baseUrl).catch(() => this.logger.warn('cannot save the phone approval request'))
       if (this.socket !== sourceSocket) return
       this.sendControl('connect.rejected', { connectionId: payload.connectionId, code: 'PIN_REQUIRED',
-        message: 'This computer has not approved this phone. Run the Host with --trust-phone=list on the computer. / 电脑尚未批准这部手机。请在电脑上用 --trust-phone=list 核对并批准。' })
+        message: 'This computer has not approved this phone. Approve it in the EVA Hub client on the computer, or run the Host with --trust-phone=list. / 电脑尚未批准这部手机。请在电脑的 EVA Hub 客户端点「批准新手机」，或用 --trust-phone=list 核对并批准。' })
       this.logger.stage('connect.rejected', this.identity.deviceId, 'PIN_REQUIRED')
       this.logger.warn('connection rejected until this phone is approved', {
         clientDeviceId: shortId(payload.clientDeviceId),

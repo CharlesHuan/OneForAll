@@ -65,7 +65,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     config: { type: 'string' }, 'ipc-file': { type: 'string' }, 'lock-file': { type: 'string' },
     'data-dir': { type: 'string' }, 'dsh-home': { type: 'string' }, 'service-mode': { type: 'string' },
-    'set-host-policy': { type: 'string' }, 'trust-phone': { type: 'string' }, request: { type: 'string' },
+    'set-host-policy': { type: 'string' }, 'trust-phone': { type: 'string' }, request: { type: 'string' }, json: { type: 'boolean' },
     'import-pairing': { type: 'string' }, realm: { type: 'string' },
     setup: { type: 'boolean' }, server: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' },
     'ca-file': { type: 'string' }, 'allow-http': { type: 'boolean' }, help: { type: 'boolean' },
@@ -77,7 +77,7 @@ async function main() {
       '  --setup --server URL --email EMAIL [--name NAME] [--ca-file FILE] [--allow-http]\n' +
       '  [--no-backends] [--enable-terminal]\n' +
       '  --set-host-policy off | codex_full_access,acp_auto_approve,remote_terminal\n' +
-      '  --trust-phone=list | --trust-phone=KEY --request=ID\n' +
+      '  --trust-phone=list [--json] | --trust-phone=KEY --request=ID\n' +
       '  --import-pairing OLD_DSH_HOME --realm ID --config FILE --data-dir DIR\n' +
       '  --setup --realm ID --config FILE --data-dir DIR --server URL --email EMAIL\n' +
       '  --version | --self-test | --help\n' +
@@ -90,6 +90,7 @@ async function main() {
   if (!values.setup && (values.server || values.email || values.name || values['ca-file'] || values['allow-http'])) {
     throw new SetupError('Only use relay and account options with --setup.')
   }
+  if (values.json && values['trust-phone'] !== 'list') throw new SetupError('Use --json only with --trust-phone=list.')
   // Older Windows supervisors supplied another app's home. Never use its
   // identities. Keep managed state beside the external Hub configuration.
   const managed = values['dsh-home'] && values.config && values['service-mode']
@@ -120,13 +121,13 @@ async function main() {
     return
   }
   if (values['trust-phone'] !== undefined) {
-    if (Object.keys(values).some(option => !['trust-phone', 'request', 'data-dir'].includes(option))) {
+    if (Object.keys(values).some(option => !['trust-phone', 'request', 'data-dir', 'json'].includes(option))) {
       throw new SetupError('Only use --trust-phone locally, optionally with --data-dir.')
     }
     if ((values['trust-phone'] === 'list') !== (values.request === undefined)) {
       throw new SetupError('To approve a phone, use its whole line from --trust-phone=list, including --request.')
     }
-    const result = await trustPhone(home, values['trust-phone'], values.request)
+    const result = await trustPhone(home, values['trust-phone'], values.request, values.json)
     if (!result) throw new SetupError('No request with this ID and key is waiting. Check it with --trust-phone=list.')
     console.log(result)
     return

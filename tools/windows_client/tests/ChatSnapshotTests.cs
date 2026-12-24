@@ -1,8 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using EvaHubConnect;
 using GitRelease = EvaHub.Remote.GitRelease;
 
@@ -449,6 +454,96 @@ static class WindowsSnapshotHttps
             return 0;
         }
         catch (Exception) { return stage; } // No HTTP bodies or device data in diagnostics.
+    }
+}
+
+// The Python test installs a stand-in engine below this folder. No supervisor, pipe or user profile is involved.
+static class WindowsPhoneApproval
+{
+    [STAThread]
+    public static int Main()
+    {
+        int stage = 1;
+        try
+        {
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            var client = new RemoteServiceClient("EVA.Test.Phones.Service", "EVA.Test.Phones.Daemon",
+                Path.Combine(root, "state"), Path.Combine(root, "home"));
+            var phones = client.WaitingPhones(false);
+            if (phones.Count != 3 || phones[0].Name != "小米 15" || phones[0].Platform != "android" || phones[0].Realm != "one" ||
+                phones[0].LastTried.ToUniversalTime() != new DateTime(2023, 11, 14, 22, 13, 20, DateTimeKind.Utc)) return stage;
+            stage = 2;
+            client.ApprovePhone(false, phones[0]);
+            stage = 3;
+            try { client.ApprovePhone(false, phones[1]); return stage; } // The engine refuses this one.
+            catch (InvalidOperationException) { }
+            stage = 4;
+            string valid = File.ReadAllText(Path.Combine(root, "home", "phones.json"));
+            if (WaitingPhone.Parse(valid).Count != 3) return stage;
+            foreach (string unsafeReply in new[] { "{}", "[null]", valid.Replace(phones[0].Key, "-x"),
+                valid.Replace(phones[0].Id, "1 --server x"), valid.Replace("\"id\"", "\"other\""), valid.Replace("\"realm\"", "\"other\"") })
+                try { WaitingPhone.Parse(unsafeReply); return stage; }
+                catch (InvalidDataException) { }
+            stage = 5;
+            if (!Window(client, phones)) return stage;
+            stage = 6;
+            File.WriteAllText(Path.Combine(root, "home", "outdated"), "");
+            try { client.WaitingPhones(false); return stage; }
+            catch (InvalidOperationException ex) { return ex.Message.Contains("检查更新") ? 0 : stage; }
+        }
+        catch (Exception) { return stage; }
+    }
+
+    // The real window, outside the screen. The first two requests come from one phone, through one address.
+    // Each request needs its own confirmation, and a refused one stays.
+    static bool Window(RemoteServiceClient client, List<WaitingPhone> phones)
+    {
+        bool passed = false;
+        var asked = new List<WaitingPhone>();
+        using (var engine = new ManualResetEvent(false))
+        using (var owner = new MainForm(3, true, client))
+        using (var window = owner.PhoneDialog(phones, phone => {
+            asked.Add(phone);
+            engine.WaitOne(10000);
+            if (asked.Count == 1) throw new InvalidOperationException("refused");
+        }))
+        {
+            Func<string, Control> find = name => window.Controls.Find(name, true).Single();
+            var list = (ListView)find("waitingPhones");
+            var confirmed = (CheckBox)find("keyMatches");
+            var accept = (Button)find("approvePhone");
+            Func<int, WaitingPhone, bool> waits = (count, phone) => list.Items.Count == count &&
+                find("phoneKey").Text == (phone == null ? "" : phone.Key) && !confirmed.Checked && !accept.Enabled &&
+                (phone == null ? list.SelectedItems.Count == 0 : list.SelectedItems[0].Tag == phone);
+            Func<string, Task<bool>> approve = async answer => {
+                confirmed.Checked = true;
+                accept.PerformClick();
+                window.Close(); // Has no effect until the engine has answered.
+                engine.Set();
+                while (!list.Enabled) await Task.Delay(20);
+                return find("approvalResult").Text.Contains(answer);
+            };
+            window.StartPosition = FormStartPosition.Manual;
+            window.Location = new Point(-20000, -20000);
+            window.Shown += async delegate {
+                bool first = waits(3, phones[0]);
+                confirmed.Checked = true;
+                bool ready = accept.Enabled;
+                list.Items[2].Selected = true;
+                bool other = waits(3, phones[2]);
+                list.Items[1].Selected = true;
+                Func<int, string> only = index => "只对注册域 " + phones[index].Realm + "（" + phones[index].Relay + "）生效";
+                passed = first && ready && other && waits(3, phones[1]) &&
+                    await approve("refused") && waits(3, phones[1]) &&
+                    await approve(only(1)) && waits(2, phones[0]) &&
+                    await approve(only(0)) && waits(1, phones[2]) &&
+                    await approve(only(2)) && waits(0, null) &&
+                    asked.SequenceEqual(new[] { phones[1], phones[1], phones[0], phones[2] });
+                window.Close();
+            };
+            Application.Run(window);
+        }
+        return passed;
     }
 }
 
