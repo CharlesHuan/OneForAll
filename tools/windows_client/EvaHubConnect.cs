@@ -804,11 +804,13 @@ namespace EvaHubConnect
         private readonly Color CardBg = Color.White;
         private readonly Color BorderCol = Color.FromArgb(226, 232, 240);
         private readonly Color InkCol = Color.FromArgb(15, 23, 42);
-        private readonly Color MutedCol = Color.FromArgb(100, 116, 139);
+        private readonly Color MutedCol = Color.FromArgb(85, 98, 122);
         private readonly Color PrimaryCol = Color.FromArgb(55, 48, 163);
         private readonly Color OkCol = Color.FromArgb(4, 120, 87);
         private readonly Color WarnCol = Color.FromArgb(180, 83, 9);
         private readonly Color DangerCol = Color.FromArgb(190, 18, 60);
+
+        private const string UploadText = "一键上传选中对话", DownloadText = "一键下载选中对话";
 
         private float _dpi = 1.0f;
         private Label _lblConn;
@@ -819,6 +821,9 @@ namespace EvaHubConnect
         private TextBox _txtLanHost;
         private TextBox _txtAlias;
         private TextBox _txtLog;
+        private Label _lblLastLog;
+        private Button _btnLog;
+        private RowStyle _logRow;
         private Button _btnOpenWeb;
         private Button _btnTest;
         private Button _btnAll;
@@ -1031,7 +1036,7 @@ namespace EvaHubConnect
         {
             SuspendLayout();
 
-            // Root 5-row dock layout: Header | Tab Strip | Collapsible OTA Banner | Tab Content Host | Bottom Log Panel
+            // Root 5-row dock layout: Header | Tab Strip | Collapsible OTA Banner | Tab Content Host | Collapsible Log
             var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -1046,7 +1051,8 @@ namespace EvaHubConnect
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(96)));
+            _logRow = new RowStyle(SizeType.Absolute, S(46));
+            root.RowStyles.Add(_logRow);
 
             // ---------- 1. Header Banner ----------
             var hdr = new TableLayoutPanel
@@ -1100,9 +1106,13 @@ namespace EvaHubConnect
                 Anchor = AnchorStyles.Right, Margin = Padding.Empty, WrapContents = false
             };
             RemoteButton = MakeBtn("远控 · 检查中 ▾", Color.White, PrimaryCol, 124);
-            RemoteButton.Margin = SP(12, 0, 0, 0);
+            RemoteButton.Margin = SP(8, 0, 0, 0);
             RemoteButton.AccessibleName = "手机远控与托盘菜单";
+            _btnCheckUpdate = MakeBtn("检查更新", Color.White, InkCol, 86);
+            _btnCheckUpdate.Margin = SP(12, 0, 0, 0);
+            _btnCheckUpdate.Click += (s, e) => CheckOtaUpdateAsync();
             services.Controls.Add(_lblConn);
+            services.Controls.Add(_btnCheckUpdate);
             services.Controls.Add(RemoteButton);
             hdr.Controls.Add(services, 1, 0);
             hdr.Controls.Add(lblSub, 0, 1);
@@ -1137,11 +1147,7 @@ namespace EvaHubConnect
             _btnTabRemote.Margin = SP(0, 0, 8, 4);
             _btnTabRemote.Click += (s, e) => SwitchTab(3);
 
-            _btnCheckUpdate = MakeBtn("检查更新", Color.White, PrimaryCol, 106);
-            _btnCheckUpdate.Margin = SP(4, 0, 0, 4);
-            _btnCheckUpdate.Click += (s, e) => CheckOtaUpdateAsync();
-
-            tabBar.Controls.AddRange(new Control[] { _btnTabSetup, _btnTabSync, _btnTabCloud, _btnTabRemote, _btnCheckUpdate });
+            tabBar.Controls.AddRange(new Control[] { _btnTabSetup, _btnTabSync, _btnTabCloud, _btnTabRemote });
             root.Controls.Add(tabBar, 0, 1);
 
             // ---------- 1.8. Collapsible OTA Update Banner ----------
@@ -1418,12 +1424,38 @@ namespace EvaHubConnect
             {
                 Text = "选择要接入的 Agent 客户端（点击即自动配置并提交后台审批）",
                 AutoSize = true,
+                Anchor = AnchorStyles.Left,
                 Font = UiFont("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                Margin = SP(0, 0, 0, 10),
-                Tag = 84
+                Margin = SP(0, 0, 10, 0),
+                Tag = 370
             };
             _wrapLabels.Add(lblClientHead);
-            clientTbl.Controls.Add(lblClientHead);
+            _btnAll = MakeBtn("一键配置全部已检测客户端并提交审批", PrimaryCol, Color.White, 250);
+            _btnAll.Anchor = AnchorStyles.Right;
+            _btnAll.Margin = Padding.Empty;
+            _btnAll.Click += (s, e) =>
+            {
+                var targets = new List<string>();
+                foreach (var k in new[] { "antigravity", "codex", "claude", "claude-desktop", "dsh" })
+                {
+                    if (HubCore.IsClientDetected(k)) targets.Add(k);
+                }
+                if (targets.Count == 0) targets.Add("antigravity");
+                RunEnrollAndConfigureAsync(targets.ToArray());
+            };
+            var clientHead = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                Margin = SP(0, 0, 0, 10)
+            };
+            clientHead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            clientHead.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            clientHead.Controls.Add(lblClientHead, 0, 0);
+            clientHead.Controls.Add(_btnAll, 1, 0);
+            clientTbl.Controls.Add(clientHead);
 
             var clients = new[]
             {
@@ -1489,7 +1521,7 @@ namespace EvaHubConnect
                 };
                 _clientStateLabels[key] = stLbl;
 
-                var btn = MakeBtn("一键配置并申请", PrimaryCol, Color.White, 124);
+                var btn = MakeBtn("一键配置并申请", Color.White, PrimaryCol, 124);
                 btn.Anchor = AnchorStyles.Right;
                 btn.Margin = SP(0, 2, 0, 2);
                 btn.Click += (s, e) => RunEnrollAndConfigureAsync(new[] { key });
@@ -1503,7 +1535,7 @@ namespace EvaHubConnect
             gridCard.Controls.Add(clientTbl);
             stack.Controls.Add(gridCard);
 
-            // ---- Card C: Wrapping Primary Action Buttons ----
+            // ---- Row C: Checks ----
             var actFlow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -1513,19 +1545,6 @@ namespace EvaHubConnect
                 WrapContents = true,
                 Margin = SP(0, 2, 0, 8)
             };
-            _btnAll = MakeBtn("一键配置全部已检测客户端并提交审批", PrimaryCol, Color.White, 250);
-            _btnAll.Margin = SP(0, 0, 10, 6);
-            _btnAll.Click += (s, e) =>
-            {
-                var targets = new List<string>();
-                foreach (var k in new[] { "antigravity", "codex", "claude", "claude-desktop", "dsh" })
-                {
-                    if (HubCore.IsClientDetected(k)) targets.Add(k);
-                }
-                if (targets.Count == 0) targets.Add("antigravity");
-                RunEnrollAndConfigureAsync(targets.ToArray());
-            };
-
             _btnTest = MakeBtn("自检 MCP 连通与已获批权限", Color.White, InkCol, 190);
             _btnTest.Margin = SP(0, 0, 10, 6);
             _btnTest.Click += (s, e) => RunSelfTestAsync();
@@ -1534,7 +1553,7 @@ namespace EvaHubConnect
             btnReprobe.Margin = SP(0, 0, 0, 6);
             btnReprobe.Click += (s, e) => ProbeHubAsync();
 
-            actFlow.Controls.AddRange(new Control[] { _btnAll, _btnTest, btnReprobe });
+            actFlow.Controls.AddRange(new Control[] { _btnTest, btnReprobe });
             stack.Controls.Add(actFlow);
 
             scrollHost.Controls.Add(stack);
@@ -1555,15 +1574,56 @@ namespace EvaHubConnect
             tabHost.Controls.Add(_panelRemote);
             root.Controls.Add(tabHost, 0, 3);
 
-            // ---------- 3. Bottom Log Console ----------
-            var logWrap = new Panel
+            // ---------- 3. Log: the newest line is always visible, the others on request ----------
+            var logWrap = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 2,
                 BackColor = BgColor,
-                Padding = SP(16, 4, 16, 12)
+                Padding = SP(16, 6, 16, 8),
+                Margin = Padding.Empty
             };
+            logWrap.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(BorderCol, 1))
+                    e.Graphics.DrawLine(pen, 0, 0, logWrap.Width, 0);
+            };
+            logWrap.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            logWrap.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logWrap.RowStyles.Add(new RowStyle(SizeType.Absolute, S(32)));
+            logWrap.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            logWrap.Controls.Add(new Label
+            {
+                Text = "运行日志",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Font = UiFont("Microsoft YaHei UI", 9f, FontStyle.Bold),
+                Margin = SP(0, 0, 10, 0)
+            }, 0, 0);
+            _lblLastLog = new Label
+            {
+                Text = "还没有记录",
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = MutedCol,
+                Font = UiFont("Microsoft YaHei UI", 9f),
+                Margin = SP(0, 0, 10, 0)
+            };
+            logWrap.Controls.Add(_lblLastLog, 1, 0);
+            _btnLog = MakeBtn("展开", Color.White, InkCol, 64);
+            _btnLog.Margin = Padding.Empty;
+            _btnLog.AccessibleName = "展开运行日志";
+            _btnLog.Click += (s, e) => ShowLog(!_txtLog.Visible);
+            logWrap.Controls.Add(_btnLog, 2, 0);
             _txtLog = new TextBox
             {
+                Visible = false,
+                Margin = SP(0, 6, 0, 0),
+                AccessibleName = "运行日志",
                 Dock = DockStyle.Fill,
                 Multiline = true,
                 ReadOnly = true,
@@ -1572,7 +1632,8 @@ namespace EvaHubConnect
                 ForeColor = Color.FromArgb(226, 232, 240),
                 Font = UiFont("Consolas", 9f)
             };
-            logWrap.Controls.Add(_txtLog);
+            logWrap.Controls.Add(_txtLog, 0, 1);
+            logWrap.SetColumnSpan(_txtLog, 3);
             root.Controls.Add(logWrap, 0, 4);
 
             Controls.Add(root);
@@ -1901,7 +1962,7 @@ namespace EvaHubConnect
             leftProg.Controls.Add(_lblSelectedSummary, 0, 0);
             leftProg.Controls.Add(_syncProgress, 0, 1);
 
-            _btnSyncNow = MakeBtn("一键上传 (" + HubCore.RecommendedUploadWorkers + "线程)", PrimaryCol, Color.White, 162);
+            _btnSyncNow = MakeBtn(UploadText, PrimaryCol, Color.White, 162);
             _btnSyncNow.Anchor = AnchorStyles.Right;
             _btnSyncNow.Margin = SP(0, 2, 0, 0);
             _btnSyncNow.Click += (s, e) => OnUploadButtonClick();
@@ -2067,9 +2128,9 @@ namespace EvaHubConnect
                 BorderStyle = BorderStyle.None,
                 Font = UiFont("Microsoft YaHei UI", 9f)
             };
-            _lvCloud.Columns.Add("来源设备", S(132));
-            _lvCloud.Columns.Add("客户端", S(76));
-            _lvCloud.Columns.Add("对话标题", S(286));
+            _lvCloud.Columns.Add("来源设备", S(128));
+            _lvCloud.Columns.Add("客户端", S(124));
+            _lvCloud.Columns.Add("对话标题", S(242));
             _lvCloud.Columns.Add("项目文件夹", S(94));
             _lvCloud.Columns.Add("完整度", S(94));
             _lvCloud.Columns.Add("最近更新", S(124));
@@ -2244,7 +2305,7 @@ namespace EvaHubConnect
             _btnCopyHandoff.Margin = SP(0, 2, 8, 0);
             _btnCopyHandoff.Click += (s, e) => CopyCloudHandoffPrompt();
 
-            _btnCloudDownload = MakeBtn("一键下载 (" + HubCore.RecommendedDownloadWorkers + "线程)", OkCol, Color.White, 158);
+            _btnCloudDownload = MakeBtn(DownloadText, OkCol, Color.White, 158);
             _btnCloudDownload.Anchor = AnchorStyles.Right;
             _btnCloudDownload.Margin = SP(0, 2, 0, 0);
             _btnCloudDownload.Click += (s, e) => OnDownloadButtonClick();
@@ -2412,7 +2473,7 @@ namespace EvaHubConnect
             }
             else
             {
-                _lblSelectedSummary.Text = "已勾选 " + cnt + " 条本地对话 · 点击「一键上传选中对话」推送到 EVA Hub 云端";
+                _lblSelectedSummary.Text = "已勾选 " + cnt + " 条本地对话 · 点击「" + UploadText + "」推送到 EVA Hub 云端";
                 _lblSelectedSummary.ForeColor = PrimaryCol;
             }
         }
@@ -2589,7 +2650,7 @@ namespace EvaHubConnect
                 BeginInvoke((Action)(() =>
                 {
                     _syncingChats = false;
-                    _btnSyncNow.Text = "一键上传 (" + HubCore.RecommendedUploadWorkers + "线程)";
+                    _btnSyncNow.Text = UploadText;
                     _btnSyncNow.BackColor = PrimaryCol;
                     _btnSyncNow.FlatAppearance.BorderColor = PrimaryCol;
                     _btnSyncNow.Enabled = true;
@@ -2736,12 +2797,13 @@ namespace EvaHubConnect
                             || (c.Project ?? "").ToLowerInvariant().Contains(q)
                             || (c.DeviceLabel ?? "").ToLowerInvariant().Contains(q)
                             || (c.Source ?? "").ToLowerInvariant().Contains(q)
+                            || ChatSyncEngine.SourceName(c.Source).ToLowerInvariant().Contains(q)
                             || (c.ChatKey ?? "").ToLowerInvariant().Contains(q);
                         if (!hit) continue;
                     }
 
                     var lvi = new ListViewItem(string.IsNullOrEmpty(c.DeviceLabel) ? "-" : c.DeviceLabel);
-                    lvi.SubItems.Add(c.Archived ? (c.Source + " · 归档") : c.Source);
+                    lvi.SubItems.Add(ChatSyncEngine.SourceName(c.Source) + (c.Archived ? " (归档)" : ""));
                     lvi.SubItems.Add(c.Title);
                     lvi.SubItems.Add(string.IsNullOrEmpty(c.Project) ? "-" : c.Project);
                     lvi.SubItems.Add(ChatSyncEngine.FormatCompletenessLabel(c.Completeness, c.MessageCount, c.SnapshotVerified));
@@ -2950,7 +3012,7 @@ namespace EvaHubConnect
                 BeginInvoke((Action)(() =>
                 {
                     _downloadingCloud = false;
-                    _btnCloudDownload.Text = "一键下载 (" + HubCore.RecommendedDownloadWorkers + "线程)";
+                    _btnCloudDownload.Text = DownloadText;
                     _btnCloudDownload.BackColor = OkCol;
                     _btnCloudDownload.FlatAppearance.BorderColor = OkCol;
                     _btnCloudDownload.Enabled = true;
@@ -3005,7 +3067,21 @@ namespace EvaHubConnect
         private void Log(string msg)
         {
             if (InvokeRequired) { BeginInvoke((Action)(() => Log(msg))); return; }
-            _txtLog.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n");
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg;
+            _txtLog.AppendText(line + "\r\n");
+            _lblLastLog.Text = line.Replace("\r", "").Replace("\n", "  ");
+            _lblLastLog.ForeColor = InkCol;
+        }
+
+        private void ShowLog(bool open)
+        {
+            _logRow.Height = S(open ? 180 : 46);
+            _txtLog.Visible = open;
+            _btnLog.Text = open ? "收起" : "展开";
+            _btnLog.AccessibleName = _btnLog.Text + "运行日志";
+            if (!open) return;
+            _txtLog.SelectionStart = _txtLog.TextLength;
+            _txtLog.ScrollToCaret();
         }
 
         private void SetBusy(bool busy)
@@ -3029,7 +3105,6 @@ namespace EvaHubConnect
                     kv.Value.Text = "已配置 EVA Hub";
                     kv.Value.ForeColor = OkCol;
                     _clientButtons[kv.Key].Text = "重新配置 / 更新";
-                    _clientButtons[kv.Key].BackColor = Color.White;
                     _clientButtons[kv.Key].ForeColor = InkCol;
                 }
                 else if (found)
@@ -3037,15 +3112,13 @@ namespace EvaHubConnect
                     kv.Value.Text = "已检测到客户端";
                     kv.Value.ForeColor = PrimaryCol;
                     _clientButtons[kv.Key].Text = "一键配置并申请";
-                    _clientButtons[kv.Key].BackColor = PrimaryCol;
-                    _clientButtons[kv.Key].ForeColor = Color.White;
+                    _clientButtons[kv.Key].ForeColor = PrimaryCol;
                 }
                 else
                 {
                     kv.Value.Text = "未检测到目录";
                     kv.Value.ForeColor = MutedCol;
                     _clientButtons[kv.Key].Text = "仍要预配置";
-                    _clientButtons[kv.Key].BackColor = Color.White;
                     _clientButtons[kv.Key].ForeColor = MutedCol;
                 }
             }
@@ -3078,7 +3151,8 @@ namespace EvaHubConnect
                 case "revoked":
                 case "denied":
                 case "expired":
-                    _lblStatusBadge.Text = "状态：" + status;
+                    _lblStatusBadge.Text = (status == "revoked" ? "已被后台撤销" : status == "denied" ? "申请被拒绝" : "申请已过期")
+                        + "，重新配置即可再次申请";
                     _lblStatusBadge.BackColor = Color.FromArgb(255, 241, 242);
                     _lblStatusBadge.ForeColor = DangerCol;
                     break;
@@ -3398,6 +3472,8 @@ namespace EvaHubConnect
                         catch (Exception ex)
                         {
                             Log("配置 " + c + " 时出错: " + ex.Message);
+                            // The closed log shows only the newest line.
+                            BeginInvoke((Action)(() => ShowLog(true)));
                         }
                     }
                     RefreshClientBadges();
@@ -3469,6 +3545,7 @@ namespace EvaHubConnect
                 return;
             }
             SetBusy(true);
+            ShowLog(true);
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { ExecuteSelfTestCore(); }

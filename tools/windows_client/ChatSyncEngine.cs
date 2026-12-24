@@ -1701,6 +1701,19 @@ namespace EvaHubConnect
             return outRes;
         }
 
+        public static string SourceName(string source)
+        {
+            switch (source)
+            {
+                case "codex": return "Codex";
+                case "claude": return "Claude Code";
+                case "antigravity": return "Antigravity";
+                case "dsh": return "DSH";
+                case "other": return "其他";
+                default: return source ?? "";
+            }
+        }
+
         public static string FormatCompletenessLabel(string comp, int msgCount, bool verified)
         {
             if (comp == "full") return (verified ? "完整" : "待校验") + " (" + msgCount + "条)";
