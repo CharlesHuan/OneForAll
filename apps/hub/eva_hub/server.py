@@ -69,6 +69,8 @@ STATIC_FILES = {
     "/hamster.png": ("hamster.png", "image/png"),
     "/favicon.png": ("favicon.png", "image/png"),
     "/ark-pixel.woff2": ("ark-pixel.woff2", "font/woff2"),
+    "/licenses/Ark-Pixel-Font.txt": ("licenses/Ark-Pixel-Font.txt", "text/plain; charset=utf-8"),
+    "/licenses/Pixelarticons.txt": ("licenses/Pixelarticons.txt", "text/plain; charset=utf-8"),
 }
 KIT_DOWNLOADS = {
     "/download/join.ps1": ("join.ps1", "text/plain; charset=utf-8"),

@@ -402,7 +402,9 @@ $('login-form').addEventListener('submit', async e => {
   }
 });
 
-$('btn-theme').onclick = () => showToast(hubTheme.next());
+// Without theme.js the page stays light and there is nothing to switch.
+if (typeof hubTheme === 'undefined') $('btn-theme').hidden = true;
+else $('btn-theme').onclick = () => showToast(hubTheme.next());
 $('btn-logout').onclick = async () => {
   try {
     await api('/api/logout', {}, { allow401: true });
@@ -1042,7 +1044,7 @@ function relayDeviceRow(device) {
   return row;
 }
 
-function renderRelay(relay, routes) {
+function renderRelay(relay, routes, managed) {
   $('remote-relay').hidden = !relay;
   if (!relay) return;
   const { running, realm_id, public_url, account, devices } = relay;
@@ -1062,11 +1064,12 @@ function renderRelay(relay, routes) {
   $('relay-devices').replaceChildren(...devices.map(relayDeviceRow));
   $('relay-hint').textContent = !running ? '配置 EVA_HUB_RELAY_PORT 后重启服务即可启用内置中继。' :
     !account ? '请先设置手机登录账号，随后可为已批准的设备自动授权。' :
-    !relay.hasRoute ? '请添加或启用此注册域的线路，以便设备领取授权。' :
+    !relay.hasRoute ? (managed ? '请在服务器的 EVA_HUB_ROUTES_FILE 里添加或启用此注册域的线路，再重启服务，设备才能领取授权。' :
+      '请添加或启用此注册域的线路，以便设备领取授权。') :
     '已批准且开启远程控制的设备会在拉取配置时自动注册，无需手动输入注册码。';
   const existing = routes.find(r => r.realm_id === realm_id && r.endpoint === public_url);
   const routeButton = $('btn-relay-route');
-  routeButton.hidden = !running || relay.hasRoute;
+  routeButton.hidden = managed || !running || relay.hasRoute;
   routeButton.textContent = existing ? '启用内置线路' : '添加内置线路';
   routeButton.onclick = () => openRoute(existing ? { ...existing, enabled: true } :
     { name: '内置中继', kind: 'relay', realm_id, endpoint: public_url });
@@ -1322,7 +1325,7 @@ function nodeUpdatePanel(node) {
   return panel;
 }
 
-function nodeRow(node) {
+function nodeRow(node, managed) {
   const row = el('div', 'remote-route');
   row.dataset.key = 'node:' + node.realm_id;
   const info = el('div');
@@ -1364,7 +1367,7 @@ function nodeRow(node) {
         });
     }
   });
-  actions.append(add, sync, renew, remove);
+  actions.append(...(managed ? [] : [add]), sync, renew, remove);
   info.append(el('p', 'sub', node.synced_at ? '上次同步 ' + fmtTime(node.synced_at) : '等待首次同步'));
   row.append(info, nodeUpdatePanel(node), actions);
   return row;
@@ -1381,6 +1384,19 @@ async function loadRemote() {
     showError(err, '读取远程状态失败：');
   }
 }
+/** The next step until a phone reaches a computer. Routes from a file and paused devices have no buttons on this page. */
+function remoteSummary(routes, active, enabled, online, managed) {
+  if (!routes.some(r => r.enabled)) {
+    if (managed) return '还没有启用的线路。请在服务器的 EVA_HUB_ROUTES_FILE 里添加或启用，再重启服务。';
+    return routes.length ? '线路都已停用。在下方的线路里点「启用」，手机才能找到电脑。' :
+      '还没有启用的线路。先点「+ 新增线路」，手机才能找到电脑。';
+  }
+  if (online.length) return `${online.length} 台电脑在线，可以用手机连接。`;
+  if (enabled.length) return '已开启远控的电脑都不在线。';
+  if (active.some(d => d.status === 'approved')) return '还没有电脑开启远控。在下方的设备里点「开启远程控制」。';
+  return active.length ? '设备都已暂停。先到「设备网络」恢复设备。' : '还没有接入的设备。先到「设备网络」批准设备申请。';
+}
+
 function renderRemote({ devices, routes, relay, nodes = [], routes_managed: managed }) {
   const active = devices.filter(d => d.status === 'approved' || d.status === 'paused');
   const enabled = active.filter(d => d.status === 'approved' && d.scopes.remote_control);
@@ -1388,19 +1404,16 @@ function renderRemote({ devices, routes, relay, nodes = [], routes_managed: mana
   const installed = active.filter(d => d.remote?.installed);
   const live = routes.filter(r => r.enabled);
   if (relay) relay.hasRoute = live.some(r => r.realm_id === relay.realm_id);
-  renderRelay(relay, routes);
+  renderRelay(relay, routes, managed);
   $('node-panel').hidden = managed && !nodes.length;
   $('node-add').hidden = managed;
   for (const id of nodeJobs.keys()) {
     if (!nodes.some(n => n.realm_id === id)) nodeJobs.delete(id);
   }
-  $('node-list').replaceChildren(...nodes.map(nodeRow));
+  $('node-list').replaceChildren(...nodes.map(node => nodeRow(node, managed)));
   $('btn-new-route').hidden = managed;
-  if (managed) $('btn-relay-route').hidden = true;
   $('route-realm').defaultValue = relay?.realm_id || 'remote';
-  $('remote-summary').textContent = !live.length ? '还没有启用的线路。先点「+ 新增线路」，手机才能找到电脑。' :
-    !enabled.length ? '还没有电脑开启远控。在下方的设备里点「开启远程控制」。' :
-      online.length ? `${online.length} 台电脑在线，可以用手机连接。` : '已开启远控的电脑都不在线。';
+  $('remote-summary').textContent = remoteSummary(routes, active, enabled, online, managed);
   $('remote-ham').dataset.mark = !live.length || !enabled.length ? 'alert' : online.length ? 'phone' : 'sleep';
   renderBoxes('remote-boxes', [
     ['已开启远控', enabled.length, `共 ${active.length} 台设备`],
@@ -1410,7 +1423,7 @@ function renderRemote({ devices, routes, relay, nodes = [], routes_managed: mana
   ]);
   $('remote-realms').replaceChildren(...[...new Set(live.map(r => r.realm_id))].map(realm => new Option(realm, realm)));
   if ($('dlg-remote-provision').open) checkProvisionRealm();
-  const empty = managed ? '请在外部配置文件中添加线路后重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
+  const empty = managed ? '尚未配置线路。请在服务器的 EVA_HUB_ROUTES_FILE 里添加，再重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
   $('remote-routes').replaceChildren(...(routes.length ? routes.map(route => routeRow(route, managed)) :
     [el('div', 'empty-box', empty)]));
   const origins = live.filter(r => r.realm_id === relay?.realm_id);
@@ -2342,7 +2355,7 @@ async function loadVault(more = false) {
     showMore($('vault-more'), items.length, res.total, () => loadVault(true));
     const list = $('vault-list');
     if (!items.length) {
-      list.replaceChildren(emptyBox('没有匹配的凭据。换个条件，或点右上角「+ 新建凭据」。', 'find'));
+      list.replaceChildren(emptyBox('没有匹配的凭据。换个条件，或点「+ 新建凭据」。', 'find'));
     } else {
       list.replaceChildren(...items.map(it => {
         const b = el('button', 'vault-row' + (it.id === state.vaultSelectedId ? ' selected' : ''));
@@ -2524,7 +2537,7 @@ async function openVaultDetail(entryId, changed = false) {
       spHead.append(revealBtn);
       spBody.append(el('small', 'sub', '点击「解密查看」将在本次管理会话中临时解密，并自动记录至安全审计日志。'));
     } else {
-      spBody.append(el('small', 'sub', '点击右上角「编辑」可为此条目补充加密密码或 API Token。'));
+      spBody.append(el('small', 'sub', '点「编辑」可以为此条目补充加密密码或 API Token。'));
     }
     secretPanel.append(spHead, spBody);
 

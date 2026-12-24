@@ -12,6 +12,8 @@
 !hub/eva_hub/web/*.js
 !hub/eva_hub/web/*.png
 !hub/eva_hub/web/*.woff2
+!hub/eva_hub/web/licenses/
+!hub/eva_hub/web/licenses/*.txt
 !hub/eva_hub/client_kit/
 !hub/eva_hub/client_kit/*.py
 !hub/eva_hub/client_kit/*.ps1

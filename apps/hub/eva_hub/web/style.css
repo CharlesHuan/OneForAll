@@ -7,6 +7,7 @@
 :root{
   /* Neutral greys, light and dark (theme.js picks one). Blue is for everything you can act on: the main button, what is chosen and what waits for you. Green is fine, red is a problem, all else is grey. Orange is left to the hamster. */
   color-scheme:light;
+  --top:64px; /* height of the title bar */
   --ink:#1f1f1f;
   --muted:#5c5c5c;
   --off:#6f6f6f;
@@ -156,12 +157,13 @@ code,.mono{font-family:var(--mono)}
 /* ==================== Title bar ==================== */
 #topbar{position:sticky;top:0;z-index:20;background:var(--bar)}
 .topbar-inner{
-  max-width:1380px;margin:0 auto;padding:0 24px;height:64px;
+  max-width:1440px;margin:0 auto;padding:0 24px;height:64px;
   display:flex;align-items:flex-end;gap:20px;justify-content:space-between;
 }
 .brand{display:flex;align-items:flex-end;gap:12px;flex-shrink:0}
 .brand strong{font-weight:400;padding-bottom:12px;text-shadow:2px 2px 0 var(--shade)}
-.tabs{display:flex;align-items:flex-end;gap:4px}
+/* It should always fit (see the widths below). If it ever does not, the pages scroll and the buttons stay. */
+.tabs{display:flex;align-items:flex-end;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}
 .tabs a{
   --cut:polygon(4px 0,calc(100% - 4px) 0,calc(100% - 4px) 2px,calc(100% - 2px) 2px,calc(100% - 2px) 4px,100% 4px,100% 100%,0 100%,0 4px,2px 4px,2px 2px,4px 2px);
   display:flex;align-items:center;gap:8px;height:48px;padding:0 14px;white-space:nowrap;
@@ -351,6 +353,7 @@ summary::marker{color:var(--muted)}
 .fold[open]>summary::before{content:"-"}
 .compact-list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
 .compact-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:var(--card);border-left:4px solid var(--chip)}
+.compact-row small{display:block}
 
 /* ==================== Remote control ==================== */
 #view-remote>.card{margin-bottom:18px}
@@ -388,7 +391,7 @@ summary::marker{color:var(--muted)}
 #dlg-route textarea{resize:vertical}
 
 /* ==================== Shared conversations ==================== */
-.codex-shell{max-width:1480px;margin:0 auto;height:calc(100vh - 64px);display:flex;flex-direction:column;background:var(--card);border:solid var(--line);border-width:0 2px}
+.codex-shell{max-width:1480px;margin:0 auto;height:calc(100vh - var(--top));display:flex;flex-direction:column;background:var(--card);border:solid var(--line);border-width:0 2px}
 .codex-device-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 18px;background:var(--page);border-bottom:2px solid var(--line);flex-wrap:wrap}
 .codex-device-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .codex-bar-label{font-size:12px;font-weight:700;flex-shrink:0}
@@ -413,7 +416,7 @@ summary::marker{color:var(--muted)}
 .codex-search-wrap .ico{position:absolute;left:18px;top:18px;pointer-events:none}
 .codex-search-wrap input{width:100%;padding-left:36px!important}
 .codex-subfilters{display:flex;align-items:center;gap:6px;padding:0 12px 8px}
-.codex-subfilters select{flex:1;min-width:0;min-height:30px;padding:3px 26px 3px 8px;font-size:12px}
+.codex-subfilters select{flex:1 1 auto;min-width:0;min-height:30px;padding:3px 26px 3px 8px;font-size:12px}
 .codex-tree-meta{display:flex;align-items:center;justify-content:space-between;padding:4px 14px 8px;font-size:12px;color:var(--muted);border-bottom:2px solid var(--line)}
 .link-btn,.link-btn:hover:not(:disabled){border:0;border-image:none;background:transparent;box-shadow:none;padding:0;min-height:0;color:var(--link);font-size:12px}
 .link-btn:hover:not(:disabled){text-decoration:underline}
@@ -509,14 +512,14 @@ summary::marker{color:var(--muted)}
 .vault-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;margin-bottom:16px}
 .vault-split{display:grid;grid-template-columns:minmax(300px,430px) minmax(0,1fr);gap:16px;align-items:start}
 .vault-side{min-width:0}
-.vault-list{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 220px);overflow-y:auto;padding:2px 4px 2px 2px}
+.vault-list{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 156px - var(--top));overflow-y:auto;padding:2px 4px 2px 2px}
 .vault-row{flex-shrink:0;width:100%;display:block;text-align:left;padding:9px 12px 10px;box-shadow:none;white-space:normal}
 .vault-row:hover:not(:disabled){box-shadow:none;border-image-source:var(--box)}
 .vault-row.selected,.vault-row.selected:hover:not(:disabled){background-color:var(--chip);border-image-source:var(--box);box-shadow:inset 8px 0 0 var(--accent)}
 .vault-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .vault-row-head strong{font-size:14px;overflow-wrap:anywhere}
 .vault-row-sub{font-size:12px;font-weight:400;color:var(--muted);margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.vault-detail{position:sticky;top:80px;min-width:0}
+.vault-detail{position:sticky;top:calc(16px + var(--top));min-width:0}
 .vault-detail>.empty-box{border:0;background:transparent}
 .secret-panel,.secret-box{margin:14px 0;padding:14px 16px;background:var(--soft) padding-box;border:2px solid;border-image:var(--frame-line) 10/2px}
 .secret-box{margin-bottom:0}
@@ -595,23 +598,46 @@ dialog::backdrop{background:var(--veil)}
 .callout.ok{background:var(--ok-soft);box-shadow:inset 6px 0 0 var(--ok)}
 
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}}
-@media(max-width:1240px){
+/* What the title bar leaves out, step by step. Each step has room for numbers of four digits and the 17px of a scroll bar. */
+@media(max-width:1440px){#clock-status{display:none}}
+@media(max-width:1280px){
   .tabs a{padding:0 10px}
-  .tabs .ico,#clock-status{display:none}
+  .tabs .ico{display:none}
 }
-@media(max-width:1100px){
-  .topbar-inner{padding:0 14px;gap:12px}
-  .codex-body{grid-template-columns:290px minmax(0,1fr)}
-  .vault-split{grid-template-columns:minmax(260px,340px) minmax(0,1fr)}
-  .two-col{grid-template-columns:minmax(0,1fr)}
-  .hero-top{flex-direction:column;gap:10px}
-  .hero-top .btn-group{justify-content:flex-start}
+@media(max-width:1180px){
   .kpi{padding:6px 10px;column-gap:8px}
   .kpi small{display:none}
   .kpi span{align-self:center;grid-row:1/3}
   .kpi-grid{min-height:0}
+}
+@media(max-width:1100px){
+  .topbar-inner{padding:0 14px;gap:12px}
+  .codex-body{grid-template-columns:310px minmax(0,1fr)}
+  .vault-split{grid-template-columns:minmax(260px,340px) minmax(0,1fr)}
+  .two-col{grid-template-columns:minmax(0,1fr)}
+  .hero-top{flex-direction:column;gap:10px}
+  .hero-top .btn-group{justify-content:flex-start}
   .scope-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dev-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+/* Tablets and small windows: the pages get a row of their own. */
+@media(max-width:1040px){
+  :root{--top:100px}
+  .topbar-inner{height:auto;flex-wrap:wrap;row-gap:0}
+  .brand,.top-actions{height:52px}
+  .brand strong{padding-bottom:6px}
+  .tabs{order:1;width:100%}
+}
+/* Four figures side by side are too narrow for a label next to the number. */
+@media(min-width:721px) and (max-width:940px){
+  .kpi{grid-template-columns:minmax(0,1fr)}
+  .kpi strong,.kpi span{grid-row:auto}
+  .kpi span{line-height:18px}
+}
+/* With little height only that row stays in view. */
+@media(max-width:1040px) and (max-height:500px){
+  :root{--top:48px}
+  #topbar{top:-52px}
 }
 /* The list and the chosen entry take turns when there is no room for both. */
 @media(max-width:860px){
@@ -627,15 +653,15 @@ dialog::backdrop{background:var(--veil)}
 }
 /* Phones: the pages move to the lower edge, within reach of the thumb. */
 @media(max-width:720px){
-  .topbar-inner{height:52px;padding:0 12px}
-  .brand strong{padding-bottom:6px}
-  .top-actions{height:52px;gap:6px}
+  #topbar{top:0}
+  .topbar-inner{height:52px;padding:0 12px;flex-wrap:nowrap}
+  .top-actions{gap:6px}
   .top-actions button{min-height:36px}
   .tabs{position:fixed;inset:auto 0 0;z-index:20;gap:0;background:var(--bar);padding-bottom:env(safe-area-inset-bottom)}
   .tabs a{flex:1 1 0;min-width:0;height:60px;padding:4px 0 0;flex-direction:column;justify-content:center;gap:2px;font-size:12px;position:relative;clip-path:none}
   .tabs .ico{display:block}
   .tabs a .long{display:none}
-  .badge{position:absolute;z-index:1;top:2px;left:calc(50% + 8px);min-width:18px;padding:0 4px;line-height:16px}
+  .badge{position:absolute;z-index:1;top:2px;right:max(0px,calc(50% - 34px));min-width:18px;padding:0 4px;line-height:16px}
   body{padding-bottom:calc(60px + env(safe-area-inset-bottom))}
   #toast{right:12px;left:12px;bottom:calc(72px + env(safe-area-inset-bottom));max-width:none;width:auto}
   .page-wrap{padding:14px 12px 32px}
@@ -647,7 +673,7 @@ dialog::backdrop{background:var(--veil)}
   .hero-top{display:contents}
   .hero-top>div:first-child{grid-column:1;grid-row:1;align-self:center;padding-bottom:10px}
   .hero-top>.btn-group,.hero-top>button{grid-column:1/-1;grid-row:3;margin:12px 0 14px;justify-self:start}
-  .kpi-grid{grid-column:1/-1;grid-row:2;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;border-top:2px solid var(--shelf)}
+  .kpi-grid{grid-column:1/-1;grid-row:2;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;align-items:stretch;border-top:2px solid var(--shelf)}
   .kpi{border:0;border-image:none;background:transparent;padding:6px 4px;border-bottom:2px solid var(--line)}
   .kpi:nth-child(odd){border-right:2px solid var(--line)}
   .kpi:nth-child(even){padding-left:12px}
@@ -694,3 +720,23 @@ dialog::backdrop{background:var(--veil)}
 }
 /* The buttons need the room of the name, the hamster stays. */
 @media(max-width:430px){.topbar-inner:has(#nav:not([hidden])) .brand strong{display:none}}
+
+/* ==================== High contrast ==================== */
+/* Windows picks the colours then and drops backgrounds, shadows and gradients. Icons drawn through a mask, ticks and what
+ * marks the chosen entry are made of just that, so here they use the colours of the system. */
+@media(forced-colors:active){
+  *,*::before,*::after{border-image:none!important}
+  .card,.dev-card,.vault-row,dialog.modal,.kpi{border-width:2px}
+  #toast{border:2px solid}
+  .callout,.guide-note{border-left:6px solid}
+  input[type=checkbox]{appearance:auto;background-image:none}
+  .ico:not(.ico-paw),.dev-scopes summary::before,.folder-chev,.todo-dot{forced-color-adjust:none;background-color:CanvasText}
+  button .ico:not(.ico-paw),button .todo-dot{background-color:ButtonText}
+  a .ico:not(.ico-paw){background-color:LinkText}
+  :is(.tabs a[aria-current="page"],.dev-tab.active,.comp-pill.active,.rtab.active,.thread-item.selected,.vault-row.selected){
+    forced-color-adjust:none;background:Highlight!important;color:HighlightText!important;box-shadow:none!important;
+  }
+  :is(.tabs a[aria-current="page"],.dev-tab.active,.thread-item.selected,.vault-row.selected) *{background-color:transparent!important;color:HighlightText!important}
+  :is(.tabs a[aria-current="page"],.dev-tab.active,.thread-item.selected) .ico{background-color:HighlightText!important}
+  :is(.tabs a[aria-current="page"],.dev-tab.active,.comp-pill.active,.rtab.active,.thread-item.selected *,.vault-row.selected):focus-visible{outline-color:HighlightText;outline-offset:-4px}
+}
