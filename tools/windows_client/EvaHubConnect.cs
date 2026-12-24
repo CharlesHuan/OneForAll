@@ -160,7 +160,7 @@ namespace EvaHubConnect
 
     static partial class HubCore
     {
-        public const string ClientVersion = "2.5.11";
+        public const string ClientVersion = "2.5.12";
         public const int DefaultMcpPort = 18095;
         public const int DefaultWebPort = 18096;
 
@@ -3599,6 +3599,11 @@ namespace EvaHubConnect
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == RemoteServiceClient.DaemonLogin)
+            {
+                try { new RemoteServiceClient().RunDaemonAtLogon(); return 0; }
+                catch { return 1; }
+            }
             if (args.Length > 0 && args[0] == "--health-check")
             {
                 if (args.Length == 1) return HubCore.HealthCheck();

@@ -11,6 +11,55 @@ using System.Windows.Forms;
 using EvaHubConnect;
 using GitRelease = EvaHub.Remote.GitRelease;
 
+// A console-mode stand-in for the supervisor lets the test check the actual child window
+// and the command received over an isolated pipe. No registry or service changes.
+static class WindowsDaemonLogin
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetConsoleWindow();
+
+    public static int Main(string[] args)
+    {
+        if (args.Length > 0)
+        {
+            if (args[0] != "--run-user-daemon") return 1;
+            using (var pipe = new System.IO.Pipes.NamedPipeServerStream(args.Last(),
+                System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+                System.IO.Pipes.PipeOptions.Asynchronous))
+            {
+                if (!pipe.WaitForConnectionAsync().Wait(5000)) return 1;
+                string command = new StreamReader(pipe).ReadLine();
+                bool valid = GetConsoleWindow() == IntPtr.Zero && command == "{\"command\":\"status\"}";
+                if (valid) File.WriteAllText("login.ok", "ok");
+                byte[] reply = Encoding.ASCII.GetBytes(valid ? "{\"ok\":true}\n" : "{\"ok\":false}\n");
+                pipe.Write(reply, 0, reply.Length);
+                pipe.WaitForPipeDrain();
+                return valid ? 0 : 1;
+            }
+        }
+
+        string root = Path.Combine(Environment.CurrentDirectory, "isolated state");
+        string path = Path.Combine(root, "remote", "daemon", "EvaHubRemoteService.exe");
+        string pipeName = "Test.Remote." + Guid.NewGuid().ToString("N");
+        string self = typeof(WindowsDaemonLogin).Assembly.Location;
+        var client = new RemoteServiceClient(pipeName + ".service", pipeName, root, root);
+        string old = "\"" + path + "\" --run-user-daemon --state-dir \"" + root + "\" --pipe-name \"" + pipeName + "\"";
+        string next = "\"" + self + "\" --remote-at-logon";
+        if (client.DaemonLoginCommand(old, self) != next || client.DaemonLoginCommand(null, self) != null ||
+            client.DaemonLoginCommand(old + " --custom", self) != null || client.DaemonLoginCommand(next, self) != null)
+            return 2;
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string settings = EvaHub.Remote.RuntimeSettings.SettingsFile(root);
+        File.WriteAllText(path, "");
+        File.WriteAllText(settings, "{\"auto_start\":false}");
+        client.RunDaemonAtLogon(); // Disabled, must not try starting the invalid file.
+        File.Copy(self, path, true);
+        File.WriteAllText(settings, "{\"auto_start\":true,\"desired_state\":\"stopped\"}");
+        client.RunDaemonAtLogon();
+        return File.Exists(Path.Combine(Path.GetDirectoryName(path), "login.ok")) ? 0 : 3;
+    }
+}
+
 // Exercises the real client protocol in memory, without opening a socket or loading a user profile.
 static class ChatSnapshotTests
 {

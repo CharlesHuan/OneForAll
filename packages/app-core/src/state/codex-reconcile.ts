@@ -3,7 +3,7 @@ import { browseKey, browseScope, saveSessionMessagesSnapshot } from '../services
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
 import type { ChatItem, RemoteSession } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems } from './message-helpers'
+import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, withoutSettledCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { withActiveCodexTurn } from './session-state'
 
@@ -116,7 +116,7 @@ export async function reconcileActiveCodexSession(
     applied = true
     const updated: RemoteSession = { ...active, running: false }
     const prevList = state.messages[target.sessionId]
-    const existing = prevList ?? []
+    const existing = withoutSettledCodexEchoes(folded, prevList ?? [])
     let nextCandidate: ChatItem[]
     retainedOlderPrefix = false
     if (folded.length > 0) {
@@ -127,8 +127,11 @@ export async function reconcileActiveCodexSession(
         : []
       retainedOlderPrefix = olderPrefix.length > 0
       const tailExisting = firstOverlapIdx >= 0 ? existing.slice(firstOverlapIdx) : existing
-      const preserved = tailExisting.filter(item => isTerminalLocalMessage(item))
-      nextCandidate = settleTurnItems([...olderPrefix, ...mergeHistoryAndLive(folded, preserved)])
+      const preserved = tailExisting.filter(isTerminalLocalMessage)
+      // Reconcile each observed prompt only once. A second text match could
+      // consume a separate, identical steer beyond this history page.
+      const unmatched = tailExisting.filter(item => codexLivePromptTurn(item) && !foldedIds.has(item.id))
+      nextCandidate = settleTurnItems([...olderPrefix, ...mergeHistoryAndLive(folded, preserved), ...unmatched])
     } else {
       nextCandidate = settleTurnItems(existing.map(item =>
         item.kind === 'message' && item.streaming ? { ...item, streaming: false }

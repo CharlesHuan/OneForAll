@@ -235,12 +235,55 @@ export function reconcileDeliveryStates(
   })
 }
 
+export function codexLivePromptTurn(row: ChatItem): string | undefined {
+  if (row.kind !== 'message' || row.role !== 'user' || row.nativeSeq !== undefined
+    || row.nativeOrderSeq !== undefined || row.sendState !== undefined) return undefined
+  return row.codexTurnId ?? row.turn
+}
+
+/**
+ * Codex can rebuild item IDs when reading a turn from disk. Require the
+ * actual ordered prompt AND an authoritative end for its native turn.
+ * A partial page or another steer in that turn cannot prove delivery.
+ */
+export function withoutSettledCodexEchoes(history: ChatItem[], incoming: ChatItem[]): ChatItem[] {
+  const sessionId = history[0]?.sessionId
+  if (!sessionId?.startsWith('codex:') || !incoming.some(codexLivePromptTurn)) return incoming
+  const completed = new Set<string>()
+  const prompts = new Map<string, ChatMessage>()
+  for (const row of history) {
+    if (row.kind !== 'message' || row.sessionId !== sessionId || !row.codexTurnId
+      || (row.nativeSeq === undefined && row.nativeOrderSeq === undefined)) continue
+    if (row.role === 'user') prompts.set(row.id, row)
+    if (row.turnEnd) completed.add(row.codexTurnId)
+  }
+  if (!completed.size || !prompts.size) return incoming
+  const claimed = new Set<string>()
+  return incoming.filter(row => {
+    const turn = codexLivePromptTurn(row)
+    // Keep exact IDs on the normal attachment enrichment path.
+    if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || prompts.has(row.id)) return true
+    for (const prompt of prompts.values()) {
+      if (prompt.codexTurnId !== turn || claimed.has(prompt.id)) continue
+      if (row.requestRpcId && prompt.requestRpcId) {
+        if (row.requestRpcId !== prompt.requestRpcId) continue
+      } else if (!row.text || row.text !== prompt.text || row.images?.length || row.files?.length
+        || prompt.images?.length || prompt.files?.length) continue
+      // One occurrence in history can only account for one echo.
+      claimed.add(prompt.id)
+      return false
+    }
+    return true
+  })
+}
+
 export function mergeHistoryAndLive(
   history: ChatItem[],
   live: ChatItem[],
   throughSeq?: number,
   options?: { preserveSettledInteractions?: boolean },
 ): ChatItem[] {
+  live = withoutSettledCodexEchoes(history, live)
   const liveById = new Map(live.map(item => [item.id, item]))
   const liveByRpcId = new Map(live.flatMap(item =>
     item.kind === 'message' && item.role === 'user' && item.requestRpcId !== undefined
@@ -809,6 +852,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
       return a.role === b.role
         && a.text === b.text
         && a.replyGroup === b.replyGroup
+        && a.codexTurnId === b.codexTurnId
         && a.reasoning === b.reasoning
         && a.streaming === b.streaming
         && a.streamingPhase === b.streamingPhase

@@ -179,7 +179,8 @@ namespace EvaHubConnect
         public void SetServiceAutoStart(bool enabled)
         {
             if (Isolated) throw new InvalidOperationException("隔离模式禁止更改开机启动。");
-            Send("set_autostart", enabled);
+            var result = Send("set_autostart", enabled);
+            if (enabled && result.Text("service_mode") == "user_daemon") UpgradeDaemonLogin();
         }
         public string GetLogs()
         {
@@ -297,6 +298,56 @@ namespace EvaHubConnect
             if (String.IsNullOrWhiteSpace(path) || path.IndexOf('"') >= 0 || path.EndsWith("\\"))
                 throw new ArgumentException("无效的本地路径。");
             return "\"" + path + "\"";
+        }
+
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string DaemonValue = "EvaHubRemoteDaemon";
+        internal const string DaemonLogin = "--remote-at-logon";
+
+        // Explorer allocates a console before a console application's Main can call FreeConsole.
+        // Keep the supervisor's normal CLI semantics and use the installed GUI as its logon launcher.
+        internal string DaemonLoginCommand(string registered, string client)
+        {
+            string legacy = Quote(DaemonExe) + " --run-user-daemon --state-dir " + Quote(root)
+                + " --pipe-name " + Quote(daemonPipe);
+            if (!String.Equals(registered, legacy, StringComparison.OrdinalIgnoreCase)) return null;
+            string command = Quote(client) + " " + DaemonLogin;
+            return command.Length <= 260 ? command : null;
+        }
+
+        internal void UpgradeDaemonLogin()
+        {
+            if (Isolated || !File.Exists(DaemonExe)) return;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (key == null) return;
+                    string current = key.GetValue(DaemonValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    string installed = HubCore.InstalledExePath;
+                    string command = DaemonLoginCommand(current, installed);
+                    if (command == null || !Json.Read(RuntimeSettings.SettingsFile(root)).Flag("auto_start")) return;
+                    // A portable build must never hand logon to an older or unrelated installed copy.
+                    string hash = HubCore.ComputeFileSha256Upper(installed);
+                    if (hash == "" || hash != HubCore.ComputeFileSha256Upper(typeof(RemoteServiceClient).Assembly.Location))
+                        return;
+                    if (current == key.GetValue(DaemonValue) as string) key.SetValue(DaemonValue, command);
+                }
+            }
+            // Keep an existing registration intact if the profile or Run key isn't accessible.
+            catch (IOException) { }
+            catch (InvalidDataException) { }
+            catch (InvalidOperationException) { }
+            catch (ArgumentException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+        }
+
+        internal void RunDaemonAtLogon()
+        {
+            RemoteStatus status = InstalledStatus();
+            if (status.ServiceMode == "user_daemon" && status.AutoStart && !status.Reachable)
+                LaunchDaemon("status"); // Do not override a manual stop.
         }
 
         void LaunchDaemon(string command)
@@ -485,7 +536,10 @@ namespace EvaHubConnect
             File.Copy(exe, DaemonExe, false);
             LaunchDaemon("start");
             if (!Isolated)
+            {
                 using (var pipe = Connect(daemonPipe, 3000)) Exchange(pipe, "set_autostart", autoStart);
+                if (autoStart) UpgradeDaemonLogin();
+            }
         }
 
         void ManageService(string args)
@@ -567,8 +621,8 @@ namespace EvaHubConnect
                     try
                     {
                         if (!status.Reachable)
-                            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                                if (key != null) key.DeleteValue("EvaHubRemoteDaemon", false);
+                            using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                                if (key != null) key.DeleteValue(DaemonValue, false);
                         RemoveRuntime();
                     }
                     finally { mutex.ReleaseMutex(); }

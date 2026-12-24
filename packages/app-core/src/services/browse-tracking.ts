@@ -321,9 +321,30 @@ export function startBrowseTracking(): () => void {
       activeSessionId,
       activeMode,
       localRunningItem: () => {
-        const sessions = state.sessions.filter(session =>
-          state.sessionLifecycles?.[session.sessionId]?.running === true
-          && !latestAttention.items.some(item => item.sessionId === session.sessionId))
+        // Only used when the inbox has no active item. A previous turn's unread
+        // completion must not hide a newer confirmed turn on the same session.
+        const sessions = state.sessions.filter(session => {
+          const id = session.sessionId
+          const lifecycle = state.sessionLifecycles?.[id]
+          let started = lifecycle?.startedAt ?? 0
+          if (!lifecycle?.running) {
+            // Codex streams can arrive without session/status. A catalog's
+            // running flag alone is not evidence of a live turn after restore.
+            if (lifecycle || session.backend !== 'codex' || id !== activeSessionId || !session.running) return false
+            const rows = state.messages[id] ?? []
+            for (let i = rows.length - 1; i >= 0; i--) {
+              const row = rows[i]!
+              if (row.turnEnd || (row.kind === 'message' && row.role === 'user')) break
+              if ((row.kind === 'message' && row.role === 'assistant' && row.streaming)
+                || (row.kind === 'tool' && row.state === 'running')) {
+                started = row.nativeTime ?? row.createdAt
+                break
+              }
+            }
+            if (!started) return false
+          }
+          return !latestAttention.items.some(item => item.sessionId === id && item.updatedAt >= started)
+        })
         if (!sessions.length) return undefined
         const runningItems = deriveLegacyAttentionItems({ sessions, sessionLifecycles: state.sessionLifecycles }).filter(supportsClientAttention)
         return runningItems.find(item => item.sessionId === activeSessionId) ?? runningItems[0]

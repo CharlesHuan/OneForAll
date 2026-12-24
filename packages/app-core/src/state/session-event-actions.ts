@@ -12,7 +12,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { applyCursorFrame, cursorNativeId, normalizeAcpTodos } from '../services/cursor'
 import type { ChatItem, RemoteSession } from '../types'
 import { applyMuxFrameToMessages, sessionRunningForMuxFrame, settleOrphanedQueuedItems } from './event-reducer'
-import { inboxRpcIds, reconcileUserQuestionsProjection } from './message-helpers'
+import { inboxRpcIds, reconcileUserQuestionsProjection, withoutSettledCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { acpUnavailableMessage } from './acp-backend-helpers'
 import { isHarnessPromptStarted, isRecord, record, stringValue } from './session-state'
@@ -298,16 +298,18 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
       set(state => {
         const current = state.sessions.find(item => item.sessionId === next.session.id)
           ?? state.selectedSession
-        if (current === undefined || current.backend !== 'codex') return {}
+        if (current?.backend !== 'codex' || current.sessionId !== next.session.id) return {}
+        const rows = state.messages[current.sessionId] ?? []
+        const fresh = withoutSettledCodexEchoes(rows, live)
         const session = framePermission === undefined
           ? updateCodexSession(current, next.session)
           : withCodexPermission(updateCodexSession(current, next.session), framePermission)
         return {
           sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
           selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
-          ...(live.length === 0 ? {} : { messages: {
+          ...(fresh.length === 0 ? {} : { messages: {
             ...state.messages,
-            [session.sessionId]: mergeCodexLive(state.messages[session.sessionId] ?? [], live),
+            [session.sessionId]: mergeCodexLive(rows, fresh),
           } }),
         }
       })

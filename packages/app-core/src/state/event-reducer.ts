@@ -10,8 +10,16 @@ const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+
 /** Fold a native history event window into ordered chat items. */
 export function foldHistory(events: HistoryEntry[], sessionId: string, captureContext = false): ChatItem[] {
   let items: ChatItem[] = []
+  let codexTurnId: string | undefined
   for (const entry of events) {
-    items = applyNativeEvent(items, entry.event, sessionId, entry.view, captureContext)
+    const event = entry.event
+    // Codex history user rows have no turn of their own. Never infer one
+    // across a page boundary when the opening marker is missing.
+    if (event.type === 'turn/start' && sessionId.startsWith('codex:')) codexTurnId = stringValue(event.data.nativeTurnId)
+    if (event.type === 'turn/end') codexTurnId = undefined
+    const scoped = event.type === 'user/message' && codexTurnId
+      ? { ...event, data: { ...event.data, codexTurnId } } : event
+    items = applyNativeEvent(items, scoped, sessionId, entry.view, captureContext)
   }
   return items
 }
@@ -325,6 +333,7 @@ function addUserMessage(current: ChatItem[], data: UnknownRecord, sessionId: str
     : optimistic?.kind === 'message' ? optimistic.files ?? [] : []
   const message: ChatMessage = {
     kind: 'message', id, sessionId, role: 'user', text, createdAt: now(data),
+    ...(typeof data.codexTurnId === 'string' ? { codexTurnId: data.codexTurnId } : {}),
     ...(rpcId === undefined ? {} : { requestRpcId: rpcId }),
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),

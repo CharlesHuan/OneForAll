@@ -59,6 +59,7 @@ vi.mock('../src/services/login', () => ({}))
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate } }))
 
 import { useAppStore } from '../src/state/store'
+import { mergeHistoryAndLive } from '../src/state/message-helpers'
 
 const harnessSession: RemoteSession = {
   sessionId: 's-harness', backend: 'harness', updatedAt: 10, running: false, blank: false,
@@ -287,6 +288,91 @@ describe('Session Instant Open & Flicker-free Realignment', () => {
     const rows = useAppStore.getState().messages[sessionId]!
     expect(rows.map(row => row.id).sort()).toEqual(['a2', 'a3', 'local:retry', 'q3'])
     expect(messages()?.map(row => row.id).sort()).toEqual(['a2', 'a3', 'local:retry', 'q3'])
+  })
+
+  it.each(['disk', 'memory', 'replay', 'missing echo'])('keeps old Codex prompts out of the latest reply after %s', async source => {
+    const sessionId = codexSession.sessionId
+    const scope = browseScope(useAppStore.getState())
+    const origin: ChatMessage = { kind: 'message', role: 'user', sessionId, id: 'live-1', text: 'repeat', turn: 'turn-1', createdAt: 10 }
+    const cached: ChatItem[] = [
+      origin,
+      { ...origin, role: 'assistant', id: 'answer-1', nativeSeq: 3, text: 'first reply' },
+    ]
+    if (source === 'disk') saveSessionMessagesSnapshot(scope, sessionId, cached)
+    if (source === 'memory') useAppStore.setState({ messages: { [sessionId]: cached } })
+    const records = [1, 2].flatMap(turn => {
+      const id = 'turn-' + turn
+      const event = (type: string, seq: number, data: object) => ({
+        type: 'event', event: { type, seq: 4 * (turn - 1) + seq, time: turn * 10, data },
+      })
+      return [
+        event('turn/start', 1, { turn, nativeTurnId: id }),
+        event('user/message', 2, { id: 'history-' + turn, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'repeat' }] }),
+        event('assistant/message', 3, { turn, codexTurnId: id, step: 1, message: {
+          id: 'answer-' + turn, role: 'assistant', content: [{ type: 'text', text: 'answer ' + turn }],
+        } }),
+        event('turn/end', 4, { turn, nativeTurnId: id, reason: 'completed' }),
+      ]
+    })
+    let published = source === 'missing echo' ? records.slice(0, 4) : records
+    codex.request.mockImplementation(async (method: string) => {
+      if (method === 'thread/read') return { thread: { id: 's-codex', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+      if (method === 'dsh/sessionHistory') return { header: { id: sessionId }, hasMore: true, records: published }
+      if (method === 'turn/start') return { turn: { id: 'turn-2' } }
+      return {}
+    })
+    const store = useAppStore.getState
+    expect(await store().openSession(codexSession)).toBe(true)
+    if (source === 'missing echo') {
+      expect(await store().sendMessage('repeat')).toBe('sent')
+      expect(store().messages[sessionId]!.at(-1)).toMatchObject({ codexTurnId: 'turn-2' })
+      published = records
+      expect(await store().openSession(codexSession)).toBe(true)
+    }
+    const ids = () => store().messages[sessionId]!.map(row => row.id)
+    const ordered = ['history-1', 'answer-1', 'history-2', 'answer-2']
+    const echo = (turn: string, id: string, text = 'repeat') => store().handleCodexFrame({
+      method: 'item/completed', params: {
+        turnId: turn, threadId: 's-codex', item: { type: 'userMessage', id, content: [{ type: 'text', text }] },
+      },
+    })
+    if (source === 'replay') echo('turn-1', 'live-1')
+    expect(ids()).toEqual(ordered)
+    expect(useBrowseMemory.getState().entries[browseKey(scope, sessionId)]?.messages?.map(row => row.id)).toEqual(ordered)
+    // A replay for the closed turn must not consume an identical new prompt.
+    useAppStore.setState({ messages: { [sessionId]: [...store().messages[sessionId]!, { ...origin, id: 'local:next', turn: undefined }] } })
+    echo('turn-2', 'live-2')
+    expect(ids()).toEqual([...ordered, 'local:next'])
+    echo('turn-3', 'live-3')
+    expect(ids()).toEqual([...ordered, 'live-3'])
+    // A genuine steer can appear late, even after a closed turn has been read.
+    echo('turn-2', 'steer-2', 'different instruction')
+    expect(ids()).toContain('steer-2')
+  })
+
+  it('requires the actual Codex prompt, not just a closed turn, to retire a live row', () => {
+    const sessionId = codexSession.sessionId
+    const input: ChatMessage = {
+      kind: 'message', sessionId, role: 'user', id: 'history-user', text: 'same', createdAt: 1,
+      codexTurnId: 'turn-1', nativeSeq: 1,
+    }
+    const reply: ChatMessage = {
+      ...input, role: 'assistant', id: 'answer', text: 'reply', nativeSeq: 2, turnEnd: { reason: 'completed', time: 2 },
+    }
+    const echo: ChatMessage = {
+      kind: 'message', sessionId, role: 'user', id: 'live-user', text: 'same', turn: 'turn-1', createdAt: 1,
+    }
+    const steer = { ...echo, id: 'steer', text: 'also test' }
+    const ids = (page: ChatItem[], live: ChatItem[]) => mergeHistoryAndLive(page, live).map(row => row.id)
+    // Byte-limited pages can start mid-turn, before the answer but after its prompt.
+    expect(ids([reply], [echo])).toContain('live-user')
+    expect(ids([input, reply], [echo, steer])).toEqual(['history-user', 'answer', 'steer'])
+    expect(ids([input, reply], [echo, { ...steer, text: 'same' }])).toEqual(['history-user', 'answer', 'steer'])
+    expect(ids([input, reply], [{ ...echo, id: 'local:retry', sendState: 'failed' }])).toContain('local:retry')
+    expect(ids([{ ...input, requestRpcId: 'first' }, reply], [{ ...echo, requestRpcId: 'second' }])).toContain('live-user')
+    expect(ids([input, reply], [{ ...echo, images: [{ attachmentId: 'other' }] }])).toContain('live-user')
+    expect(ids([input, reply], [{ ...echo, turn: 'turn-2' }])).toContain('live-user')
+    expect(ids([input, { ...reply, turnEnd: undefined }], [echo])).toContain('live-user')
   })
 
   it('settles stale pending approvals when reopening an idle ACP or Codex session', async () => {

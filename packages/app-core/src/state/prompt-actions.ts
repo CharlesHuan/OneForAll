@@ -21,7 +21,7 @@ import { resolveHarnessSendMode } from '../screens/chat/composer-gate'
 import type { ChatItem, RemoteSession } from '../types'
 import { acpClientForBackend } from './acp-backend-helpers'
 import { withCodexPermissionState } from './codex-session-state'
-import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem } from './message-helpers'
+import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, withoutSettledCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { isRecord, record, stringValue, withActiveCodexTurn } from './session-state'
 import type { AppState } from './store-state'
@@ -207,6 +207,21 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           const isCurrentTarget = () => loadGeneration === runtime.sessionLoadGeneration
             && connGeneration === runtime.connectionGeneration
             && get().selectedSession?.sessionId === session.sessionId
+          // A successful RPC can outlive the user/message echo. Keep the
+          // acknowledged turn on the optimistic row until history catches up.
+          const bindAcceptedTurn = (turnId: string | undefined) => {
+            if (!turnId || connGeneration !== runtime.connectionGeneration) return
+            set(state => {
+              const rows = state.messages[session.sessionId]
+              const index = rows?.findIndex(row => row.id === optimistic.id) ?? -1
+              const row = rows?.[index]
+              if (!rows || !row || row.kind !== 'message' || row.sendState !== undefined) return {}
+              const next = rows.slice()
+              const accepted = { ...row, codexTurnId: turnId }
+              next.splice(index, 1, ...withoutSettledCodexEchoes(rows, [accepted]))
+              return { messages: { ...state.messages, [session.sessionId]: next } }
+            })
+          }
           const promptInput = [
             ...(text.length === 0 ? [] : [{ type: 'text', text }]),
             ...images.map(image => ({ type: 'image', mediaType: image.mediaType, data: image.data })),
@@ -219,6 +234,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
             if (queued?.state === 'next' || !features.steer) throw new Error(zhCN.errors.AGENT_BUSY)
             attempted = true
             await client.request('turn/steer', { ...promptId, threadId, expectedTurnId: activeTurnId, input: promptInput })
+            bindAcceptedTurn(activeTurnId)
             settle()
           } else {
             const selection = get().sessionModels?.current
@@ -261,11 +277,12 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
             }))
             settle()
             runtime.flushPendingCodexFrames()
+            const turnId = stringValue(record(result.turn).id)
+            bindAcceptedTurn(turnId)
             if (!isCurrentTarget()) {
               set(state => state.busyAction === 'send-message' ? { busyAction: undefined } : {})
               return 'sent'
             }
-            const turnId = stringValue(record(result.turn).id)
             const alreadyCompleted = turnId !== undefined && runtime.isCodexTurnCompleted(threadId, turnId)
             if (!alreadyCompleted) {
               if (runtime.activeCodexTimeline?.session.nativeId === threadId) {

@@ -219,6 +219,12 @@ class RemoteForegroundService : Service() {
 
   private fun addXiaomiFocus(notification: Notification, version: Int, detail: String, title: String) {
     val status = islandLabel(detail)
+    // The launcher foreground includes adaptive-icon margins that make the
+    // hamster almost disappear on the smaller island. Keep its original art.
+    val iconKey = "miui.focus.pic_task"
+    notification.extras.putBundle("miui.focus.pics", Bundle().apply {
+      putParcelable(iconKey, Icon.createWithResource(this@RemoteForegroundService, R.drawable.ic_focus_task))
+    })
     val params = JSONObject()
       .put("protocol", 1)
       .put("business", "remote_task")
@@ -226,12 +232,11 @@ class RemoteForegroundService : Service() {
       .put("reopen", "reopen")
       .put("islandFirstFloat", false)
       .put("ticker", status)
+      .put("tickerPic", iconKey)
+      .put("aodTitle", detail)
+      .put("aodPic", iconKey)
       .put("baseInfo", JSONObject().put("type", 2).put("title", status).put("content", title))
     if (version >= 3) {
-      val iconKey = "miui.focus.pic_task"
-      notification.extras.putBundle("miui.focus.pics", Bundle().apply {
-        putParcelable(iconKey, Icon.createWithResource(this@RemoteForegroundService, R.mipmap.ic_launcher_foreground))
-      })
       val pic = JSONObject().put("type", 1).put("pic", iconKey)
       val label = JSONObject().put("type", 1).put("picInfo", pic)
         .put("textInfo", JSONObject().put("title", connectedHostName.ifBlank { detail }))
@@ -289,7 +294,7 @@ class RemoteForegroundService : Service() {
 
   private fun notification(): Notification {
     val task = liveTask
-    if (connectionStatus == "connected" && task != null) {
+    if (connectionStatus == "connected" && task != null && task.hostId == connectedHostId) {
       val (intent, reqId) = if (task.deepLinkUrl != null) {
         val (safeIntent, targetKey) = buildSafeDeepLinkTarget(this, task.hostId, task.deepLinkUrl)
         Pair(safeIntent, pendingIntentRequestCode("live", task.hostId.trim(), targetKey))
@@ -353,10 +358,16 @@ class RemoteForegroundService : Service() {
           .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
           .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
-        if (Build.VERSION.SDK_INT >= 36) {
+        val focusVersion = runCatching {
+          Settings.System.getInt(contentResolver, "notification_focus_protocol", 0)
+        }.getOrDefault(0)
+        // HyperOS 3 also ships on Android 15. Use a standard notification
+        // there so the system can render its own live surface.
+        if (Build.VERSION.SDK_INT >= 36 || (Build.VERSION.SDK_INT >= 35 && focusVersion >= 3)) {
           builder.setRequestPromotedOngoing(true)
-          // The promoted chip is what Fluid Cloud shows: the conversation, not the host name.
-          if (!timed) builder.setShortCriticalText(safeTitle)
+          if (Build.VERSION.SDK_INT >= 36 && !timed) {
+            builder.setShortCriticalText(if (focusVersion >= 3) status else safeTitle)
+          }
           if (task.summary.isNotBlank()) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(listOf(displayStatus, task.summary)
               .filter { it.isNotBlank() }.joinToString("\n")))
@@ -401,13 +412,10 @@ class RemoteForegroundService : Service() {
         }
 
         val notification = builder.build()
-        val focusVersion = runCatching {
-          Settings.System.getInt(contentResolver, "notification_focus_protocol", 0)
-        }.getOrDefault(0)
         // Vendor lock-screen surfaces can render extras independently of publicVersion.
         val publicDetail = task.countText.ifBlank { getString(R.string.app_name) }
         if (focusVersion >= 2) {
-          addXiaomiFocus(notification, focusVersion, status, publicDetail)
+          runCatching { addXiaomiFocus(notification, focusVersion, status, publicDetail) }
         }
         extendLiveTask(notification, status, publicDetail)
         return notification

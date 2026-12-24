@@ -67,6 +67,13 @@ class WindowsClientTests(unittest.TestCase):
         result = subprocess.run([exe], capture_output=True, cwd=self.root, timeout=45)
         self.assertEqual(result.returncode, 0, "Snapshot or settings round trip failed")
 
+    def test_logon_keeps_the_daemon_console_hidden(self):
+        exe = self.root / "WindowsDaemonLogin.exe"
+        build_windows_tests(exe, main="WindowsDaemonLogin")
+        result = subprocess.run([exe], capture_output=True, cwd=self.root, timeout=25,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, "Daemon login must start without a console or a start command")
+
     def test_phone_approval_runs_the_installed_engine(self):
         if not shutil.which("node"):
             self.skipTest("requires Node.js 20 or later")
