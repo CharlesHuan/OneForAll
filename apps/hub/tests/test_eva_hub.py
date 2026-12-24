@@ -964,6 +964,8 @@ class TestEndToEndHTTPSServer(unittest.TestCase):
         page = (WEB_DIR / "index.html").read_text("utf-8")
         files = re.findall(r'<(?:script|link)\b[^>]* (?:src|href)="([^"]+)"', page)
         self.assertIn("/app.js", files)
+        files += re.findall(r'url\("(/[^"]+)"\)', (WEB_DIR / "style.css").read_text("utf-8"))
+        self.assertIn("/hamster.png", files)
         for path in files:
             self.assertEqual(_http_call(self.web_base + path, method="GET")[0], 200, path)
 

@@ -62,9 +62,13 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 SCRIPT_DIR = Path(__file__).resolve().parent / "client_kit"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/theme.js": ("theme.js", "application/javascript; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/hamster.png": ("hamster.png", "image/png"),
+    "/favicon.png": ("favicon.png", "image/png"),
+    "/ark-pixel.woff2": ("ark-pixel.woff2", "font/woff2"),
 }
 KIT_DOWNLOADS = {
     "/download/join.ps1": ("join.ps1", "text/plain; charset=utf-8"),
