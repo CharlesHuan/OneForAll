@@ -12,6 +12,7 @@ import test_remote_e2e as harness
 
 class TestBackendEndToEnd(harness.TestRemoteEndToEnd):
     """Exercise both relay types with production backends and offline stdio agents."""
+    phones = 1
 
     def run_clients(self, root: Path, node: str, bundle: Path, vitest: Path,
                     port: int, email: str, password: str) -> None:

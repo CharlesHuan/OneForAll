@@ -768,13 +768,27 @@ export class HostServerConnection {
       })
       return
     }
-    const peer = existing ?? await this.identities.trustPeer({
+    const phone = {
       deviceId: descriptor.deviceId,
       name: descriptor.name,
       platform: descriptor.platform,
       publicKey: descriptor.identityKey,
       membershipId: descriptor.membershipId,
-    })
+    }
+    // Only the first phone is trusted on sight. The account password alone must
+    // not add another one, so its owner approves the key on this computer.
+    if (!existing && await this.identities.hasTrustedPeer()) {
+      await this.identities.requestTrust(phone, this.api.baseUrl).catch(() => this.logger.warn('cannot save the phone approval request'))
+      if (this.socket !== sourceSocket) return
+      this.sendControl('connect.rejected', { connectionId: payload.connectionId, code: 'PIN_REQUIRED',
+        message: 'This computer has not approved this phone. Run the Host with --trust-phone=list on the computer. / 电脑尚未批准这部手机。请在电脑上用 --trust-phone=list 核对并批准。' })
+      this.logger.stage('connect.rejected', this.identity.deviceId, 'PIN_REQUIRED')
+      this.logger.warn('connection rejected until this phone is approved', {
+        clientDeviceId: shortId(payload.clientDeviceId),
+      })
+      return
+    }
+    const peer = existing ?? await this.identities.trustPeer(phone)
     if (this.socket !== sourceSocket) return
     const previous = this.tunnels.get(payload.connectionId)
     previous?.noise.destroy()

@@ -12,6 +12,7 @@ import { WebSocketServer } from 'ws'
 import { enrollHost } from '../src/setup.ts'
 import { SafeLogger } from '../src/logging.ts'
 import { CodexPeerBridge } from '../src/codex/peer-bridge.ts'
+import { trustPhone } from '../src/trust-phone.ts'
 import {
   createRpcRequest, encodeMessage, decodeMessage, createControlFrame, decodeControlFrame, encodeControlFrame, MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES, PROTOCOL_VERSION,
@@ -59,6 +60,7 @@ function realm(id) {
       loggedIn = false
     },
     loggedIn: () => loggedIn,
+    owns: token => token === tokens.accessToken,
     getPeer(url, authorization) {
       const peer = this.peer
       if (peer && url === '/api/v1/devices/' + peer.deviceId && authorization === 'Bearer ' + tokens.accessToken) return peer
@@ -88,6 +90,7 @@ function realm(id) {
           return
         }
         accepted.push(routeId)
+        this.socket = socket
         socket.send(encodeControlFrame(createControlFrame('hello.ack', {
           protocol: PROTOCOL_VERSION, serverVersion: '1.0.0', connectionSessionId: randomUUID(),
           heartbeatIntervalMs: 30000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
@@ -98,6 +101,20 @@ function realm(id) {
         socket.terminate()
       }
     },
+  }
+}
+
+// Several realms may use one relay address. Only the credentials tell which of them a request is for.
+function sharedAddress(groups) {
+  const signingIn = () => groups.find(group => group.loggedIn())
+  return {
+    id: 'shared',
+    login: body => groups.find(group => group.password === JSON.parse(body).password)?.login(body),
+    logout: authorization => signingIn()?.logout(authorization),
+    register: (body, routeId, authorization) => signingIn()?.register(body, routeId, authorization),
+    getPeer: (url, authorization) => groups.map(group => group.getPeer(url, authorization)).find(Boolean),
+    acknowledge: (socket, raw, routeId) =>
+      groups.find(group => group.owns(decodeControlFrame(raw.toString()).payload.accessToken))?.acknowledge(socket, raw, routeId),
   }
 }
 
@@ -172,14 +189,16 @@ async function fixture(t) {
   const { RemoteEngine } = await import('../src/engine.ts')
   engine = new RemoteEngine({ configPath, dshHome, backends: false, intervalMs: 60000, stableMs: 30 })
   return {
-    engine,
+    engine, dshHome,
     async listen(group, kind) {
-      const listener = await endpoint(group, kind)
+      const shared = Array.isArray(group)
+      const listener = await endpoint(shared ? sharedAddress(group) : group, kind)
+      if (shared) listener.routes = group.map(({ id }) => ({ ...listener.route, id: id + '-' + kind, realm_id: id }))
       listeners.push(listener)
       return listener
     },
     async configure(groups, enabled = true, provisions = []) {
-      const routes = listeners.map(l => l.route).sort((a, b) => Number(b.kind === 'lan') - Number(a.kind === 'lan'))
+      const routes = listeners.flatMap(l => l.routes ?? l.route).sort((a, b) => Number(b.kind === 'lan') - Number(a.kind === 'lan'))
       for (const group of groups) {
         await enrollHost(dshHome, routes.filter(r => r.realm_id === group.id), group.email, group.password)
         assert.equal(group.loggedIn(), false)
@@ -355,6 +374,91 @@ test('a pending node grant never blocks the primary or reuses its authorization'
   await until(() => secondary.clients.size === 0)
   assert.equal(primary.accepted.length, 1)
 })
+
+const phone = name => ({ role: 'client', deviceId: randomUUID(), identityKey: generateKeyPair().publicKey,
+  name, platform: 'android', membershipId: 'account:one' })
+
+// The command line the owner copies for one phone in one realm.
+async function approval(home, { identityKey }, realm) {
+  const entry = (await trustPhone(home, 'list')).split('\n\n').find(text => text.includes(identityKey) && text.includes(' in realm ' + realm.id + ' '))
+  return entry && /--trust-phone=(\S+) --request=(\S+)$/.exec(entry).slice(1)
+}
+
+function phoneConnector({ until }, group) {
+  return async peer => {
+    // The relay vouches for every device which has signed in with the password.
+    group.peer = peer
+    await until(() => group.socket?.readyState === 1)
+    const { socket } = group
+    const next = once(socket, 'message', { signal: AbortSignal.timeout(3000) })
+    const connectionId = randomUUID()
+    socket.send(encodeControlFrame(createControlFrame('connect.incoming', { connectionId, clientDeviceId: peer.deviceId,
+      clientIdentityKey: peer.identityKey, authorization: 'account', preferredTransports: ['relay'] })))
+    const { type, payload } = decodeControlFrame((await next)[0].toString())
+    assert.equal(payload.connectionId, connectionId)
+    return payload.code ?? type
+  }
+}
+
+test('the account password alone cannot add a second phone', { timeout: 30000 }, async t => {
+  const context = await fixture(t)
+  const { listen, dshHome, configure, until } = context
+  const group = realm('phones')
+  const listener = await listen(group, 'relay')
+  const [first, second, stranger] = ['First', 'Second', 'Stranger'].map(phone)
+  const connect = phoneConnector(context, group)
+  await configure([group])
+  assert.equal(await connect(first), 'connect.accepted')
+  for (const peer of [second, second, stranger]) assert.equal(await connect(peer), 'PIN_REQUIRED')
+  // Pins are only read on demand after a restart. The refusal must not depend on that.
+  await configure([], false)
+  await until(() => listener.clients.size === 0)
+  await configure([])
+  assert.equal(await connect(second), 'PIN_REQUIRED')
+
+  const waiting = await trustPhone(dshHome, 'list')
+  assert.ok(waiting.includes(second.identityKey) && waiting.includes(stranger.identityKey) && !waiting.includes(first.identityKey))
+  assert.ok(waiting.includes('Second (android) in realm phones on ' + listener.route.endpoint + ', '))
+  const [, id] = await approval(dshHome, second, group)
+  assert.equal(await trustPhone(dshHome, stranger.identityKey, id), undefined)
+  assert.equal(await connect(second), 'PIN_REQUIRED')
+  // The phone has tried again since the owner looked at the list. The line still works.
+  assert.match(await trustPhone(dshHome, second.identityKey, id), /^Approved Second in realm phones on /)
+  // The running Host accepts it without a reload, and nobody else.
+  assert.equal(await connect(second), 'connect.accepted')
+  assert.equal(await connect(stranger), 'PIN_REQUIRED')
+  assert.equal(await connect({ ...second, identityKey: stranger.identityKey }), 'connect.rejected')
+  assert.equal(await connect(first), 'connect.accepted')
+  assert.deepEqual(group.failures, [])
+})
+
+for (const shared of [false, true]) {
+  test('a phone which waits in two independent realms ' + (shared ? 'behind one address' : 'on two relays') +
+    ' is approved for each of them separately', { timeout: 30000 }, async t => {
+    const context = await fixture(t)
+    const { listen, dshHome, configure } = context
+    const groups = [realm('one'), realm('two')]
+    if (shared) await listen(groups, 'relay')
+    else for (const [i, kind] of ['lan', 'public'].entries()) await listen(groups[i], kind)
+    const connects = groups.map(group => phoneConnector(context, group))
+    const [first, second] = ['First', 'Second'].map(phone)
+    const attempt = async peer => [await connects[0](peer), await connects[1](peer)]
+    await configure(groups)
+    assert.deepEqual(await attempt(first), ['connect.accepted', 'connect.accepted'])
+    assert.deepEqual(await attempt(second), ['PIN_REQUIRED', 'PIN_REQUIRED'])
+    const lines = await Promise.all(groups.map(group => approval(dshHome, second, group)))
+
+    // The first realm was tried first, so it is not the newest request.
+    assert.match(await trustPhone(dshHome, ...lines[0]), /^Approved Second in realm one on /)
+    assert.deepEqual(await Promise.all(groups.map(group => approval(dshHome, second, group))), [undefined, lines[1]])
+    assert.deepEqual(await attempt(second), ['connect.accepted', 'PIN_REQUIRED'])
+    assert.equal(await trustPhone(dshHome, ...lines[0]), undefined)
+    assert.deepEqual(await attempt(second), ['connect.accepted', 'PIN_REQUIRED'])
+    assert.match(await trustPhone(dshHome, ...lines[1]), /^Approved Second in realm two on /)
+    assert.deepEqual(await attempt(second), ['connect.accepted', 'connect.accepted'])
+    for (const group of groups) assert.deepEqual(group.failures, [])
+  })
+}
 
 test('Noise IK relayed mobile RPC survives restart, independent node failover and forged peers', { timeout: 30000 }, async t => {
   const { listen, engine, configure, until } = await fixture(t)

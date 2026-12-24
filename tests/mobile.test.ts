@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -60,6 +61,24 @@ it.skipIf(!process.env.EVA_E2E_PORT)('connects the Android client to the standal
     await connection.close()
   }
   expect(await connection.checkHealth()).toBe(false)
+  const cli = process.env.EVA_E2E_HOST_CLI
+  if (cli) {
+    // The relay accepts another phone with the right password. The Host waits for its owner.
+    const second = { ...generateKeyPair(), deviceId: randomUUID(), name: 'Second', platform: 'android' as const }
+    const { accessToken: token } = await api.registerDevice(second, (await api.loginAccount(account, password)).token)
+    const phone = new AndroidRemoteConnection()
+    const connect = () => phone.connect(gateway, second, host, token, () => {}, { forceRelay: true })
+    try {
+      await expect(connect()).rejects.toMatchObject({ code: 'PIN_REQUIRED' })
+      const run = (...args: string[]) => execFileSync(process.execPath, [...JSON.parse(cli), ...args], { encoding: 'utf8' })
+      const line = run('--trust-phone=list').split('\n').find(text => text.startsWith('  --trust-phone=' + second.publicKey + ' '))
+      run(...line!.trim().split(' '))
+      await connect()
+      expect(await phone.checkHealth()).toBe(true)
+    } finally {
+      await phone.close()
+    }
+  }
   const edge = process.env.EVA_E2E_NODE
   if (edge) {
     const secondary = new RemoteServerApi(edge, undefined, fetch)

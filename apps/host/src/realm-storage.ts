@@ -48,7 +48,7 @@ export async function resolveRealmStorage(home: string, routes: Route[], name = 
   else if (await readPrivateJson(join(realm, 'paired-identity.json')) !== undefined) {
     throw new IdentityInvalidError('A paired node cannot become an independent realm')
   }
-  const identities = owner ?? new IdentityStore({ directory: realm })
+  const identities = owner ?? new IdentityStore({ directory: realm, realm: id })
   const binding = routeBinding(routes)
   const marker = join(realm, 'pending-pairing.json')
   const pending = await readPrivateJson(marker)

@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { resolveRealmStorage } from '../src/realm-storage.ts'
+import { generateKeyPair } from '../src/vendor/crypto/index.ts'
 
 const binary = 'eva-remote-host.mjs'
 const input = new URL('../dist/' + binary, import.meta.url)
@@ -168,6 +170,58 @@ test('standalone setup never persists or echoes the password or login session, e
     }
     assert.equal(credentialCount, 1)
   })
+
+test('the owner lists and approves one waiting request on the command line', { timeout: 60000 }, async t => {
+  const { dir, run } = await isolated(t)
+  const home = join(dir, 'remote-host')
+  const cli = (...args) => run('--data-dir', home, ...args).done
+  assert.match((await cli('--trust-phone=list')).stdout, /^No phone is waiting/)
+  const [identities, second] = await Promise.all(['one', 'two'].map(async realm_id =>
+    (await resolveRealmStorage(home, [{ realm_id, endpoint: 'https://127.0.0.1:9' }])).identities))
+  // One key in 64 starts with a dash, which a separate argument could not pass.
+  let { publicKey } = generateKeyPair()
+  while (!publicKey.startsWith('-')) ({ publicKey } = generateKeyPair())
+  const deviceId = randomUUID()
+  const relay = 'https://relay.example'
+  // The same phone waits in two realms behind one address, first in the one it gets approved for.
+  for (const store of [identities, second]) {
+    await store.requestTrust({ deviceId, publicKey, platform: 'android', membershipId: 'account:one',
+      name: 'Pixel\u001b[2J\r\n\u202e--trust-phone=fake' }, relay)
+    await wait(2)
+  }
+
+  const list = await cli('--trust-phone=list')
+  assert.equal(list.code, 0)
+  const lines = list.stdout.split('\n')
+  const [id, otherId] = ['one', 'two'].map(realm => {
+    const entry = lines.findIndex(line => line.startsWith('Pixel [2J --trust-phone=fake (android) in realm ' + realm + ' on ' + relay + ', '))
+    const [, key, request] = /^  --trust-phone=(\S+) --request=([0-9a-f]{16})$/.exec(lines[entry + 1])
+    assert.equal(key, publicKey)
+    return request
+  })
+  assert.notEqual(id, otherId)
+  for (const [args, message] of [
+    [['--trust-phone=' + publicKey, '--request=' + id, '--service-mode', 'windows_service'], /Only use --trust-phone locally/],
+    [['--trust-phone=' + publicKey], /including --request/],
+    [['--trust-phone=list', '--request=' + id], /including --request/],
+    [['--trust-phone=' + deviceId, '--request=' + id], /No request with this ID and key is waiting/],
+    [['--trust-phone=' + publicKey, '--request=' + id.slice(1)], /No request with this ID and key is waiting/],
+    [['--trust-phone=' + publicKey, '--server', relay], /Only use relay and account options with --setup/],
+    [['--request=' + id], /Use --request only with --trust-phone/],
+  ]) {
+    const refused = await cli(...args)
+    assert.equal(refused.code, 1)
+    assert.match(refused.stderr, message)
+  }
+  assert.equal(await identities.lookupPeer(deviceId), undefined)
+  const approved = await cli('--trust-phone=' + publicKey, '--request=' + id)
+  assert.equal(approved.code, 0)
+  assert.match(approved.stdout, /^Approved Pixel .* in realm one on /)
+  assert.equal((await identities.lookupPeer(deviceId)).publicKey, publicKey)
+  assert.equal(await second.lookupPeer(deviceId), undefined)
+  const { stdout: left } = await cli('--trust-phone=list')
+  assert.ok(!left.includes(id) && left.includes('  --trust-phone=' + publicKey + ' --request=' + otherId + '\n'))
+})
 
 test('only a local owner can write the opt-in policy used by managed and standalone hosts', { timeout: 30000 }, async t => {
   const { dir, run } = await isolated(t)

@@ -46,6 +46,8 @@ def ipc_request(ipc: dict, path: str) -> dict:
 
 
 class TestRemoteEndToEnd(unittest.TestCase):
+    phones = 2
+
     def test_android_relay_host(self) -> None:
         self.exercise(managed=False)
 
@@ -87,7 +89,7 @@ class TestRemoteEndToEnd(unittest.TestCase):
             try:
                 port = relay.start(0)
                 self.run_clients(root, node, bundle, vitest, port, email, password)
-                self.assertCountEqual([d["descriptor"]["role"] for d in store.list_active()], ["client", "host"])
+                self.assertCountEqual([d["descriptor"]["role"] for d in store.list_active()], ["client"] * self.phones + ["host"])
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
                     snapshot = relay.snapshot()
@@ -136,6 +138,7 @@ class TestRemoteEndToEnd(unittest.TestCase):
 
             env.update(EVA_E2E_PORT=str(port), EVA_E2E_ACCOUNT=email, EVA_E2E_PASSWORD=password,
                        EVA_E2E_HOST=status["host_device_id"],
+                       EVA_E2E_HOST_CLI=json.dumps([str(bundle), "--data-dir", str(data)]),
                        EVA_E2E_FINGERPRINT=status["host_fingerprint"].replace(" ", ""))
             subprocess.run([node, vitest, "run", "tests/mobile.test.ts", "--no-cache", "--silent",
                             "--pool=threads", "--poolOptions.threads.singleThread"],

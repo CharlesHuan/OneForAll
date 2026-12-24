@@ -9,6 +9,7 @@ import { IdentityStore, IdentityInvalidError } from '../src/identity-store.ts'
 import { acquireInstanceLock } from '../src/instance-lock.ts'
 import { importPairing } from '../src/import-pairing.ts'
 import { NodeGrantPending, resolveRealmStorage } from '../src/realm-storage.ts'
+import { trustPhone } from '../src/trust-phone.ts'
 import { generateKeyPair } from '../src/vendor/crypto/index.ts'
 
 const route = (port, realm_id = 'one') => ({ realm_id, endpoint: 'https://127.0.0.1:' + port })
@@ -64,6 +65,95 @@ test('only the explicit profile is used, with durable pinning and endpoint-bound
   await assert.rejects(resolveRealmStorage(home, [alternate]), IdentityInvalidError)
   await assert.rejects(resolveRealmStorage(home, [main, alternate]), IdentityInvalidError)
   await assert.rejects(resolveRealmStorage(home, [{ ...main, ca_pem: 'changed' }]), IdentityInvalidError)
+})
+
+test('a refused phone stays untrusted until its exact request is approved', async t => {
+  const home = await temporaryHome(t)
+  const open = async () => (await resolveRealmStorage(home, [route(9201)])).identities
+  const running = await open()
+  assert.equal(await running.hasTrustedPeer(), false)
+  await running.trustPeer(peer())
+  // A pin from before the restart counts, even while no connection has loaded it.
+  const restarted = await open()
+  assert.deepEqual(restarted.listTrustedPeers(), [])
+  assert.ok(await restarted.hasTrustedPeer())
+
+  const ask = async phone => {
+    const { fingerprint: _, trustedAt: __, ...input } = phone
+    await running.requestTrust(input, route(9201).endpoint)
+    return input
+  }
+  const phone = await ask({ ...peer(), membershipId: 'account:one' })
+  const newest = async () => (await restarted.peerRequests())[0].id
+  const id = await newest()
+  // Trying again keeps the ID, which the owner may have copied by now. A request that says something else gets another.
+  for (const change of [{ name: 'Other' }, { platform: 'ios' }, { membershipId: 'account:two' }, { membershipId: undefined },
+    { deviceId: randomUUID() }]) {
+    await ask({ ...phone, ...change })
+    assert.notEqual(await newest(), id)
+    assert.equal(await trustPhone(home, phone.publicKey, id), undefined)
+    await ask(phone)
+    assert.equal(await newest(), id)
+  }
+  assert.equal((await running.peerRequests()).length, 1)
+  await new Promise(resolve => setTimeout(resolve, 2))
+  const other = await ask(peer())
+  const otherId = await newest()
+  // Neither the key nor the ID is enough on its own, and both have to belong together.
+  for (const [key, request] of [[phone.publicKey], [phone.publicKey, ''], [phone.publicKey, id.slice(1)], [phone.publicKey, otherId],
+    [other.publicKey, id], ['', id], [phone.deviceId, id], [phone.name, id], [phone.publicKey.slice(0, 20), id]]) {
+    assert.equal(await trustPhone(home, key, request), undefined)
+  }
+  assert.equal(await running.lookupPeer(phone.deviceId), undefined)
+  assert.match(await trustPhone(home, phone.publicKey, id), /^Approved Mobile in realm one on https:\/\/127\.0\.0\.1:9201\./)
+  assert.equal(await running.lookupPeer(other.deviceId), undefined)
+  assert.match(await trustPhone(home, other.publicKey, otherId), /^Approved /)
+  // The running store sees a pin which another process has written.
+  const { fingerprint: shown, trustedAt, ...saved } = await running.lookupPeer(phone.deviceId)
+  assert.deepEqual(saved, phone)
+  assert.equal(shown, fingerprint(phone.publicKey))
+  assert.deepEqual(await running.peerRequests(), [])
+
+  // Anyone with the password can ask, so old requests make room for new ones.
+  const asked = []
+  for (let i = 0; i < 22; i++) {
+    asked.push((await ask({ ...peer(), name: 'n'.repeat(500), platform: 'p'.repeat(60) })).publicKey)
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  const waiting = await running.peerRequests()
+  assert.deepEqual(waiting.map(request => request.publicKey), asked.slice(2).reverse())
+  assert.deepEqual([waiting[0].name.length, waiting[0].platform.length], [80, 40])
+})
+
+test('an approval reaches only the realm it was given for, even if both share one relay address', async t => {
+  const { fingerprint: _, trustedAt: __, ...phone } = peer()
+  const realms = ['one', 'two']
+  for (const order of [[0, 1], [1, 0]]) {
+    const home = await temporaryHome(t)
+    const stores = []
+    for (const realm of realms) {
+      const { identities } = await resolveRealmStorage(home, [route(9203, realm)])
+      await identities.requestTrust(phone, route(9203).endpoint)
+      stores.push(identities)
+      await new Promise(resolve => setTimeout(resolve, 2))
+    }
+    const ids = (await Promise.all(stores.map(store => store.peerRequests()))).map(([request]) => request.id)
+    const list = await trustPhone(home, 'list')
+    for (const [i, realm] of realms.entries()) {
+      assert.ok(list.includes(' in realm ' + realm + ' on ' + route(9203).endpoint + ', '))
+      assert.ok(list.includes('--trust-phone=' + phone.publicKey + ' --request=' + ids[i] + '\n'))
+    }
+    const approved = async () => (await Promise.all(stores.map(store => store.lookupPeer(phone.deviceId)))).map(Boolean)
+    const expected = [false, false]
+    for (const i of order) {
+      assert.ok((await trustPhone(home, phone.publicKey, ids[i])).startsWith('Approved Mobile in realm ' + realms[i] + ' on '))
+      expected[i] = true
+      assert.deepEqual(await approved(), expected)
+      // Running the same line again must not fall back to the other realm.
+      assert.equal(await trustPhone(home, phone.publicKey, ids[i]), undefined)
+      assert.deepEqual(await approved(), expected)
+    }
+  }
 })
 
 test('a paired node can never adopt or become an unrelated local identity', async t => {
