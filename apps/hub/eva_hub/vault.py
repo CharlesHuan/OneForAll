@@ -509,17 +509,21 @@ class VaultManager:
             existing = (
                 conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone() if entry_id else None
             )
+            if existing and existing["access_policy"] == "scoped" and not is_admin:
+                raise PermissionError("只有管理员可以修改按需授权的凭据。")
+            # Somebody changed or deleted the entry after the caller, or the merge above, has read it.
+            expected_version = data.get("expected_version")
+            if expected_version is not None and (not existing or int(expected_version) != existing["version"]):
+                raise RuntimeError("version_conflict")
             if existing:
-                if existing["access_policy"] == "scoped" and not is_admin:
-                    raise PermissionError("只有管理员可以修改按需授权的凭据。")
                 if existing["access_policy"] == "scoped" and policy != "scoped" and not confirm_policy:
                     raise PermissionError("取消按需授权前请再次输入管理员口令。")
-                if (policy == "scoped" and existing["has_secret"] and not secret_supplied
-                        and (existing["target"] != target or existing["project"] != project)):
+                # Nothing stored for the old project or target may follow an entry that is scoped
+                # before or after this change to the new one.
+                moved = "scoped" in (existing["access_policy"], policy) and (
+                    (existing["project"], existing["target"]) != (project, target))
+                if moved and existing["has_secret"] and not secret_supplied:
                     raise ValueError("更换项目或目标时请重新填写凭据，避免把旧凭据转给其他服务。")
-                expected_version = data.get("expected_version")
-                if expected_version is not None and int(expected_version) != existing["version"]:
-                    raise RuntimeError("version_conflict")
                 # Security invariant: devices cannot modify proxy_only entries or change policy to device_read.
                 if not is_admin:
                     if existing["access_policy"] == "proxy_only":
@@ -550,9 +554,7 @@ class VaultManager:
                         existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
                     )
                 if secret_supplied:
-                    # An empty object or replace_secret starts over. So does moving a scoped entry:
-                    # nothing stored for the old project or target may follow it to the new one.
-                    moved = policy == "scoped" and (existing["project"], existing["target"]) != (project, target)
+                    # An empty object or replace_secret starts over. So does moving a scoped entry.
                     if moved or data["secret"] == {} or data.get("replace_secret") is True:
                         plain = {}
                     plain = _merge_secret(plain, secret_obj or {})
@@ -656,9 +658,11 @@ class VaultManager:
             if not ver:
                 raise LookupError("Target version not found.")
             # Restore what the entry said, not who may read it: the current access policy and
-            # archive state stay, so a rollback cannot widen access.
+            # archive state stay, so a rollback cannot widen access. For the same reason a version
+            # that was stored as scoped is scoped again, even if the restriction was lifted since.
             meta = {**_meta_from_row(cur), **json.loads(ver["meta_snapshot"])}
-            if cur["access_policy"] == "scoped":
+            policy = "scoped" if meta["access_policy"] == "scoped" else cur["access_policy"]
+            if policy == "scoped":
                 try:
                     vault_access.validate_scope(meta["project"], meta["target"])
                 except ValueError:
@@ -694,7 +698,7 @@ class VaultManager:
             conn.execute(
                 """UPDATE vault_entries
                    SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
-                       verified_state=?, notes_public=?,
+                       access_policy=?, verified_state=?, notes_public=?,
                        has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, updated_at=?, updated_by=?
                    WHERE id=?""",
                 (
@@ -704,6 +708,7 @@ class VaultManager:
                     json.dumps(meta["aliases"], ensure_ascii=False),
                     meta["username"],
                     meta["target"],
+                    policy,
                     meta["verified_state"],
                     meta["notes_public"],
                     has_secret,
@@ -760,9 +765,9 @@ class VaultManager:
         with self.db.connect() as conn:
             existing_map = {}
             protected = set()
-            for r in conn.execute("SELECT id,name,username,access_policy FROM vault_entries"):
+            for r in conn.execute("SELECT id,name,username,access_policy,version FROM vault_entries"):
                 key = (r["name"], r["username"])
-                existing_map[key] = r["id"]
+                existing_map[key] = (r["id"], r["version"])
                 if r["access_policy"] == "scoped":
                     protected.add(key)
 
@@ -820,15 +825,23 @@ class VaultManager:
                 }
                 always = ("name", "username", "reason", "secret")
                 payload = {k: v for k, v in payload.items() if k in always or given.get(k)}
-                payload["id"] = existing_map[key]
-                self.upsert_entry(
-                    payload,
-                    actor_type="admin_web",
-                    actor_id="admin",
-                    actor_name=actor_name,
-                    ip=ip,
-                    is_admin=True,
-                )
+                payload["id"], payload["expected_version"] = existing_map[key]
+                try:
+                    res = self.upsert_entry(
+                        payload,
+                        actor_type="admin_web",
+                        actor_id="admin",
+                        actor_name=actor_name,
+                        ip=ip,
+                        is_admin=True,
+                    )
+                except RuntimeError as error:
+                    if str(error) != "version_conflict":
+                        raise
+                    # Changed since the lookup above, for example to scoped. The newer change wins.
+                    skipped += 1
+                    continue
+                existing_map[key] = (res["id"], res["version"])
                 updated += 1
             else:
                 res = self.upsert_entry(
@@ -839,6 +852,6 @@ class VaultManager:
                     ip=ip,
                     is_admin=True,
                 )
-                existing_map[key] = res["id"]
+                existing_map[key] = (res["id"], res["version"])
                 created += 1
         return {"created": created, "updated": updated, "skipped": skipped}

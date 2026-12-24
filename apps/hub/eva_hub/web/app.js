@@ -2205,7 +2205,7 @@ async function openVaultDetail(entryId) {
       const row = el('div', 'compact-row');
       row.append(el('span', '', `v${v.version} · ${fmtTime(v.changed_at)} · ${v.changed_by}${v.change_reason ? ' · ' + v.change_reason : ''}`));
       const rb = el('button', 'sm', '回滚此版本');
-      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略保持当前设置。`, false, async () => {
+      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略保持当前设置，当时为按需授权的版本恢复后仍为按需授权。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
         openVaultDetail(d.id);
@@ -2368,7 +2368,7 @@ $('import-form').addEventListener('submit', async e => {
     if (!rows) throw new Error('JSON 必须是数组或包含 rows 数组的对象');
     const res = await api('/api/admin/vault/import', { rows });
     $('dlg-import').close();
-    showToast(`导入完成：新增 ${res.created} 条，更新 ${res.updated} 条`);
+    showToast(`导入完成：新增 ${res.created} 条，更新 ${res.updated} 条` + (res.skipped ? `，跳过 ${res.skipped} 条` : ''));
     loadVault(); loadOverview();
   } catch (err) {
     $('import-err').textContent = err.message;

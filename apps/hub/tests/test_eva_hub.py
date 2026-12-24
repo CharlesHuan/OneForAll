@@ -399,6 +399,26 @@ class TestVaultAndChatsCore(unittest.TestCase):
         detail = self.vault.get_entry_detail(entry["id"])
         self.assertEqual((detail["username"], detail["notes_public"]), ("root", "changed meanwhile"))
 
+    def test_vault_update_does_not_bring_back_a_deleted_entry(self) -> None:
+        other = VaultManager(Database(self.db.path), self.cipher)
+        begin = self.db.transaction
+        for complete in (False, True):
+            entry, admin = self._vault_entry()
+
+            def after_deletion():
+                other.delete_entry(entry["id"], actor_name="admin")
+                return begin()
+
+            with patch.object(self.db, "transaction", side_effect=after_deletion):
+                with self.assertRaisesRegex(RuntimeError, "version_conflict"):
+                    self.vault.upsert_entry({**(entry if complete else {}), "id": entry["id"], "username": "app"}, **admin)
+            with self.assertRaises(LookupError):
+                self.vault.get_entry_detail(entry["id"])
+            # A form that was opened before the deletion is refused as well.
+            with self.assertRaisesRegex(RuntimeError, "version_conflict"):
+                self.vault.upsert_entry({**entry, "expected_version": entry["version"]}, **admin)
+        self.assertEqual(self.vault.stats()["total"], 0)
+
     def test_vault_rollback_restores_details_without_widening_access(self) -> None:
         entry, admin = self._vault_entry()
         secret = self._vault_secret(entry["id"])
@@ -411,6 +431,13 @@ class TestVaultAndChatsCore(unittest.TestCase):
         self.assertEqual({k: back[k] for k in restored}, {k: entry[k] for k in restored})
         self.assertEqual(self._vault_secret(entry["id"]), secret)
         self.assertEqual((back["access_policy"], back["archived"], back["version"]), ("proxy_only", True, 3))
+
+        # What was stored as scoped is scoped again, even if the restriction was lifted since.
+        entry, _ = self._vault_entry(target="https://one.example", access_policy="scoped")
+        self.vault.upsert_entry({"id": entry["id"], "access_policy": "device_read",
+                                 "secret": {"password": "pw-2"}}, **admin, confirm_policy=True)
+        back = self.vault.rollback_version(entry["id"], 1, actor_name="admin")
+        self.assertEqual((back["access_policy"], self._vault_secret(entry["id"])), ("scoped", secret))
 
     def test_scoped_vault_secret_never_follows_a_new_target(self) -> None:
         one, two = "https://one.example", "https://two.example"
@@ -432,6 +459,20 @@ class TestVaultAndChatsCore(unittest.TestCase):
             self.vault.rollback_version(plain["id"], 1, actor_name="admin")
         self.assertEqual(self.vault.get_entry_detail(plain["id"])["version"], 2)
 
+        # Lifting the restriction in the same step makes no difference.
+        for change in ({"target": two}, {"project": "blog"}):
+            entry, _ = self._vault_entry(target=one, access_policy="scoped")
+            lifted = {"id": entry["id"], "access_policy": "device_read"}
+            with self.assertRaisesRegex(ValueError, "重新填写凭据"):
+                self.vault.upsert_entry({**lifted, **change}, **admin, confirm_policy=True)
+            self.vault.upsert_entry({**lifted, **change, "secret": {"password": "pw-two"}}, **admin, confirm_policy=True)
+            self.assertEqual(self._vault_secret(entry["id"]), {"password": "pw-two"})
+        # On its own it keeps the secret, because project and target stay the same.
+        entry, _ = self._vault_entry(target=one, access_policy="scoped")
+        secret = self._vault_secret(entry["id"])
+        self.vault.upsert_entry({"id": entry["id"], "access_policy": "device_read"}, **admin, confirm_policy=True)
+        self.assertEqual(self._vault_secret(entry["id"]), secret)
+
     def test_vault_reimport_only_changes_what_a_row_mentions(self) -> None:
         for policy in ("proxy_only", "catalog_only", "device_read"):
             entry, _ = self._vault_entry(name=policy, access_policy=policy)
@@ -448,6 +489,28 @@ class TestVaultAndChatsCore(unittest.TestCase):
                                 ({"action": "legacy"}, "proxy_only")):
             self.vault.import_catalog_rows([{**row, **extra}])
             self.assertEqual(self.vault.get_entry_detail(entry["id"])["access_policy"], expected)
+        # Rows may repeat within one import.
+        for name, expected in (("device_read", (0, 2)), ("new", (1, 1))):
+            result = self.vault.import_catalog_rows([{"name": name, "account": "root", "category": c} for c in ("一", "二")])
+            self.assertEqual((result["created"], result["updated"], result["skipped"]), (*expected, 0))
+
+    def test_vault_import_leaves_an_entry_alone_that_changed_meanwhile(self) -> None:
+        for extra in ({}, {"secret": {"password": "from the import"}}, {"access_policy": "device_read"}):
+            entry, admin = self._vault_entry(target="https://one.example")
+            secret = self._vault_secret(entry["id"])
+
+            def rows():
+                # The import has already looked up the entry when the administrator restricts it.
+                self.vault.upsert_entry({"id": entry["id"], "access_policy": "scoped"}, **admin)
+                yield {"name": entry["name"], "account": "root", "category": "其他", **extra}
+                yield {"name": "下一条", "account": "root"}
+
+            self.assertEqual(self.vault.import_catalog_rows(rows())["skipped"], 1)
+            after = self.vault.get_entry_detail(entry["id"])
+            self.assertEqual((after["access_policy"], after["category"], after["version"]), ("scoped", "数据库", 2))
+            self.assertEqual(self._vault_secret(entry["id"]), secret)
+            self.vault.delete_entry(entry["id"], actor_name="admin")
+        self.assertEqual(self.vault.stats()["total"], 1)
 
     def test_dual_mode_chats_and_cjk_fulltext_search(self) -> None:
         # Mode 1: Summary only
