@@ -17,7 +17,7 @@ namespace EvaHubConnect
         private RemoteStatus _snapshot;
         private Panel _panelRemote;
         private Button _btnTabRemote, _install, _start, _stop, _restart, _reload, _remove;
-        private Button _logs;
+        private Button _logs, _approve;
         private Label _state, _mode, _grant, _counts, _identity, _notice, _clientVer, _engineVer, _updateHint;
         private CheckBox _asService, _withWindows;
         private ListView _routes;
@@ -136,6 +136,7 @@ namespace EvaHubConnect
                 if (_snapshot != null && _snapshot.Reachable) Command("同步配置", _service.ReloadConfig);
                 else if (RemoteChanged != null) RemoteChanged();
             });
+            _approve = RemoteAction(row, "批准新手机", delegate { ApprovePhones(); });
             _remove = RemoteAction(row, "卸载远控组件", delegate { UninstallRemote(); });
             _remove.ForeColor = DangerCol;
 
@@ -312,6 +313,7 @@ namespace EvaHubConnect
             _reload.Enabled = idle;
             _remove.Enabled = idle && status.Installed && !updating;
             _logs.Enabled = live;
+            _approve.Enabled = live && status.RemoteVersion != "";
             _clientVer.Text = "EVA Hub 客户端版本  v" + HubCore.ClientVersion;
             _engineVer.Text = "EVA Remote 引擎版本  " + (status.RemoteVersion != "" ? "v" + status.RemoteVersion : status.Installed ? "待确认" : "未安装");
             string message = "使用窗口上方的「检查更新」查看客户端和引擎版本。";

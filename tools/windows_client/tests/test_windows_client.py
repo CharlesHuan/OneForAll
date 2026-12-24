@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,7 +34,11 @@ def build_windows_tests(output, main):
     references = ("System", "System.Core", "System.Drawing", "System.Windows.Forms", "System.Web.Extensions",
                   "System.ServiceProcess", "System.IO.Compression", "System.IO.Compression.FileSystem")
     helpers = ("RuntimeSettings.cs", "VersionStore.cs", "NodeRuntime.cs", "ServiceIpc.cs", "HubSyncClient.cs", "GitRelease.cs")
-    resources = []
+    # The windows of the client load this resource. An empty 16 x 16 image is enough here.
+    icon = output.with_suffix(".ico")
+    icon.write_bytes(struct.pack("<3H4B2H2I", 0, 1, 1, 16, 16, 0, 0, 1, 32, 1128, 22)
+                     + struct.pack("<3I2H6I", 40, 16, 32, 1, 32, *[0] * 6) + bytes(1088))
+    resources = ["/resource:" + str(icon) + ",EvaHubConnect.OFA.ico"]
     if os.environ.get("EVA_TEST_BOUNCY_PACKAGE"):
         package = Path(os.environ["EVA_TEST_BOUNCY_PACKAGE"])
         if hashlib.sha256(package.read_bytes()).hexdigest() != "623936fb1fd171579c706390390711282898cf2c759a5167852e5ab82208f8cb":
@@ -60,6 +66,34 @@ class WindowsClientTests(unittest.TestCase):
         build_windows_tests(exe, main="ChatSnapshotTests")
         result = subprocess.run([exe], capture_output=True, cwd=self.root, timeout=45)
         self.assertEqual(result.returncode, 0, "Snapshot or settings round trip failed")
+
+    def test_phone_approval_runs_the_installed_engine(self):
+        if not shutil.which("node"):
+            self.skipTest("requires Node.js 20 or later")
+        exe = self.root / "WindowsPhoneApproval.exe"
+        build_windows_tests(exe, main="WindowsPhoneApproval")
+        home, runtime = self.root / "home", self.root / "state/remote"
+        engine = runtime / "versions/1.2.3/eva-remote-host.mjs"
+        engine.parent.mkdir(parents=True)
+        home.mkdir()
+        (runtime / "current.json").write_text(json.dumps({"version": "1.2.3", "sha256": "A" * 64}), encoding="utf-8")
+        # The first phone waits in two realms behind the same address. Only the ID and the realm differ.
+        phones = [dict(id=str(n) * 16, name=name, platform="android", publicKey=key * 21 + "-", realm=realm,
+                       relay="https://relay.example", requestedAt=1700000000000 - n) for n, (name, key, realm) in enumerate(
+                           (("小米 15", "-a", "one"), ("小米 15", "-a", "two"), ("Other", "bb", "two")))]
+        (home / "phones.json").write_text(json.dumps(phones), encoding="utf-8")
+        engine.write_text("""import { appendFileSync, existsSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n')
+if (existsSync('outdated') || args.at(-1) === '--request=1111111111111111') process.exitCode = 1
+else if (args.includes('--json')) console.log(%s)
+""" % json.dumps(json.dumps(phones, ensure_ascii=False)), encoding="utf-8")
+        result = subprocess.run([exe], capture_output=True, cwd=self.root, timeout=60)
+        self.assertEqual(result.returncode, 0, "Phone approval failed at the indicated stage")
+        calls = [json.loads(line) for line in (home / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        listing = ["--trust-phone=list", "--json"]
+        self.assertEqual(calls, [["--data-dir", str(home / ".eva-hub/remote-host"), *args] for args in (
+            listing, *(["--trust-phone=" + phone["publicKey"], "--request=" + phone["id"]] for phone in phones[:2]), listing)])
 
     def test_updates_over_pinned_https(self):
         exe = self.root / "WindowsReleaseHttps.exe"

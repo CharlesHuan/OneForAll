@@ -176,6 +176,7 @@ test('the owner lists and approves one waiting request on the command line', { t
   const home = join(dir, 'remote-host')
   const cli = (...args) => run('--data-dir', home, ...args).done
   assert.match((await cli('--trust-phone=list')).stdout, /^No phone is waiting/)
+  assert.equal((await cli('--trust-phone=list', '--json')).stdout, '[]\n')
   const [identities, second] = await Promise.all(['one', 'two'].map(async realm_id =>
     (await resolveRealmStorage(home, [{ realm_id, endpoint: 'https://127.0.0.1:9' }])).identities))
   // One key in 64 starts with a dash, which a separate argument could not pass.
@@ -200,12 +201,19 @@ test('the owner lists and approves one waiting request on the command line', { t
     return request
   })
   assert.notEqual(id, otherId)
+  // The Windows client reads this form and hands the key and the ID back unchanged.
+  const items = JSON.parse((await cli('--trust-phone=list', '--json')).stdout)
+  assert.ok(items.every(item => Date.now() - item.requestedAt < 60000) && items[0].requestedAt > items[1].requestedAt)
+  assert.deepEqual(items, [['two', otherId], ['one', id]].map(([realm, id], i) => ({ id, name: 'Pixel [2J --trust-phone=fake',
+    platform: 'android', publicKey, realm, relay, requestedAt: items[i].requestedAt })))
   for (const [args, message] of [
     [['--trust-phone=' + publicKey, '--request=' + id, '--service-mode', 'windows_service'], /Only use --trust-phone locally/],
     [['--trust-phone=' + publicKey], /including --request/],
     [['--trust-phone=list', '--request=' + id], /including --request/],
     [['--trust-phone=' + deviceId, '--request=' + id], /No request with this ID and key is waiting/],
     [['--trust-phone=' + publicKey, '--request=' + id.slice(1)], /No request with this ID and key is waiting/],
+    [['--trust-phone=' + publicKey, '--request=' + id, '--json'], /only with --trust-phone=list/],
+    [['--json'], /only with --trust-phone=list/],
     [['--trust-phone=' + publicKey, '--server', relay], /Only use relay and account options with --setup/],
     [['--request=' + id], /Use --request only with --trust-phone/],
   ]) {

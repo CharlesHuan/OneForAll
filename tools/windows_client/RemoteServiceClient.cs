@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -10,6 +11,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using EvaHub.Remote;
@@ -182,6 +184,51 @@ namespace EvaHubConnect
         public string GetLogs()
         {
             return String.Join(Environment.NewLine, Send("logs").Items("logs").OfType<string>());
+        }
+
+        internal List<WaitingPhone> WaitingPhones(bool service)
+        {
+            string json = RunEngine(service, "--trust-phone=list --json");
+            if (json == null) throw new InvalidOperationException("无法读取等待批准的手机。远控引擎可能需要更新，请点窗口上方的「检查更新」后重试。");
+            return WaitingPhone.Parse(json);
+        }
+
+        internal void ApprovePhone(bool service, WaitingPhone phone)
+        {
+            if (RunEngine(service, "--trust-phone=" + phone.Key + " --request=" + phone.Id) == null)
+                throw new InvalidOperationException("没有批准成功。请关闭窗口，在手机上重新连接一次，再回来批准。");
+        }
+
+        // Only the engine reads and writes trust records. Its local commands run as the signed-in
+        // user, like the engine itself, and involve neither the supervisor nor administrator rights.
+        string RunEngine(bool service, string command)
+        {
+            string runtime = service && !Isolated ? Path.Combine(RuntimeSettings.ServiceRoot, "remote") : Runtime;
+            var pointer = Json.Read(Path.Combine(runtime, "current.json"));
+            string version = new Release(pointer.Text("version"), pointer.Text("sha256")).Version;
+            string script = Path.Combine(runtime, "versions", version, VersionStore.Script);
+            foreach (string path in new[] { runtime, Path.Combine(runtime, "versions"), Path.GetDirectoryName(script), script })
+                RejectLink(path);
+            string node = NodeRuntime.FindSystemNode(Environment.GetEnvironmentVariable("PATH")) ?? NodeRuntime.BundledPath(runtime);
+            if (!NodeRuntime.IsUsableNode(node)) throw new FileNotFoundException("未找到 Node.js 20 或更高版本。");
+            var info = new ProcessStartInfo(node, Quote(script) + " --data-dir "
+                + Quote(Path.Combine(home, ".eva-hub", "remote-host")) + " " + command) {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            };
+            using (var engine = Process.Start(info))
+            {
+                var output = engine.StandardOutput.ReadToEndAsync();
+                engine.StandardError.ReadToEndAsync();
+                if (!engine.WaitForExit(30000))
+                {
+                    try { engine.Kill(); }
+                    catch (InvalidOperationException) { }
+                    throw new TimeoutException("远控引擎没有响应，请稍后重试。");
+                }
+                return engine.ExitCode == 0 ? output.Result : null;
+            }
         }
 
         internal RemoteStatus InstalledStatus()
