@@ -70,7 +70,9 @@ it.skipIf(!process.env.EVA_E2E_PORT)('connects the Android client to the standal
     const connect = () => phone.connect(gateway, second, host, token, () => {}, { forceRelay: true })
     try {
       await expect(connect()).rejects.toMatchObject({ code: 'PIN_REQUIRED' })
-      execFileSync(process.execPath, [...JSON.parse(cli), '--trust-phone=' + second.publicKey, '--server', base])
+      const run = (...args: string[]) => execFileSync(process.execPath, [...JSON.parse(cli), ...args], { encoding: 'utf8' })
+      const line = run('--trust-phone=list').split('\n').find(text => text.startsWith('  --trust-phone=' + second.publicKey + ' '))
+      run(...line!.trim().split(' '))
       await connect()
       expect(await phone.checkHealth()).toBe(true)
     } finally {

@@ -65,7 +65,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     config: { type: 'string' }, 'ipc-file': { type: 'string' }, 'lock-file': { type: 'string' },
     'data-dir': { type: 'string' }, 'dsh-home': { type: 'string' }, 'service-mode': { type: 'string' },
-    'set-host-policy': { type: 'string' }, 'trust-phone': { type: 'string' },
+    'set-host-policy': { type: 'string' }, 'trust-phone': { type: 'string' }, request: { type: 'string' },
     'import-pairing': { type: 'string' }, realm: { type: 'string' },
     setup: { type: 'boolean' }, server: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' },
     'ca-file': { type: 'string' }, 'allow-http': { type: 'boolean' }, help: { type: 'boolean' },
@@ -77,7 +77,7 @@ async function main() {
       '  --setup --server URL --email EMAIL [--name NAME] [--ca-file FILE] [--allow-http]\n' +
       '  [--no-backends] [--enable-terminal]\n' +
       '  --set-host-policy off | codex_full_access,acp_auto_approve,remote_terminal\n' +
-      '  --trust-phone=list | --trust-phone=KEY --server URL\n' +
+      '  --trust-phone=list | --trust-phone=KEY --request=ID\n' +
       '  --import-pairing OLD_DSH_HOME --realm ID --config FILE --data-dir DIR\n' +
       '  --setup --realm ID --config FILE --data-dir DIR --server URL --email EMAIL\n' +
       '  --version | --self-test | --help\n' +
@@ -87,7 +87,7 @@ async function main() {
   }
   if (values.version) { console.log(version); return }
   if (values['self-test']) return selfTest()
-  if (!values.setup && (values.server && values['trust-phone'] === undefined || values.email || values.name || values['ca-file'] || values['allow-http'])) {
+  if (!values.setup && (values.server || values.email || values.name || values['ca-file'] || values['allow-http'])) {
     throw new SetupError('Only use relay and account options with --setup.')
   }
   // Older Windows supervisors supplied another app's home. Never use its
@@ -120,17 +120,18 @@ async function main() {
     return
   }
   if (values['trust-phone'] !== undefined) {
-    if (Object.keys(values).some(option => !['trust-phone', 'server', 'data-dir'].includes(option))) {
+    if (Object.keys(values).some(option => !['trust-phone', 'request', 'data-dir'].includes(option))) {
       throw new SetupError('Only use --trust-phone locally, optionally with --data-dir.')
     }
-    if ((values['trust-phone'] === 'list') !== (values.server === undefined)) {
-      throw new SetupError('To approve a phone, use its whole line from --trust-phone=list, including --server.')
+    if ((values['trust-phone'] === 'list') !== (values.request === undefined)) {
+      throw new SetupError('To approve a phone, use its whole line from --trust-phone=list, including --request.')
     }
-    const result = await trustPhone(home, values['trust-phone'], values.server)
-    if (!result) throw new SetupError('No phone with this key is waiting on this relay. Check it with --trust-phone=list.')
+    const result = await trustPhone(home, values['trust-phone'], values.request)
+    if (!result) throw new SetupError('No request with this ID and key is waiting. Check it with --trust-phone=list.')
     console.log(result)
     return
   }
+  if (values.request !== undefined) throw new SetupError('Use --request only with --trust-phone.')
   const configPath = resolve(values.config ?? join(home, 'remote-config.json'))
   const ipcFile = resolve(values['ipc-file'] ?? join(home, 'remote-host.ipc.json'))
   const lockFile = resolve(values['lock-file'] ?? join(home, 'remote-host.lock'))
