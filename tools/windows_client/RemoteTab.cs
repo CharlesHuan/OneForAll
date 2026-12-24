@@ -21,6 +21,8 @@ namespace EvaHubConnect
         private Label _state, _mode, _grant, _counts, _identity, _notice, _clientVer, _engineVer, _updateHint;
         private CheckBox _asService, _withWindows;
         private ListView _routes;
+        private PixelHint _routesHint;
+        private PixelCard _remoteCard;
         internal event Action RemoteChanged;
         internal bool RemoteBusy { get { return _remoteBusy || _updatingOta; } }
         internal bool TrayChanging
@@ -40,31 +42,9 @@ namespace EvaHubConnect
             return stack;
         }
 
-        // WinForms measures nested wrapping rows at their minimum width when
-        // determining preferred height. Fit each card to the actual row heights.
-        private sealed class ContentCard : TableLayoutPanel
+        private PixelCard RemoteCard(TableLayoutPanel parent)
         {
-            protected override void OnLayout(LayoutEventArgs e)
-            {
-                base.OnLayout(e);
-                if (!Visible || Width == 0) return;
-                int height = Padding.Vertical;
-                foreach (Control child in Controls)
-                    if (child.Visible) height += child.Height + child.Margin.Vertical;
-                if (height != Height) Height = height;
-            }
-        }
-
-        private TableLayoutPanel RemoteCard(TableLayoutPanel parent)
-        {
-            var card = new ContentCard { ColumnCount = 1, Dock = DockStyle.Top };
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            card.BackColor = CardBg;
-            card.Padding = SP(14, 11, 14, 11);
-            card.Margin = SP(0, 0, 0, 10);
-            card.Paint += (sender, e) => {
-                using (var pen = new Pen(BorderCol)) e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
-            };
+            var card = new PixelCard(_cell, SP(16, 12, 16, 12)) { Margin = SP(0, 0, 0, 10) };
             parent.Controls.Add(card);
             return card;
         }
@@ -93,7 +73,7 @@ namespace EvaHubConnect
 
         private Button RemoteAction(Control parent, string text, EventHandler action, bool primary = false)
         {
-            var button = MakeBtn(text, primary ? PrimaryCol : Color.White, primary ? Color.White : InkCol, 60);
+            var button = MakeBtn(text, primary ? Pixel.Accent : FaceCol, primary ? Pixel.OnAccent : InkCol, 60);
             button.Margin = SP(0, 5, 7, 2);
             button.Click += action;
             parent.Controls.Add(button);
@@ -109,22 +89,22 @@ namespace EvaHubConnect
             var stack = Stack(1);
             panel.Controls.Add(stack);
 
-            var card = RemoteCard(stack);
+            var card = _remoteCard = RemoteCard(stack);
+            card.Pose = "sleep";
             var row = RemoteRow(card);
-            _state = RemoteLabel(row, "正在读取状态", true);
-            _state.Padding = SP(8, 2, 8, 2);
+            _state = Badge("正在读取状态", "idle");
             _state.Margin = SP(0, 0, 14, 4);
+            row.Controls.Add(_state);
             _mode = RemoteLabel(row, "运行模式 · —", true);
             _grant = RemoteLabel(row, "后台授权 · —");
             _counts = RemoteLabel(row, "手机 — 台    活跃任务 —");
             _identity = RemoteLabel(card, "Host ID  —      指纹  —", false, 118);
             _notice = RemoteLabel(card, "", false, 118);
-            _notice.ForeColor = WarnCol;
             _notice.Visible = false;
 
             row = RemoteRow(card);
-            _asService = new CheckBox { AutoSize = true, Checked = true, Text = "安装为 Windows 服务（取消提权后转为用户后台）", Margin = SP(0,5,16,3) };
-            _withWindows = new CheckBox { AutoSize = true, Checked = true, Text = "开机自动启动托盘和远控", Margin = SP(0,5,0,3) };
+            _asService = new PixelCheck { Cell = _cell, AutoSize = true, Checked = true, Text = "安装为 Windows 服务（取消提权后转为用户后台）", Margin = SP(0,5,16,3) };
+            _withWindows = new PixelCheck { Cell = _cell, AutoSize = true, Checked = true, Text = "开机自动启动托盘和远控", Margin = SP(0,5,0,3) };
             row.Controls.AddRange(new Control[] { _asService, _withWindows });
 
             row = RemoteRow(card);
@@ -142,10 +122,9 @@ namespace EvaHubConnect
 
             card = RemoteCard(stack);
             RemoteLabel(card, "远控线路", true);
-            _routes = new ListView {
-                Name = "remoteRoutes", Dock = DockStyle.Top, View = View.Details, Height = S(121),
-                HeaderStyle = ColumnHeaderStyle.Nonclickable, FullRowSelect = true, HideSelection = false,
-                BorderStyle = BorderStyle.FixedSingle, Font = UiFont("Microsoft YaHei UI", 9f),
+            _routes = new PixelList {
+                Name = "remoteRoutes", Cell = _cell, Dock = DockStyle.Top, Height = S(121),
+                HeaderStyle = ColumnHeaderStyle.Nonclickable, Font = UiFont("Microsoft YaHei UI", 9f),
                 ShowItemToolTips = true, Margin = SP(0, 2, 0, 2)
             };
             foreach (string label in new[] { "线路名称", "类型", "连接状态", "延迟 (ms)", "当前激活" })
@@ -156,7 +135,11 @@ namespace EvaHubConnect
                 _routes.Columns[0].Width = Math.Max(S(108), width - unit * 4);
                 for (int i = 1; i < 5; i++) _routes.Columns[i].Width = unit;
             };
-            card.Controls.Add(_routes);
+            _routesHint = new PixelHint(_cell);
+            var routes = Field(_routes, "远控线路");
+            routes.Controls.Add(_routesHint);
+            _routesHint.BringToFront();
+            card.Controls.Add(routes);
 
             card = RemoteCard(stack);
             var versions = Stack(2);
@@ -187,25 +170,28 @@ namespace EvaHubConnect
             _snapshot = value;
             string state = value.DisplayState;
             string label = TrayApp.StateText(state);
-            Color color = TrayApp.StateColor(state);
+            string tone = TrayApp.StateTone(state);
             RemoteButton.Text = "远控 · " + label + " ▾";
-            _state.Text = "●  " + label;
-            _state.ForeColor = RemoteButton.ForeColor = ControlPaint.Dark(color, 0.22f);
-            _state.BackColor = Color.FromArgb(235 + color.R / 13, 235 + color.G / 13, 235 + color.B / 13);
+            RemoteButton.ForeColor = tone == "ok" ? OkCol : tone == "info" ? InkCol : tone == "bad" ? DangerCol : MutedCol;
+            _state.Text = label;
+            Pixel.Tone(_state, tone);
+            _remoteCard.Pose = tone == "ok" ? "phone" : tone == "bad" ? "alert" : tone == "idle" ? "sleep"
+                : state == "connecting" || state == "degraded" ? "find" : "down";
             _mode.Text = "运行模式 · " + TrayApp.ModeText(value);
             _grant.Text = "后台授权 · " + (!value.Reachable ? "待确认" : value.RemoteEnabled ? "已开启" : "未在后台开启");
             _counts.Text = "手机 " + value.ConnectedClients + " 台    活跃任务 " + value.ActiveTasks;
             _identity.Text = "Host ID  " + (value.HostDeviceId == "" ? "—" : value.HostDeviceId)
                 + "      指纹  " + (value.HostFingerprint == "" ? "—" : value.HostFingerprint);
             _notice.Text = value.LegacyHarnessDetected
-                ? "检测到旧版 DeepSeek Harness。请先完成原有任务，再决定是否启用新组件。EVA Hub 不会停止旧进程。"
+                ? "检测到旧版 DeepSeek Harness。请先完成原有任务，再决定是否启用新组件。安装过程不会停止旧进程。"
                 : value.LastError == "client_upgrade_required" ? "请在窗口上方检查更新。首次切换后台组件需确认管理员授权。"
-                : value.LastError == "downloading_node_runtime" ? "正在从 EVA Hub 服务端自动下载内置 Node.js 运行环境…"
-                : value.LastError == "node_runtime_missing" ? "未检测到 Node.js 20+，后台将自动尝试从 EVA Hub 服务端下载内置运行环境。"
+                : value.LastError == "downloading_node_runtime" ? "正在从服务器自动下载内置 Node.js 运行环境…"
+                : value.LastError == "node_runtime_missing" ? "未检测到 Node.js 20+，后台将自动尝试从服务器下载内置运行环境。"
                 : value.LastError != "" ? "后台报告 · " + value.LastError
-                : !value.Installed ? "未装 Node.js 20+ 时会自动从 EVA Hub 服务端下载内置运行环境（无需外网）。请先接入设备并在后台开启远控。"
+                : !value.Installed ? "未装 Node.js 20+ 时会自动从服务器下载内置运行环境（无需外网）。请先接入设备并在后台开启远控。"
                 : !value.Reachable ? "后台暂未响应。请启动远控或稍后刷新。"
                 : !value.RemoteEnabled ? "请在 Hub 后台为本机开启远程控制，然后刷新状态与同步配置。" : "";
+            _notice.ForeColor = _notice.Text.StartsWith("后台报告") ? DangerCol : InkCol;
             _notice.Visible = _notice.Text != "";
             _routes.BeginUpdate();
             try
@@ -220,9 +206,10 @@ namespace EvaHubConnect
                     var item = _routes.Items[i++];
                     for (int j = 0; j < fields.Length; j++) item.SubItems[j].Text = fields[j];
                     item.ToolTipText = fields[0];
-                    item.ForeColor = route.Active ? PrimaryCol : InkCol;
+                    item.ForeColor = route.Active ? AccentCol : InkCol;
                 }
                 while (_routes.Items.Count > i) _routes.Items.RemoveAt(_routes.Items.Count - 1);
+                _routesHint.Say(i > 0 ? "" : "还没有线路。请在后台的「远程管理」里新增。", "find");
             }
             finally { _routes.EndUpdate(); }
             ObserveEngineUpdate(value);
@@ -302,8 +289,8 @@ namespace EvaHubConnect
             bool live = status.Reachable && idle;
             bool updating = status.DisplayState == "updating";
             bool waiting = status.DisplayState == "waiting_for_idle";
-            _install.BackColor = status.Installed ? Color.White : PrimaryCol;
-            _install.FlatAppearance.BorderColor = status.Installed ? BorderCol : PrimaryCol;
+            _install.BackColor = status.Installed ? FaceCol : Pixel.Accent;
+            _install.ForeColor = status.Installed ? InkCol : Pixel.OnAccent;
             _install.Enabled = idle && _snapshot != null && !status.Installed && status.State != "error";
             _asService.Visible = _withWindows.Visible = !status.Installed;
             _asService.Enabled = _withWindows.Enabled = _install.Enabled;
@@ -314,8 +301,8 @@ namespace EvaHubConnect
             _remove.Enabled = idle && status.Installed && !updating;
             _logs.Enabled = live;
             _approve.Enabled = live && status.RemoteVersion != "";
-            _clientVer.Text = "EVA Hub 客户端版本  v" + HubCore.ClientVersion;
-            _engineVer.Text = "EVA Remote 引擎版本  " + (status.RemoteVersion != "" ? "v" + status.RemoteVersion : status.Installed ? "待确认" : "未安装");
+            _clientVer.Text = "客户端版本  v" + HubCore.ClientVersion;
+            _engineVer.Text = "远控引擎版本  " + (status.RemoteVersion != "" ? "v" + status.RemoteVersion : status.Installed ? "待确认" : "未安装");
             string message = "使用窗口上方的「检查更新」查看客户端和引擎版本。";
             if (_checkingOta) message = "正在检查客户端和远控引擎…";
             else if (_remoteBusy) message = "正在处理远控请求…";
@@ -325,9 +312,9 @@ namespace EvaHubConnect
             if (updating || _pendingEngine != "") message = "正在更新引擎 · " + EnginePhase(status.UpdateState) + "…";
             if (waiting) message = "远控任务进行中，空闲后继续本次更新。";
             _updateHint.Text = message;
-            _updateHint.ForeColor = waiting || status.UpdateState == "rolled_back" ? WarnCol :
-                _updatingOta || updating || _pendingEngine != "" || _remoteBusy ? PrimaryCol :
-                _engineFeedback == "" ? MutedCol : _engineSucceeded ? OkCol : WarnCol;
+            _updateHint.ForeColor = status.UpdateState == "rolled_back" ? DangerCol : waiting ? InkCol :
+                _updatingOta || updating || _pendingEngine != "" || _remoteBusy ? AccentCol :
+                _engineFeedback == "" ? MutedCol : _engineSucceeded ? OkCol : DangerCol;
             RenderUpdatePanel(_pendingEngine == "" ? _updateProgress : message);
         }
 
@@ -389,7 +376,9 @@ namespace EvaHubConnect
                     StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, ShowInTaskbar = false })
                 {
                     dialog.Controls.Add(new TextBox { ReadOnly = true, Multiline = true, Dock = DockStyle.Fill,
-                        ScrollBars = ScrollBars.Both, WordWrap = false, Font = UiFont("Consolas", 9.5f), Text = text });
+                        ScrollBars = ScrollBars.Both, WordWrap = false, BackColor = Pixel.Code, ForeColor = InkCol,
+                        BorderStyle = BorderStyle.None, Font = UiFont("Consolas", 9.5f), Text = text });
+                    Pixel.Dress(dialog);
                     dialog.ShowDialog(this);
                 }
             });

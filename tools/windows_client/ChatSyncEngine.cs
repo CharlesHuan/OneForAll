@@ -1445,7 +1445,7 @@ namespace EvaHubConnect
             int sentThrough, ref string uploadId)
         {
             if (reply != null && (reply.Status == 404 || reply.Status == 405 || reply.Status == 501))
-                throw new IOException("当前 EVA Hub 不支持完整对话校验，请先升级服务端。");
+                throw new IOException("当前服务器不支持完整对话校验，请先升级服务端。");
             EnsurePushOk(reply);
             const string invalid = "云端未确认上传进度，请重新上传以校验或续传。";
             Dictionary<string, object> ack;
@@ -1527,7 +1527,7 @@ namespace EvaHubConnect
 
         private static void EnsurePushOk(HttpReply r)
         {
-            if (r == null) throw new IOException("无法连接 EVA Hub");
+            if (r == null) throw new IOException("无法连接服务器");
             if (r.Ok) return;
             if (r.Status == 401) throw new UnauthorizedAccessException("设备尚未获批或凭证失效 (401)");
             if (r.Status == 403) throw new UnauthorizedAccessException("设备已暂停或缺少 chat_write 权限 (403)");
@@ -1572,7 +1572,7 @@ namespace EvaHubConnect
         {
             if (isCancelled != null && isCancelled()) throw new OperationCanceledException("已停止");
             if (cfg == null || string.IsNullOrEmpty(cfg.token))
-                throw new InvalidOperationException("本机尚未完成 EVA Hub 接入配置，请先在「设备接入与配置」页获批。");
+                throw new InvalidOperationException("本机尚未完成接入配置，请先在「设备接入与配置」页获批。");
 
             HubCore.ExpectedCertSha256 = (cfg.cert_sha256 ?? "").Trim().ToUpperInvariant();
             HubCore.AllowTofuCert = string.IsNullOrEmpty(HubCore.ExpectedCertSha256);
@@ -1595,7 +1595,7 @@ namespace EvaHubConnect
                 { "Accept", "application/json" }
             };
             var r = PostWithFailover(BuildMcpUrls(cfg, activeHub), reqJson, hdrs, timeoutMs, isCancelled);
-            if (r == null) throw new IOException("无法连接 EVA Hub");
+            if (r == null) throw new IOException("无法连接服务器");
             if (r.Status == 401) throw new UnauthorizedAccessException("设备尚未获批或凭证失效 (401)");
             if (r.Status == 403) throw new UnauthorizedAccessException("设备已暂停或缺少 chat_read 权限 (403)");
             if (!r.Ok) throw new IOException("请求云端失败 (" + r.Status + "): " + (r.Body ?? r.Error));
