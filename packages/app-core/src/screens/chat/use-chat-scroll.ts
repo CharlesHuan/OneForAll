@@ -30,6 +30,8 @@ const SHORT_TAIL_FILL_MARGIN_PX = 160
 const SHORT_TAIL_FILL_DELAY_MS = 180
 const PROGRAMMATIC_SCROLL_GUARD_MS = 180
 const MAX_BOTTOM_SETTLE_RETRIES = 3
+// Native offsets are fractional. Reserve the wider latest-edge margin for the jump button.
+const BOTTOM_EPSILON_PX = 2
 
 /**
  * Slice a bottom-aligned transcript to its latest turns on the initial frame of
@@ -98,6 +100,7 @@ export function useChatScroll({
   const programmaticScrollUntilRef = useRef(0)
   const bottomSettleRetriesRef = useRef(0)
   const userScrollingRef = useRef(false)
+  const expandedAtHeightRef = useRef<number | undefined>(undefined)
   const hasTrailingScrollRef = useRef(false)
   const pendingScrollStreakRef = useRef(0)
   const scrollIntentGenerationRef = useRef(0)
@@ -437,6 +440,7 @@ export function useChatScroll({
     disclosureReadingRef.current = false
     restoringPosition.current = !bottom
     visibleAnchor.current = undefined
+    expandedAtHeightRef.current = undefined
     setNewContent(prev => (prev ? false : prev))
     laidOutSessionRef.current = undefined
     userScrollingRef.current = false
@@ -656,7 +660,9 @@ export function useChatScroll({
     if (position?.atBottom === false && anchorIndex < 0 && busy?.startsWith('session:')) return
     laidOutSessionRef.current = sessionId
     if (position?.atBottom === false) {
+      const generation = scrollIntentGenerationRef.current
       requestAnimationFrame(() => {
+        if (generation !== scrollIntentGenerationRef.current) return
         if (drawerOpenRef?.current || sessionIdRef.current !== sessionId) {
           if (sessionIdRef.current === sessionId) laidOutSessionRef.current = undefined
           return
@@ -664,7 +670,7 @@ export function useChatScroll({
         if (anchorIndex >= 0) listRef.current?.scrollToIndex({ index: anchorIndex, animated: false, viewPosition: 0 })
         else listRef.current?.scrollToOffset({ offset: position.key === undefined ? position.offset : 0, animated: false })
         requestAnimationFrame(() => {
-          if (sessionIdRef.current === sessionId) restoringPosition.current = false
+          if (generation === scrollIntentGenerationRef.current) restoringPosition.current = false
         })
       })
     } else scheduleScrollToBottom()
@@ -716,26 +722,26 @@ export function useChatScroll({
       syncLatestTurnIndicator(distanceFromEnd)
       return
     }
-    const atBottom = distanceFromEnd <= LATEST_EDGE_PX
+    const programmaticScrollActive = programmaticScrollPendingRef.current
+      && Date.now() <= programmaticScrollUntilRef.current
+    const movingUp = contentOffset.y < prevOffset - 1
+    const manual = userScrollingRef.current || (!drawerOpenRef?.current && !programmaticScrollActive && movingUp)
+    const following = pinToBottomRef.current || initialPinRef.current
+    // A short drag is still a request to read. A shrinking list can momentarily
+    // report zero distance without the user ever scrolling back to the bottom.
+    const atBottom = distanceFromEnd <= (manual || !following ? BOTTOM_EPSILON_PX : LATEST_EDGE_PX)
     if (atBottom) {
       programmaticScrollPendingRef.current = false
       bottomSettleRetriesRef.current = 0
     }
-    const programmaticScrollActive = programmaticScrollPendingRef.current
-      && Date.now() <= programmaticScrollUntilRef.current
-    const isNonDragUpwardScroll = !userScrollingRef.current
-      && !drawerOpenRef?.current
-      && !programmaticScrollActive
-      && contentOffset.y < prevOffset - 1
-      && !atBottom
-    if (userScrollingRef.current || isNonDragUpwardScroll) {
-      if (!atBottom) {
+    if (manual && !atBottom) {
+      // Touch can cancel a follow frame even when the last delta arrived
+      // just before the drag. Growing distance alone is not an upward drag.
+      if (contentOffset.y < prevOffset) {
         pinToBottomRef.current = false
         initialPinRef.current = false
-      } else {
-        pinToBottomRef.current = true
       }
-    } else if (atBottom && !disclosureReadingRef.current) {
+    } else if (atBottom && !disclosureReadingRef.current && (following || contentOffset.y > prevOffset + 1)) {
       pinToBottomRef.current = true
       initialPinRef.current = false
     } else if ((pinToBottomRef.current || initialPinRef.current) && isAutoScrollAllowed()
@@ -748,10 +754,11 @@ export function useChatScroll({
     // non-drag input (wheel/trackpad/keyboard/accessibility), never dumping all
     // hidden history on touch start or on blind post-switch timers.
     const topExpandThreshold = Math.max(TOP_EDGE_EXPAND_PX, layoutMeasurement.height * 0.9)
-    const allowTopEdgeExpand = userScrollingRef.current
-      || isNonDragUpwardScroll
-      || (!pinToBottomRef.current && !initialPinRef.current && !drawerOpenRef?.current)
-    if (isTailSlicedRef.current && allowTopEdgeExpand && contentOffset.y <= topExpandThreshold) {
+    // VirtualizedList can deliver several old offsets before the prepended
+    // rows are measured. Only request another page after the geometry changes.
+    if (isTailSlicedRef.current && manual && movingUp && !atBottom && contentOffset.y <= topExpandThreshold
+      && expandedAtHeightRef.current !== contentSize.height) {
+      expandedAtHeightRef.current = contentSize.height
       expandTailWindow(false)
     }
     syncLatestTurnIndicator(distanceFromEnd)
@@ -760,7 +767,7 @@ export function useChatScroll({
     // persisting `atBottom: false` before `scrollToEnd` lands would poison
     // `browseMemory`, jump the user to the top on next visit, and disable the
     // initial tail window.
-    const effectiveAtBottom = atBottom || pinToBottomRef.current
+    const effectiveAtBottom = pinToBottomRef.current || initialPinRef.current
     const shouldSavePosition = atBottom || (!pinToBottomRef.current && !initialPinRef.current) || userScrollingRef.current
     if (session !== undefined && shouldSavePosition && (Date.now() - lastPositionSave.current > 200 || atBottom)) {
       lastPositionSave.current = Date.now()
@@ -777,27 +784,15 @@ export function useChatScroll({
   }, [lastContentVersion, memoryKey])
 
   const finishListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    onListScroll(event)
     userScrollingRef.current = false
-    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
-    const distanceFromEnd = contentSize.height - layoutMeasurement.height - contentOffset.y
-    if (distanceFromEnd <= LATEST_EDGE_PX) {
-      disclosureReadingRef.current = false
-      pinToBottomRef.current = true
-      initialPinRef.current = false
-      scheduleScrollToBottom()
-    }
-  }, [scheduleScrollToBottom])
-
-  const onListDragEnd = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    onListScroll(event)
-    // A release at the edge can report speed without starting momentum.
-    finishListScroll(event)
-  }, [onListScroll, finishListScroll])
-
-  const onListMomentumEnd = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    onListScroll(event)
-    finishListScroll(event)
-  }, [onListScroll, finishListScroll])
+    // The last size event and native release may arrive in either order.
+    // Only catch up a pending follow. A real fling cancels this frame.
+    const { contentSize, layoutMeasurement, contentOffset } = event.nativeEvent
+    const height = contentMeasuredForKeyRef.current === memoryKeyRef.current
+      ? Math.max(contentSize.height, listContentRef.current.height) : contentSize.height
+    if (height - layoutMeasurement.height - contentOffset.y > BOTTOM_EPSILON_PX) scheduleScrollToBottom()
+  }, [onListScroll, scheduleScrollToBottom])
 
   const executeSearchScroll = useCallback((index: number, generation: number) => {
     if (scrollIntentGenerationRef.current !== generation || drawerOpenRef?.current) return
@@ -939,10 +934,11 @@ export function useChatScroll({
     restoringPosition.current = false
     disclosureReadingRef.current = false
     userScrollingRef.current = true
-    if (
-      isTailSlicedRef.current
-      && listOffsetRef.current <= Math.max(TOP_EDGE_EXPAND_PX, listViewportRef.current.height * 0.9)
-    ) {
+    expandedAtHeightRef.current = undefined
+    // At offset zero Android may never dispatch a smaller offset. Elsewhere
+    // wait for the actual direction instead of prepending during a downward drag.
+    if (isTailSlicedRef.current && listOffsetRef.current <= 0) {
+      expandedAtHeightRef.current = latestScrollMetricsRef.current.contentHeight
       expandTailWindow(false)
     }
     if (typeof Keyboard.isVisible !== 'function' || Keyboard.isVisible()) Keyboard.dismiss()
@@ -955,7 +951,7 @@ export function useChatScroll({
   return {
     listRef, displaySections, initialNumToRender: initialTailSize, maintainVisibleContentPosition, viewability, awayFromLatest, newContent,
     jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll, onTranscriptDisclosure, onListLayout, onListContentSizeChange, onListScroll,
-    onListDragEnd, onListMomentumEnd, onScrollBeginDrag, onMomentumScrollBegin,
+    onListDragEnd: finishListScroll, onListMomentumEnd: finishListScroll, onScrollBeginDrag, onMomentumScrollBegin,
   }
 }
 

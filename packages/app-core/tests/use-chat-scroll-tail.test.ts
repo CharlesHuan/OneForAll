@@ -139,7 +139,7 @@ vi.mock('../src/services/browse-memory', () => {
 
 import { Platform } from 'react-native'
 import { chatSections } from '../src/state/message-helpers'
-import { updateBrowseEntry } from '../src/services/browse-memory'
+import { updateBrowseEntry, useBrowseMemory } from '../src/services/browse-memory'
 import type { DisplayChatSection } from '../src/screens/chat/transcript-chunks'
 import { TAIL_EXPAND_STEP, TAIL_WINDOW_SIZE, useChatScroll } from '../src/screens/chat/use-chat-scroll'
 
@@ -200,6 +200,184 @@ describe('useChatScroll progressive tail expansion state machine', () => {
     }
     return result
   }
+
+  function scrollAt(y: number, height = 1400) {
+    return { nativeEvent: {
+      contentOffset: { x: 0, y },
+      contentSize: { width: 400, height },
+      layoutMeasurement: { width: 400, height: 800 },
+    } } as never
+  }
+
+  function mountTranscript() {
+    const session = makeSession('reading')
+    const messages = makeMessages(session.sessionId, 40)
+    const visibleSections = chatSections(messages)
+    const setTrajectory = vi.fn()
+    const scrollToEnd = vi.fn()
+    const render = () => {
+      const hook = useChatScroll({
+        session, messages, visibleMessages: messages, visibleSections, memoryScope: 'scope',
+        memoryKey: 'scope:reading', panelOpen: false, historyLoadingOlder: false, busy: undefined, setTrajectory,
+      })
+      hook.listRef.current = { scrollToOffset: vi.fn(), getScrollResponder: () => ({ scrollToEnd }) } as never
+      return hook
+    }
+    const state = settle(render)
+    state.onListLayout({ nativeEvent: { layout: { width: 400, height: 800 } } } as never)
+    state.onListContentSizeChange(400, 1400)
+    state.onListScroll(scrollAt(600))
+    const drain = () => {
+      for (let i = 0; i < 4; i++) {
+        vi.advanceTimersByTime(50)
+        flushRafs()
+        settle(render)
+      }
+    }
+    drain()
+    scrollToEnd.mockClear()
+    return { state: settle(render), scrollToEnd, drain, render }
+  }
+
+  it('lets a user drag cancel a scheduled reading-position restore before the first frame', () => {
+    const session = makeSession('reading-restore')
+    const messages = makeMessages(session.sessionId, 12)
+    const visibleSections = chatSections(messages)
+    const memoryKey = 'scope:reading-restore'
+    const entries = useBrowseMemory.getState().entries
+    const scrollToIndex = vi.fn()
+    const setTrajectory = vi.fn()
+    entries[memoryKey] = { position: { offset: 380, atBottom: false, key: visibleSections[3]!.key } } as typeof entries[string]
+    try {
+      const state = settle(() => useChatScroll({
+        session, messages, visibleMessages: messages, visibleSections, memoryScope: 'scope',
+        memoryKey, panelOpen: false, historyLoadingOlder: false, busy: undefined, setTrajectory,
+      }))
+      state.listRef.current = { scrollToIndex } as never
+      state.onScrollBeginDrag()
+      flushRafs()
+      expect(scrollToIndex).not.toHaveBeenCalled()
+    } finally {
+      delete entries[memoryKey]
+    }
+  })
+
+  it('does not issue a second scroll command between release at the bottom and a fling', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(600))
+    drain()
+    state.onMomentumScrollBegin()
+    state.onListMomentumEnd(scrollAt(370))
+    state.onListContentSizeChange(400, 1550)
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
+  it('does not pull a short upward drag back to the latest reply when the drag ends', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(560))
+    state.onListScroll(scrollAt(560))
+    state.onListContentSizeChange(400, 1540)
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(740, 1540))
+    state.onListContentSizeChange(400, 1590)
+    drain()
+    expect(scrollToEnd).toHaveBeenCalled()
+  })
+
+  it('ignores transient bottom events during a remeasure while reading older turns', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(200))
+    state.onListContentSizeChange(400, 1000)
+    state.onListScroll(scrollAt(200, 1000))
+    state.onListContentSizeChange(400, 1400)
+    state.onListScroll(scrollAt(200))
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
+  it('keeps reading mode when a shrinking list clamps the offset to its new bottom', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListDragEnd(scrollAt(320))
+    state.onListContentSizeChange(400, 1000)
+    state.onListScroll(scrollAt(200, 1000))
+    state.onListContentSizeChange(400, 1400)
+    state.onListScroll(scrollAt(200))
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
+  it.each([1400, 1540])('catches the last stream delta at a stationary release (native height %i)', height => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1540)
+    state.onListDragEnd(scrollAt(600, height))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+  })
+
+  it.each([600, 618])('resumes a pending follow interrupted just before touch at offset %i', y => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    // The finger cancels the queued animation frame after the list has grown.
+    state.onListContentSizeChange(400, 1440)
+    state.onScrollBeginDrag()
+    state.onListScroll(scrollAt(y, 1440))
+    state.onListDragEnd(scrollAt(y, 1440))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+    scrollToEnd.mockClear()
+    state.onListContentSizeChange(400, 1590)
+    drain()
+    expect(scrollToEnd).toHaveBeenCalled()
+  })
+
+  it('keeps the pending follow through a fling without movement at the bottom', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1440)
+    state.onListDragEnd(scrollAt(600))
+    state.onMomentumScrollBegin()
+    state.onListMomentumEnd(scrollAt(600, 1440))
+    drain()
+    expect(scrollToEnd).toHaveBeenCalledOnce()
+  })
+
+  it('cancels a pending stream catch-up as soon as a fling begins', () => {
+    const { state, scrollToEnd, drain } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListContentSizeChange(400, 1540)
+    state.onListDragEnd(scrollAt(600))
+    state.onMomentumScrollBegin()
+    state.onListMomentumEnd(scrollAt(270, 1540))
+    drain()
+    expect(scrollToEnd).not.toHaveBeenCalled()
+  })
+
+  it('prepends once per measured window, never repeatedly on the same scroll geometry', () => {
+    const { state, render } = mountTranscript()
+    state.onScrollBeginDrag()
+    state.onListScroll(scrollAt(420))
+    flushRafs()
+    expect(settle(render).displaySections).toHaveLength(TAIL_WINDOW_SIZE + TAIL_EXPAND_STEP)
+    for (const y of [410, 405, 405, 460, 490]) {
+      state.onListScroll(scrollAt(y))
+      flushRafs()
+      settle(render)
+    }
+    expect(settle(render).displaySections).toHaveLength(TAIL_WINDOW_SIZE + TAIL_EXPAND_STEP)
+    state.onListContentSizeChange(400, 2000)
+    state.onListScroll(scrollAt(1090, 2000))
+    state.onListScroll(scrollAt(420, 2000))
+    flushRafs()
+    expect(settle(render).displaySections).toHaveLength(TAIL_WINDOW_SIZE + 2 * TAIL_EXPAND_STEP)
+  })
 
   it('expands incrementally by TAIL_EXPAND_STEP on top-edge drag with 1-frame anchor handshake instead of dumping all history', () => {
     const session = makeSession('sess-long-1')

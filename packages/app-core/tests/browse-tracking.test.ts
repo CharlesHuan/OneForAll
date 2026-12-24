@@ -7,6 +7,8 @@ const f=vi.hoisted(() => ({
   changed:()=>{},
   appStateChanged:undefined as ((p: string) => void) | undefined,
   notify:vi.fn(),
+  live:vi.fn(),
+  clearLive:vi.fn(),
   flush:vi.fn(),
 }))
 vi.mock('react-native', () => ({Platform:{OS:'android'},AppState:{
@@ -14,14 +16,66 @@ vi.mock('react-native', () => ({Platform:{OS:'android'},AppState:{
   addEventListener:(_ev: string, fn: (p: string) => void)=>{f.appStateChanged=fn; return{remove(){f.appStateChanged=undefined}}},
 }}))
 vi.mock('../src/state/store', () => ({useAppStore:{getState:()=>f.state,subscribe:(fn:()=>void)=>{f.changed=fn;return()=>{}}}}))
-vi.mock('../src/services/foreground-service', () => ({foregroundService:{setWorkspace:vi.fn().mockResolvedValue(undefined),notifyTask:f.notify,updateLiveTask:vi.fn(),clearLiveTask:vi.fn()}}))
+vi.mock('../src/services/foreground-service', () => ({foregroundService:{setWorkspace:vi.fn().mockResolvedValue(undefined),notifyTask:f.notify,updateLiveTask:f.live,clearLiveTask:f.clearLive}}))
 vi.mock('../src/services/browse-memory', () => ({
   browseScope:()=> 'scope',browseKey:(s:string,id:string)=>s+id,useBrowseMemory:{getState:()=>f.memory,subscribe:()=>()=>{}},
   updateBrowseEntry:(s:string,id:string,p:unknown)=>{f.memory.entries[s+id]={...f.memory.entries[s+id],...p as object}},
   saveBrowseCatalog(){},browsePreference(){},flushBrowseMemory:()=>f.flush(),
 }))
 import {pickActiveLiveTask, startBrowseTracking} from '../src/services/browse-tracking'
+import {useAttentionStore} from '../src/state/attention-store'
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.clearAllMocks()})
+
+it('keeps the Android live task for a newer local turn while the host inbox still shows the last result', async () => {
+  vi.useFakeTimers()
+  f.phase = 'active'
+  f.memory = { ready: true, notifications: true, entries: {} }
+  const session = { sessionId: 'codex:live', backend: 'codex', nativeId: 'live', title: 'Test', running: true, updatedAt: 10 }
+  const previous = useAttentionStore.getState()
+  useAttentionStore.setState({
+    supported: true,
+    items: [{ id: 'old', mode: 'agent', backend: 'codex', sessionId: session.sessionId, sessionTitle: 'Test',
+      status: 'completed_unread', updatedAt: 30 }],
+  })
+  const lifecycle = { running: true, startedAt: 20 }
+  f.state = {
+    selectedDevice: { deviceId: 'host' }, connection: { phase: 'connected' },
+    sessions: [session], selectedSession: session, workspaces: [], messages: {},
+    sessionLifecycles: { [session.sessionId]: lifecycle },
+  }
+  const stop = startBrowseTracking()
+  const tick = async () => { f.changed(); await vi.advanceTimersByTimeAsync(800) }
+  try {
+    // A newer terminal status beats stale local state.
+    await tick()
+    expect(f.live).not.toHaveBeenCalled()
+    lifecycle.startedAt = 40
+    await tick()
+    expect(f.live).toHaveBeenCalledTimes(1)
+    lifecycle.running = false
+    await tick()
+    expect(f.clearLive).toHaveBeenCalledTimes(1)
+    // A Codex timeline can stream before a lifecycle or attention update arrives.
+    f.state.sessionLifecycles = {}
+    await tick()
+    expect(f.live).toHaveBeenCalledTimes(1)
+    f.state.messages[session.sessionId] = [
+      { kind: 'message', role: 'assistant', streaming: true, createdAt: 50 },
+      { kind: 'message', role: 'assistant', turnEnd: { reason: 'completed', time: 60 } },
+    ]
+    await tick()
+    expect(f.live).toHaveBeenCalledTimes(1)
+    f.state.messages[session.sessionId] = [{ kind: 'message', role: 'assistant', streaming: true, createdAt: 50 }]
+    await tick()
+    expect(f.live).toHaveBeenCalledTimes(2)
+    session.running = false
+    await tick()
+    expect(f.clearLive).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    useAttentionStore.setState(previous, true)
+  }
+})
 
 it('notifies once for confirmed completion and live questions, respecting foreground and preference', () => {
   vi.useFakeTimers();f.phase='active';f.memory={ready:true,notifications:true,entries:{}}

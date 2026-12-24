@@ -115,6 +115,7 @@ describe('prompt-actions ACP dispatch', () => {
       runtime: runtime as never,
     })
     expect(await actions.sendMessage('also test')).toBe('sent')
+    expect(state.messages[session.sessionId][0]).toMatchObject({ codexTurnId: 'turn1' })
     expect(request).toHaveBeenCalledWith('turn/steer', { threadId: 'demo', expectedTurnId: 'turn1',
       clientPromptId: 'rpc-test-1', input: [{ type: 'text', text: 'also test' }] })
     state.selectedSession = { backend: 'harness', sessionId: 'h1', running: false }

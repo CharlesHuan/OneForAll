@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { URL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
 const { mockNativeService } = vi.hoisted(() => ({
@@ -216,6 +219,12 @@ describe('foregroundService safe fallback in Node test environment', () => {
   })
 })
 
-// The Android notification string resources produced by
-// plugins/with-remote-foreground-service.js are asserted in
-// apps/android/tests/live-task-notification-locales.test.ts, next to that plugin.
+it('keeps the original Xiaomi island artwork independent of the adaptive launcher icon', () => {
+  const plugin = new URL('../../../apps/android/plugins/remote-foreground-service/', import.meta.url)
+  const art = readFileSync(new URL('res/drawable-nodpi/ic_focus_task.png', plugin))
+  // This was the full-size, transparent 108 px foreground in the clean.9 APK.
+  expect(createHash('sha256').update(art).digest('hex')).toBe('9432fa94ea86ed7ee1b2f1b76c8496ee9a3623540ff11202860aedf10974fb48')
+  const service = readFileSync(new URL('RemoteForegroundService.kt', plugin), 'utf8')
+  expect(service).toContain('R.drawable.ic_focus_task')
+  expect(service).not.toContain('R.mipmap.ic_launcher_foreground')
+})

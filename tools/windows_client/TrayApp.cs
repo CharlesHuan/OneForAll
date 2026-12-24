@@ -149,6 +149,7 @@ namespace EvaHubConnect
                     Appearance.Load();
                     using(var tray = new TrayApp(handles,false))
                     {
+                        tray.client.UpgradeDaemonLogin();
                         if (!hidden)
                         {
                             tray.ShowWindow(tab);

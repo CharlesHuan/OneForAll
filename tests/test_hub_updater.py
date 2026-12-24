@@ -310,6 +310,19 @@ class HubUpdaterTests(unittest.TestCase):
         self.assertNotIn("request.json", service)
         self.assertEqual((self.root/"worker.py").read_bytes(), Path(u.__file__).read_bytes())
 
+    def test_buildx_state_is_private_and_writable_under_read_only_home(self):
+        for unit in ("eva-hub-updater", "eva-node-updater"):
+            with self.subTest(unit=unit), patch.object(shutil, "which", return_value="/usr/bin/python3"):
+                if unit == "eva-node-updater":
+                    self.select_node()
+                u.install_units()
+                lines = (u.UNITS / (unit + ".service")).read_text().splitlines()
+                self.assertIn("ProtectSystem=strict", lines)
+                self.assertIn("ProtectHome=read-only", lines)
+                self.assertIn("RuntimeDirectory=" + unit + "-buildx", lines)
+                self.assertIn("RuntimeDirectoryMode=0700", lines)
+                self.assertIn("Environment=BUILDX_CONFIG=/run/" + unit + "-buildx", lines)
+
     def test_compose_snapshot_reuses_settings_and_contains_only_hub(self):
         home = self.root/"operator"
         deploy.configure(home)

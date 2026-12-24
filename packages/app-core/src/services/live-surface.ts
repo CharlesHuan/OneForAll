@@ -351,7 +351,7 @@ export function createLiveSurfaceController(
       }
 
       const activeItems = sorted.filter(item => ACTIVE_LIVE_STATUSES.has(item.status))
-      const localRunningItem = !ios ? snapshot.localRunningItem?.() : undefined
+      const localRunningItem = !ios && activeItems.length === 0 ? snapshot.localRunningItem?.() : undefined
       const topActive = activeItems[0] ?? (localRunningItem !== undefined && supportsClientAttention(localRunningItem) ? localRunningItem : undefined)
       const detail = topActive?.status === 'running' ? snapshot.taskDetail?.(topActive) : undefined
       const phase = detail && !detail.isWaitingInput ? detail.statusText

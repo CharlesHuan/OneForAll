@@ -531,13 +531,17 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
     // Replaying an acknowledged prompt must never consume a second, identical send.
     if (index < 0 && item.kind === 'message' && item.role === 'user') {
       const messageText = item.text
-      // Text is the only echo correlation codex offers; prefer the same-text
+      const incomingTurn = item.codexTurnId ?? item.turn
+      const incomingSession = item.sessionId
+      // Prefer the same-text
       // candidate whose image presence matches so queued same-text sends do
       // not swap attachments, then fall back to FIFO order.
       const incomingHasImages = item.images !== undefined
       const textMatches = next.flatMap((value, index) => value.kind === 'message'
         && value.role === 'user'
         && value.id.startsWith('local:')
+        && value.sessionId === incomingSession
+        && (value.codexTurnId === undefined || value.codexTurnId === incomingTurn)
         && value.text === messageText
         // A failed/canceled row is user-owned retry material; a later echo must
         // not consume it (it belongs to a different send).
@@ -548,7 +552,10 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
       }) ?? textMatches[0] ?? -1
       if (optimistic >= 0) {
         const local = next[optimistic]
-        if (local?.kind === 'message' && local.images !== undefined) item = { ...item, images: local.images }
+        // Retain the actual echoed bytes for history matching when available.
+        if (local?.kind === 'message' && local.images !== undefined && !item.images?.length) {
+          item = { ...item, images: local.images, promptImages: local.promptImages }
+        }
         if (local?.kind === 'message' && local.files !== undefined) item = { ...item, files: local.files }
         if (local !== undefined && item.createdAt <= 0) item = { ...item, createdAt: local.createdAt }
         next.splice(optimistic, 1)
@@ -560,13 +567,15 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
       // A full turn replay can arrive after its ordered history. Do not turn
       // settled rows back into unsequenced items at the end of the transcript.
       const ordered = previous.nativeSeq !== undefined || previous.nativeOrderSeq !== undefined
+      if (ordered && previous.kind === 'message' && previous.role === 'user') {
+        // Exact-ID attachments can arrive even after the prompt's turn ended.
+        if (!previous.images?.length && item.kind === 'message' && item.role === 'user' && item.images?.length) {
+          next[index] = { ...previous, images: item.images }
+        }
+        continue
+      }
       if (previous.turnEnd || (ordered && previous.kind !== item.kind)) continue
       if (previous.kind === 'message' && item.kind === 'message') {
-        if (ordered && previous.role === 'user') {
-          // Attachments can arrive after the prompt has entered history.
-          if (!previous.images?.length && item.images?.length) next[index] = { ...previous, images: item.images }
-          continue
-        }
         if (item.streaming && previous.text && previous.text.startsWith(item.text)
           && (previous.text !== item.text || !previous.streaming)) continue
         item = {

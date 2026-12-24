@@ -45,7 +45,7 @@ import type {
 } from '../types'
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
 import { ChatImageProvider } from '../ui/chat-image'
-import { HeaderFrame, IconButton, TopBar } from '../ui/components'
+import { Button, HeaderFrame, IconButton, TopBar } from '../ui/components'
 import { QuotaMeter } from '../ui/quota-gauge'
 import { useEvaSyncDisplay } from '../state/eva-sync-quota'
 import { KeyboardInset } from '../ui/keyboard-inset'
@@ -224,7 +224,6 @@ export function ChatScreen({
   suppressAutoSelect = false,
   onBack = NOOP,
   onOpenDevices: _onOpenDevices,
-  onNewSession,
   onOpenWorkspaces,
   onOpenDeviceInfo,
   onOpenHostSwitcher,
@@ -237,7 +236,6 @@ export function ChatScreen({
   suppressAutoSelect?: boolean
   onBack?: () => void
   onOpenDevices?: () => void
-  onNewSession?: () => void
   onOpenWorkspaces?: (focusWorkspaceKey?: string) => void
   onOpenDeviceInfo?: () => void
   onOpenHostSwitcher?: () => void
@@ -275,8 +273,6 @@ export function ChatScreen({
 
   const onBackPropRef = useRef(onBack)
   onBackPropRef.current = onBack
-  const onNewSessionRef = useRef(onNewSession)
-  onNewSessionRef.current = onNewSession
   const onOpenWorkspacesRef = useRef(onOpenWorkspaces)
   onOpenWorkspacesRef.current = onOpenWorkspaces
   const onOpenDeviceInfoRef = useRef(onOpenDeviceInfo)
@@ -340,7 +336,6 @@ export function ChatScreen({
   }, [])
 
   const stableOnBack = useCallback(() => onBackPropRef.current(), [])
-  const stableOnNewSession = useCallback(() => onNewSessionRef.current?.(), [])
   const stableOnOpenWorkspaces = useCallback((focusWorkspaceKey?: string) => onOpenWorkspacesRef.current?.(focusWorkspaceKey), [])
   const stableOnOpenHostSwitcher = useCallback(() => onOpenHostSwitcherRef.current?.(), [])
   const stableOnOpenAbout = useCallback(() => onOpenAboutRef.current?.(), [])
@@ -461,7 +456,6 @@ export function ChatScreen({
   const hasOpenWorkspaces = onOpenWorkspaces !== undefined
   const hasOpenHostSwitcher = onOpenHostSwitcher !== undefined
   const hasOpenAbout = onOpenAbout !== undefined
-  const hasNewSession = onNewSession !== undefined
 
   const openAttentionInbox = useCallback(() => {
     Keyboard.dismiss()
@@ -526,7 +520,6 @@ export function ChatScreen({
                 onOpenSessionsDrawer={openSessionsDrawer}
                 onOpenHandoff={handleOpenHandoff}
                 onBack={stableOnBack}
-                onNewSession={hasNewSession ? stableOnNewSession : undefined}
                 onOpenWorkspaces={hasOpenWorkspaces ? stableOnOpenWorkspaces : undefined}
                 onOpenHostSwitcher={hasOpenHostSwitcher ? stableOnOpenHostSwitcher : undefined}
               />
@@ -573,7 +566,6 @@ interface ChatConversationPaneProps {
   onOpenSessionsDrawer: () => void
   onOpenHandoff: (session: RemoteSession, workspace?: WorkspaceView) => void
   onBack: () => void
-  onNewSession?: () => void
   onOpenWorkspaces?: (focusWorkspaceKey?: string) => void
   onOpenHostSwitcher?: () => void
 }
@@ -594,7 +586,6 @@ const ChatConversationPane = memo(function ChatConversationPane({
   onOpenSessionsDrawer,
   onOpenHandoff,
   onBack,
-  onNewSession,
   onOpenWorkspaces,
   onOpenHostSwitcher,
 }: ChatConversationPaneProps) {
@@ -897,9 +888,6 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }, [connection.phase, session?.sessionId, session?.backend, hasAgentPresets, isOpeningAcpSession, loadAgentPresets])
   const [composerExpanded, setComposerExpanded] = useState(false)
   const [reconnectingSession, setReconnectingSession] = useState(false)
-  const [newSessionPending, setNewSessionPending] = useState(false)
-  const creatingSessionRef = useRef(false)
-  const lastNewSessionTimeRef = useRef(0)
   const { visibleMessages, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState } = useChatTranscript({ session, sessions, messages, hostId })
   const searchActive = searchOpen && !trajectory
   const panelOpen = composerExpanded || plusMenuOpen || modelPickerOpen || speedPickerOpen || modePickerOpen || permissionPickerOpen
@@ -1226,28 +1214,17 @@ const ChatConversationPane = memo(function ChatConversationPane({
           onBack={splitNav ? undefined : onOpenSessionsDrawer}
           backIcon={Menu}
           backLabel={strings.chat.openHostSessions}
-          action={
-            <>
-              <IconButton
-                label={strings.chat.newChat}
-                icon={OfficialMenuIcons.newChat}
-                dense
-                onPress={() => void createSession(workspaces[0]?.workspaceId)}
-                disabled={!connected || busy !== undefined || !features.writable}
-              />
-              {!connected && (
-                <IconButton
-                  label={strings.chat.reconnect}
-                  icon={RefreshCw}
-                  dense
-                  onPress={() => {
-                    if (onOpenHostSwitcher) onOpenHostSwitcher()
-                    else void reconnect()
-                  }}
-                />
-              )}
-            </>
-          }
+          action={!connected ? (
+            <IconButton
+              label={strings.chat.reconnect}
+              icon={RefreshCw}
+              dense
+              onPress={() => {
+                if (onOpenHostSwitcher) onOpenHostSwitcher()
+                else void reconnect()
+              }}
+            />
+          ) : undefined}
         />
         {storeErrorBanner}
       </>
@@ -1264,7 +1241,19 @@ const ChatConversationPane = memo(function ChatConversationPane({
                       <ActivityIndicator size="large" color={colors.primary} />
                     </View>
                   ) : (
-                    <WelcomeMessage />
+                    <>
+                      <WelcomeMessage />
+                      {connected && features.writable && (
+                        <View style={{ alignSelf: 'center', marginTop: spacing.lg }}>
+                          <Button
+                            label={strings.chat.newChat}
+                            icon={OfficialMenuIcons.newChat}
+                            variant="tinted"
+                            onPress={() => void createSession(workspaces[0]?.workspaceId)}
+                          />
+                        </View>
+                      )}
+                    </>
                   )}
                 </View>
               )}
@@ -1594,39 +1583,6 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const sessionBlank = visibleMessages.length === 0 && session.blank !== false
-
-  const startNewSession = async () => {
-    if (!connected) {
-      Alert.alert(strings.chat.newChatFailedTitle, strings.chat.offlineNotice)
-      return
-    }
-    const now = Date.now()
-    if (now - lastNewSessionTimeRef.current < 800) return
-    if (creatingSessionRef.current || newSessionPending || busy !== undefined) return
-
-    if (sessionBlank) {
-      Keyboard.dismiss()
-      setMentionType(null)
-      applyDraft('')
-      setImages([])
-      return
-    }
-
-    creatingSessionRef.current = true
-    lastNewSessionTimeRef.current = now
-    setNewSessionPending(true)
-    try {
-      const created = await createSession(currentWorkspace?.workspaceId)
-      if (created) {
-        onNewSession?.()
-      } else {
-        Alert.alert(strings.chat.newChatFailedTitle, strings.chat.newChatFailedBody)
-      }
-    } finally {
-      creatingSessionRef.current = false
-      setNewSessionPending(false)
-    }
-  }
 
   const pickQuickPrompt = async (prompt: CustomPrompt) => {
     setPromptsPickerOpen(false)
@@ -1968,25 +1924,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
             backIcon={trajectory ? ArrowLeft : Menu}
             backLabel={trajectory ? strings.common.back : strings.chat.openHostSessions}
             action={<>
-              {trajectory
-                ? (
-                  <IconButton
-                    label={strings.trajectory.close}
-                    icon={MessageSquare}
-                    dense
-                    tint={colors.primary}
-                    onPress={() => { Keyboard.dismiss(); setMentionType(null); setTrajectory(false) }}
-                  />
-                )
-                : (
-                  <IconButton
-                    label={strings.chat.newChat}
-                    icon={OfficialMenuIcons.newChat}
-                    dense
-                    onPress={() => void startNewSession()}
-                    disabled={!features.writable || (sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
-                  />
-                )}
+              {trajectory && (
+                <IconButton
+                  label={strings.trajectory.close}
+                  icon={MessageSquare}
+                  dense
+                  tint={colors.primary}
+                  onPress={() => { Keyboard.dismiss(); setMentionType(null); setTrajectory(false) }}
+                />
+              )}
               <IconButton
                 label={strings.sessions.moreActions}
                 icon={MoreHorizontal}

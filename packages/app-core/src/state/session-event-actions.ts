@@ -12,7 +12,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { applyCursorFrame, cursorNativeId, normalizeAcpTodos } from '../services/cursor'
 import type { ChatItem, RemoteSession } from '../types'
 import { applyMuxFrameToMessages, sessionRunningForMuxFrame, settleOrphanedQueuedItems } from './event-reducer'
-import { inboxRpcIds, reconcileUserQuestionsProjection } from './message-helpers'
+import { inboxRpcIds, reconcileUserQuestionsProjection, reconcileCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { acpUnavailableMessage } from './acp-backend-helpers'
 import { isHarnessPromptStarted, isRecord, record, stringValue } from './session-state'
@@ -298,16 +298,34 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
       set(state => {
         const current = state.sessions.find(item => item.sessionId === next.session.id)
           ?? state.selectedSession
-        if (current === undefined || current.backend !== 'codex') return {}
+        if (current?.backend !== 'codex' || current.sessionId !== next.session.id) return {}
+        const rows = state.messages[current.sessionId] ?? []
+        // A replay may arrive in separate completed frames. Count all replies
+        // from those closed turns so a single historical row cannot swallow
+        // two distinct, identical replies. Streaming deltas bypass this work.
+        const closed = new Set(live.flatMap(item => item.kind === 'message' && item.role === 'assistant'
+          && !item.streaming && item.turn && rows.some(row => row.kind === 'message' && row.turnEnd
+            && row.codexTurnId === item.turn) ? [item.turn] : []))
+        const candidates = closed.size === 0 ? live : codexItemsToChat(next.items.filter(item =>
+          previousItems.get(item.id) !== item || (item.role === 'assistant'
+            && item.nativeRef.turnId && closed.has(item.nativeRef.turnId))))
+        const { history, live: retained } = reconcileCodexEchoes(rows, candidates)
+        const keepIds = retained.length === candidates.length ? undefined : new Set(retained.map(row => row.id))
+        const fresh = keepIds ? live.filter(item => keepIds.has(item.id)) : live
+        // If a late completion proves an echoed delta, retire its placeholder.
+        const currentRows = !keepIds || !closed.size ? history : history.filter(row => row.kind !== 'message'
+          || row.role !== 'assistant' || !row.streaming || row.images?.length || row.files?.length || row.reasoning
+          || row.nativeSeq !== undefined || row.nativeOrderSeq !== undefined || keepIds.has(row.id)
+          || !live.some(item => item.id === row.id && item.turn === row.turn))
         const session = framePermission === undefined
           ? updateCodexSession(current, next.session)
           : withCodexPermission(updateCodexSession(current, next.session), framePermission)
         return {
           sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
           selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
-          ...(live.length === 0 ? {} : { messages: {
+          ...(fresh.length === 0 && history === rows && rows.length === currentRows.length ? {} : { messages: {
             ...state.messages,
-            [session.sessionId]: mergeCodexLive(state.messages[session.sessionId] ?? [], live),
+            [session.sessionId]: mergeCodexLive(currentRows, fresh),
           } }),
         }
       })
