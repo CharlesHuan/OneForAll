@@ -1512,26 +1512,37 @@ function compactRelativeTime(ts) {
   return full.slice(0, 4) === fmtTime(nowSec).slice(0, 4) ? full.slice(5) : full;
 }
 
-/* On a phone the list and the text take turns. On a wider screen both are visible and this changes nothing. */
-const listScroll = {};
+/* On a phone the list and the text take turns, on a wider screen both are visible. So what an answer may change depends on
+ * what is open, not on which of the two is in front. And an answer brings the text to the front only if somebody has
+ * chosen it and has not gone back to the list since. */
+const TEXTS = { chats: 'chat-reader-body', vault: 'vault-detail-body' };
+const listScroll = {}, chosen = {};
+const isVisible = id => $(id).getClientRects().length > 0;
+function chooseEntry(view) {
+  if (!$('view-' + view).classList.contains('reading')) listScroll[view] = window.scrollY;
+  chosen[view] = true;
+}
 function showReading(view) {
-  const box = $('view-' + view);
-  if (!box.classList.contains('reading')) listScroll[view] = window.scrollY;
-  box.classList.add('reading');
-  if ($(view + '-back').getClientRects().length) window.scrollTo(0, 0);
+  if (chosen[view]) $('view-' + view).classList.add('reading');
+  chosen[view] = false;
+  if (isVisible(view + '-back')) window.scrollTo(0, 0);
 }
 function showList(view) {
   const box = $('view-' + view);
+  chosen[view] = false;
   if (!box.classList.contains('reading')) return;
-  const narrow = $(view + '-back').getClientRects().length > 0;
+  const narrow = isVisible(view + '-back');
   box.classList.remove('reading');
   if (!narrow) return;
   window.scrollTo(0, listScroll[view] || 0);
   box.querySelector('.selected button, button.selected')?.focus({ preventScroll: true });
 }
-/* An answer can arrive after somebody has opened something else or gone back to the list. They stay where they are. */
-const isReading = (view, key) => $('view-' + view).classList.contains('reading')
-  && key === (view === 'chats' ? state.chatSelectedKey : state.vaultSelectedId);
+// Once both are visible, the open text is in front as well. It stays there when the window gets narrow again.
+window.addEventListener('resize', () => {
+  for (const [view, text] of Object.entries(TEXTS)) {
+    if (!$(text).hidden && getComputedStyle($(view + '-back')).display === 'none') $('view-' + view).classList.add('reading');
+  }
+});
 $('chats-back').onclick = () => showList('chats');
 $('vault-back').onclick = () => { clearVaultReveal(); showList('vault'); };
 
@@ -1539,7 +1550,7 @@ function clearChatReader() {
   ++chatOpenSeq;
   showList('chats');
   $('btn-link-project').disabled = true;
-  state.chatSelectedKey = '';
+  selectChatRow('');
   state.chatDetail = null;
   state.chatLoadedMsgs = [];
   state.chatNextSeq = null;
@@ -1753,6 +1764,7 @@ function renderCodexFolderTree(folders, total) {
 
       for (const item of visible) {
         const itemWrap = el('div', 'thread-item' + (item.chat_key === state.chatSelectedKey ? ' selected' : ''));
+        itemWrap.dataset.key = item.chat_key;
         const row = el('button', 'thread-row');
         row.type = 'button';
         const top = el('div', 'thread-top');
@@ -1820,9 +1832,20 @@ function updateFolderDatalist(folders) {
   dl.replaceChildren(...names.map(n => { const o = el('option'); o.value = n; return o; }));
 }
 
-async function openChatReader(chatKey, startSeq = 1) {
-  const mySeq = ++chatOpenSeq;
+function selectChatRow(chatKey) {
   state.chatSelectedKey = chatKey;
+  for (const row of $('codex-folder-tree').querySelectorAll('.thread-item')) row.classList.toggle('selected', row.dataset.key === chatKey);
+}
+
+/** Somebody has chosen a conversation. An answer that needs it once more calls readChat. */
+function openChatReader(chatKey, startSeq = 1) {
+  chooseEntry('chats');
+  return readChat(chatKey, startSeq);
+}
+
+async function readChat(chatKey, startSeq = 1) {
+  const mySeq = ++chatOpenSeq;
+  selectChatRow(chatKey);
   try {
     const detail = await api('/api/admin/chats/get', { chat_key: chatKey, mode: 'full', start_seq: startSeq, limit: 60 });
     if (mySeq !== chatOpenSeq) return;
@@ -1877,7 +1900,6 @@ async function openChatReader(chatKey, startSeq = 1) {
     renderSummaryPane(detail);
     renderMessagesPane();
     switchReaderTab(detail.completeness === 'full' ? 'full' : 'summary');
-    if (state.chatTree) renderCodexFolderTree(state.chatTree.folders || [], state.chatTree.total || 0);
   } catch (err) {
     if (mySeq !== chatOpenSeq) return;
     if (err.status === 404) {
@@ -1887,10 +1909,11 @@ async function openChatReader(chatKey, startSeq = 1) {
       loadChats();
       loadOverview();
     } else {
+      const expected = chosen.chats || isVisible(TEXTS.chats);
+      chosen.chats = false;
       // The conversation on the right is still the one before, so the list marks that one.
-      state.chatSelectedKey = state.chatDetail?.chat_key || '';
-      if (state.chatTree) renderCodexFolderTree(state.chatTree.folders || [], state.chatTree.total || 0);
-      showError(err, '读取对话失败：');
+      selectChatRow(state.chatDetail?.chat_key || '');
+      if (expected) showError(err, '读取对话失败：');
     }
   }
 }
@@ -1972,7 +1995,7 @@ $('btn-load-more-msgs').onclick = async () => {
   if (!state.chatDetail || !state.chatNextSeq) return;
   const detail = state.chatDetail;
   const next = state.chatNextSeq;
-  const current = () => detail === state.chatDetail && next === state.chatNextSeq && isReading('chats', detail.chat_key);
+  const current = () => detail === state.chatDetail && next === state.chatNextSeq && state.chatSelectedKey === detail.chat_key;
   try {
     const res = await api('/api/admin/chats/get', {
       chat_key: detail.chat_key, mode: 'full', start_seq: next, limit: 60,
@@ -1980,14 +2003,14 @@ $('btn-load-more-msgs').onclick = async () => {
     if (!current()) return;
     if (res.snapshot_revision !== detail.snapshot_revision || res.message_count !== detail.message_count ||
         res.synced_at !== detail.synced_at || res.updated_at !== detail.updated_at) {
-      showToast('对话已更新，正在重新加载。');
-      return openChatReader(detail.chat_key);
+      if (isVisible(TEXTS.chats)) showToast('对话已更新，正在重新加载。');
+      return readChat(detail.chat_key);
     }
     state.chatLoadedMsgs.push(...(res.messages || []));
     state.chatNextSeq = res.pagination?.next_seq || null;
     renderMessagesPane();
   } catch (err) {
-    if (current()) showError(err, '加载更多消息失败：');
+    if (current() && isVisible(TEXTS.chats)) showError(err, '加载更多消息失败：');
   }
 };
 
@@ -2088,7 +2111,7 @@ $('btn-link-project').onclick = () => {
       showToast(id ? '分组已关联项目' : '已解除关联');
       if (state.chatFilter.projectId) state.chatFilter.projectId = id;
       await loadChats();
-      if (isReading('chats', chat.chat_key)) await openChatReader(chat.chat_key);
+      if (state.chatSelectedKey === chat.chat_key) await readChat(chat.chat_key);
     } catch (err) { showError(err); }
   };
   openForm($('dlg-link-project'));
@@ -2114,7 +2137,7 @@ $('folder-form').addEventListener('submit', async e => {
     $('dlg-folder').close();
     showToast('已更新所属文件夹');
     await loadChats();
-    if (isReading('chats', key)) await openChatReader(key);
+    if (state.chatSelectedKey === key) await readChat(key);
   } catch (err) {
     showError(err, '更新文件夹失败：');
   }
@@ -2200,7 +2223,7 @@ $('btn-archive-chat').onclick = async () => {
     await api('/api/admin/chats/action', { action: act, chat_key: key });
     showToast(act === 'archive' ? '已归档对话' : '已取消归档');
     await loadChats();
-    if (isReading('chats', key)) openChatReader(key);
+    if (state.chatSelectedKey === key) readChat(key);
   } catch (err) {
     showError(err, '归档操作失败：');
   }
@@ -2383,6 +2406,8 @@ async function vaultAuthorization(d, revoke) {
       const res = await api('/api/admin/devices/list');
       devices = res.devices.filter(item => item.status === 'approved' && item.scopes?.vault_catalog);
     } catch (err) { showError(err); return; }
+    // Somebody may have left the entry in the meantime.
+    if (state.vaultSelectedId !== d.id || !isVisible(TEXTS.vault)) return;
     if (!devices.length) { showToast('请先批准设备并开启密码库目录检索。', true); return; }
     select.replaceChildren(...devices.map(item => new Option(`${item.display_name} · ${item.id}`, item.id)));
     const update = () => {
@@ -2411,10 +2436,10 @@ async function vaultAuthorization(d, revoke) {
     $('vg-submit').disabled = true;
     try {
       const result = await api(d ? '/api/admin/vault/grant' : '/api/admin/vault/verify-restore', payload);
-      const show = d && (dialog.open || isReading('vault', d.id));
+      const { open } = dialog;
       dialog.close();
       showToast(d ? mode + '成功' : `校验通过，共 ${result.checked} 份密文`);
-      if (show) openVaultDetail(d.id);
+      if (d) reloadVault(d.id, open);
     } catch (err) { $('vg-error').textContent = err.message; }
     finally { $('vg-submit').disabled = false; }
   };
@@ -2439,11 +2464,23 @@ function clearVaultDetail() {
   selectVaultRow('');
 }
 
-async function openVaultDetail(entryId, changed = false) {
+/** Somebody has chosen an entry. An answer that needs it once more calls readVaultDetail. */
+function openVaultDetail(entryId) {
+  chooseEntry('vault');
+  return readVaultDetail(entryId);
+}
+
+/** After a change. The entry comes to the front if its form is still open. If not, it is read again only if it is what is open. */
+function reloadVault(entryId, form = false) {
+  loadVault();
+  if (form) openVaultDetail(entryId);
+  else if (state.vaultSelectedId === entryId) readVaultDetail(entryId);
+}
+
+async function readVaultDetail(entryId) {
   clearVaultReveal();
   const seq = ++vaultOpenSeq;
   selectVaultRow(entryId);
-  if (changed) loadVault();
   try {
     const d = await api('/api/admin/vault/detail', { id: entryId });
     if (seq !== vaultOpenSeq) return;
@@ -2537,8 +2574,7 @@ async function openVaultDetail(entryId, changed = false) {
       rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略取当时与现在中更严格的一种，当时或现在已归档的仍为归档。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
-        if (isReading('vault', d.id)) openVaultDetail(d.id, true);
-        else loadVault();
+        reloadVault(d.id);
       });
       row.append(rb);
       verList.append(row);
@@ -2579,8 +2615,9 @@ async function openVaultDetail(entryId, changed = false) {
     showReading('vault');
   } catch (err) {
     if (seq !== vaultOpenSeq || err.status === 401) return;
+    const expected = chosen.vault || isVisible(TEXTS.vault);
     clearVaultDetail();
-    showError(err, '读取凭据详情失败：');
+    if (expected) showError(err, '读取凭据详情失败：');
     if (err.status === 404) loadVault();
   }
 }
@@ -2687,18 +2724,16 @@ $('vault-form').addEventListener('submit', async e => {
   }
   // Without new content the server refuses this instead of keeping the old secret unnoticed.
   if ($('vf-secret-replace').checked) payload.replace_secret = true;
-  const stay = id => $('dlg-vault').open || isReading('vault', id);
   try {
     const { entry } = await api('/api/admin/vault/upsert', payload);
-    const show = stay(entry.id);
+    const { open } = $('dlg-vault');
     $('dlg-vault').close();
     showToast('凭据已加密保存到服务器');
-    if (show) openVaultDetail(entry.id, true);
-    else loadVault();
+    reloadVault(entry.id, open);
     loadOverview();
   } catch (err) {
     $('vf-err').textContent = err.message;
-    if (err.status === 409 && payload.id && stay(payload.id)) openVaultDetail(payload.id, true);
+    if (err.status === 409 && payload.id) reloadVault(payload.id, $('dlg-vault').open);
   }
 });
 

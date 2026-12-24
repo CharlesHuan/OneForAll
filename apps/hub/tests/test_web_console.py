@@ -27,6 +27,30 @@ class Node {
 """
 
 
+# A list and the text of what is open, as the style sheet shows them: one of the two on a phone, both on a wider screen.
+PANES = NODES + r"""
+let narrow = true;
+const nodes = new Map(), resized = [];
+const inFront = id => $('view-' + (id.startsWith('vault') ? 'vault' : 'chats')).classList.contains('reading');
+function $(id) {
+  if (!nodes.has(id)) {
+    const classes = new Set(), node = new Node(id);
+    nodes.set(id, Object.assign(node, {
+      id, children: [], hidden: true, querySelector: () => null, replaceChildren(...kids) { this.kids = kids },
+      classList: {add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
+        toggle: (name, on) => { if (on) classes.add(name); else classes.delete(name) }},
+      getClientRects: () => (id.endsWith('-back') ? narrow && inFront(id) : !node.hidden && (!narrow || inFront(id))) ? [node] : [],
+    }));
+  }
+  return nodes.get(id);
+}
+const getComputedStyle = ({id}) => ({display: id.endsWith('-back') && !narrow ? 'none' : 'block'});
+const window = {scrollY: 0, scrollTo() {}, addEventListener: (type, run) => resized.push(run)};
+const resize = value => { narrow = value; resized.forEach(run => run()) };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+"""
+
+
 # Dialogs of the console with a clock and timers that only move when a test wants it.
 DIALOGS = r"""
 const assert = require('node:assert/strict');
@@ -254,108 +278,239 @@ const copy = (target, from, to) => { Object.assign(target, {selectionStart: from
 })().catch(error => { console.error(error); process.exitCode = 1 });
 """)
 
-    def test_a_late_answer_takes_nobody_back(self):
+    def chats(self, checks):
         js = (WEB / "app.js").read_text("utf-8")
-        self.run_node(r"""
-const assert = require('node:assert/strict');
-const nodes = new Map(), waiting = [], errors = [];
-const $ = id => {
-  if (!nodes.has(id)) {
-    const classes = new Set();
-    nodes.set(id, {hidden: true, classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)},
-      getClientRects: () => [], replaceChildren() {}, append() {}, querySelector: () => null});
-  }
-  return nodes.get(id);
-};
-const window = {scrollTo() {}, scrollY: 0}, el = () => ({append() {}}), fmtTime = String;
-const COMP_META = {full: {}}, SOURCE_NAMES = {}, UUID_RE = /x/;
+        self.run_node(PANES + r"""
+const waiting = [], said = [], nothing = () => {};
+const el = () => new Node(''), fmtTime = String, COMP_META = {full: {}}, SOURCE_NAMES = {}, UUID_RE = /x/;
 const state = {chatSelectedKey: '', chatDetail: null, chatTree: null, chatLoadedMsgs: []};
 const api = (path, body) => new Promise((done, fail) => waiting.push({key: body.chat_key, from: body.start_seq, done, fail}));
-const showToast = () => {}, showError = error => errors.push(error);
-const renderSummaryPane = showToast, renderMessagesPane = showToast, switchReaderTab = showToast;
+const showToast = note => said.push(note), showError = error => said.push(error.message);
+const renderSummaryPane = nothing, renderMessagesPane = nothing, switchReaderTab = nothing, loadChats = async () => {};
+$('codex-folder-tree').querySelectorAll = () => ['a', 'b'].map(key => Object.assign($('row-' + key), {dataset: {key}}));
 let chatOpenSeq = 0;
-""" + js[js.index("const listScroll = {}"):js.index("function pruneLocalChatTree(")]
-            + js[js.index("async function openChatReader("):js.index("/* What people typed")]
-            + js[js.index("$('btn-load-more-msgs').onclick"):js.index("function handoffPrompt(")] + r"""
-const settle = () => new Promise(resolve => setImmediate(resolve));
-const answer = async (request, synced_at = 1) => { request.done({chat_key: request.key, title: request.key, completeness: 'full', synced_at, messages: [], pagination: {next_seq: 61}}); await settle() };
-const more = () => { $('btn-load-more-msgs').onclick(); return waiting.pop() };
+""" + js[js.index("/* On a phone the list and the text take turns"):js.index("function pruneLocalChatTree(")]
+                      + js[js.index("function selectChatRow("):js.index("/* What people typed")]
+                      + js[js.index("$('btn-load-more-msgs').onclick"):js.index("function handoffPrompt(")]
+                      + js[js.index("$('btn-archive-chat').onclick"):js.index("$('btn-delete-chat').onclick")] + r"""
+const answer = async (request, synced_at = 1) => {
+  request.done({chat_key: request.key, title: request.key, completeness: 'full', synced_at, messages: [request.from], pagination: {next_seq: request.from + 60}});
+  await settle();
+};
+const click = id => { $(id).onclick(); return waiting.pop() }, more = () => click('btn-load-more-msgs'), back = () => click('chats-back');
 const open = key => { openChatReader(key); return waiting.pop() };
-const shown = () => [state.chatDetail?.chat_key, state.chatSelectedKey, waiting.length].join();
+// What the text shows and from which message on, what the list marks, whether the text can be seen, how many requests wait
+const page = () => [state.chatDetail?.chat_key, state.chatLoadedMsgs.join('+'), ['a', 'b'].filter(key => $('row-' + key).classList.contains('selected')).join(),
+  isVisible('chat-reader-body') ? 'text' : 'list', waiting.length].join();
 (async () => {
+""" + checks + r"""
+})().catch(error => { console.error(error); process.exitCode = 1 });
+""")
+
+    def test_a_late_answer_takes_nobody_back(self):
+        self.chats(r"""
+for (narrow of [true, false]) {
   await answer(open('a'));
   await answer(more());
-  assert.equal(shown(), 'a,a,0', 'more of the same conversation');
+  assert.equal(page(), 'a,1+61,a,text,0', 'more of the same conversation');
   await answer(more(), 2);
-  assert.equal(shown(), 'a,a,1', 'it has changed and is read again');
-  await answer(waiting.pop());
+  assert.equal(page(), 'a,1+61,a,text,1', 'it has changed and is read again');
+  await answer(waiting.pop(), 2);
+  assert.equal(page(), 'a,1,a,text,0');
 
   let late = more(), next = open('b');
-  await answer(late, 2);
-  assert.equal(shown(), 'a,b,0', 'b has been chosen and stays chosen');
+  await answer(late, 3);
+  assert.equal(page(), 'a,1,b,text,0', 'b has been chosen and stays chosen');
   await answer(next);
-  assert.equal(shown(), 'b,b,0');
+  assert.equal(page(), 'b,1,b,text,0');
 
+  said.length = 0;
   late = more();
-  showList('chats');
-  await answer(late, 2);
-  assert.equal(shown(), 'b,b,0', 'back in the list on a phone');
-  assert.ok(!isReading('chats', 'b'));
-
-  await answer(open('a'));
-  late = more();
-  next = open('b');
+  next = open('a');
   late.fail(new Error('late'));
   open('c').fail(new Error('c'));
   await settle();
-  assert.deepEqual([shown(), errors.length], ['a,a,0', 1], 'the list marks what is still shown');
+  assert.equal(page(), 'b,1,b,text,0', 'the list marks what is still shown');
+  assert.deepEqual(said, ['c']);
   await answer(next);
-  assert.equal(shown(), 'a,a,0');
+  assert.equal(page(), 'b,1,b,text,0');
 
-  next = open('b');
+  const change = click('btn-archive-chat');
+  next = open('a');
+  change.done({});
+  await settle();
+  assert.equal(page(), 'b,1,a,text,0', 'b is not read again');
+  await answer(next);
+
+  next = open('a');
   clearChatReader();
   await answer(next);
-  assert.equal(shown(), ',,0', 'what was closed stays closed');
-})().catch(error => { console.error(error); process.exitCode = 1 });
+  assert.equal(page(), ',,,list,0', 'what was closed stays closed');
+}
+""")
+
+    def test_whoever_goes_back_to_the_list_stays_there(self):
+        self.chats(r"""
+await answer(open('a'));
+await answer(more(), 2);
+let again = waiting.pop();
+back();
+said.length = 0;
+await answer(again, 2);
+assert.equal(page(), 'a,1,a,list,0', 'the second request was on its way');
+assert.equal(state.chatDetail.synced_at, 2, 'its answer waits behind the list');
+
+await answer(open('a'), 2);
+let late = more();
+back();
+await answer(late, 3);
+await answer(waiting.pop(), 3);
+assert.equal(page(), 'a,1,a,list,0', 'the first request was on its way');
+
+await answer(open('a'), 3);
+const change = click('btn-archive-chat');
+back();
+change.done({});
+await settle();
+await answer(waiting.pop(), 4);
+assert.equal(page(), 'a,1,a,list,0', 'a change was on its way');
+assert.equal(state.chatDetail.synced_at, 4);
+
+// No message about a text that nobody sees, but one about a choice that failed
+for (const changed of [false, true]) {
+  await answer(open('a'), 4);
+  late = more();
+  if (changed) {
+    await answer(late, 5);
+    late = waiting.pop();
+  }
+  back();
+  said.length = 0;
+  late.fail(new Error('late'));
+  await settle();
+  assert.deepEqual([page(), ...said], ['a,1,a,list,0']);
+}
+open('b').fail(new Error('b'));
+await settle();
+assert.deepEqual([page(), ...said], ['a,1,a,list,0', 'b']);
+resize(true);
+assert.equal(page(), 'a,1,a,list,0', 'a keyboard that opens is no reason either');
+
+// Chosen side by side, and the window has got narrow before the answer was there
+resize(false);
+late = open('b');
+resize(true);
+assert.equal(page(), 'a,1,b,text,0');
+back();
+await answer(late);
+assert.equal(page(), 'b,1,b,list,0');
+
+late = open('a');
+await answer(late, 4);
+assert.equal(page(), 'a,1,a,text,0', 'a new choice opens it as ever');
+""")
+
+    def test_the_text_works_when_a_narrow_window_gets_wide(self):
+        self.chats(r"""
+await answer(open('a'));
+back();
+assert.equal(page(), 'a,1,a,list,0');
+resize(false);
+assert.equal(page(), 'a,1,a,text,0');
+await answer(more());
+assert.equal(page(), 'a,1+61,a,text,0', 'without choosing it again');
+assert.equal(state.chatNextSeq, 121);
+await answer(more(), 2);
+await answer(waiting.pop(), 2);
+assert.equal(page(), 'a,1,a,text,0', 'a changed conversation is read again');
+resize(true);
+assert.equal(page(), 'a,1,a,text,0', 'it stays in front when the window gets narrow again');
+resize(false);
+
+const late = more(), next = open('b');
+await answer(late, 2);
+assert.equal(page(), 'a,1,b,text,0', 'b has been chosen and stays chosen');
+await answer(next);
+resize(true);
+assert.equal(page(), 'b,1,b,text,0');
+
+// The window gets wide while the answer is on its way
+const slow = more();
+back();
+resize(false);
+await answer(slow);
+assert.equal(page(), 'b,1+61,b,text,0');
 """)
 
     def test_a_late_vault_answer_takes_nobody_back(self):
         js = (WEB / "app.js").read_text("utf-8")
-        self.run_node(NODES + r"""
-let confirm, waiting = [], lists = 0;
-const nodes = new Map();
-const $ = id => {
-  if (!nodes.has(id)) {
-    const node = new Node(id), classes = new Set();
-    Object.assign(node, {children: [], getClientRects: () => [], querySelector: () => null, replaceChildren(...kids) { this.kids = kids },
-      classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)}});
-    nodes.set(id, node);
-  }
-  return nodes.get(id);
-};
+        self.run_node(PANES + r"""
+let confirm, waiting = [], lists = 0, forms = 0, version = 1, slow = [];
 const el = (tag, cls, text = '') => { const node = new Node(tag); node.append(text); return node };
 const button = (text, node = $('vault-detail-body')) => node.onclick && node.kids.includes(text) ? node
   : (node.kids || []).map(kid => button(text, kid)).find(Boolean);
-const window = {scrollTo() {}, scrollY: 0}, state = {vaultSelectedId: ''}, POLICY_META = {catalog_only: {}}, fmtTime = String;
+const state = {vaultSelectedId: ''}, POLICY_META = {catalog_only: {}}, fmtTime = String;
 const nothing = () => {}, clearVaultReveal = nothing, showToast = nothing, loadOverview = nothing, showError = nothing;
 const loadVault = () => { lists++ }, askConfirm = (title, text, danger, run) => { confirm = run };
-const api = (path, {id}) => path.endsWith('/detail') ? Promise.resolve({id, name: id, aliases: [], versions: [{version: 1}]})
-  : new Promise(done => waiting.push(done));
-""" + js[js.index("const listScroll = {}"):js.index("function clearChatReader(")]
+const openForm = () => { forms++ }, Option = class {};
+$('vg-form').reset = nothing;
+Object.assign($('vg-permission'), {options: [{}, {}, {}], selectedOptions: []});
+const api = (path, {id} = {}) => !path.endsWith('/detail') ? new Promise(done => waiting.push(done))
+  : new Promise(done => { const go = () => done({id, name: id + version, aliases: [], versions: [{version}]}); if (slow) slow.push(go); else go() });
+""" + js[js.index("/* On a phone the list and the text take turns"):js.index("function clearChatReader(")]
+            + js[js.index("async function vaultAuthorization("):js.index("$('btn-vault-verify').onclick")]
             + js[js.index("let vaultOpenSeq = 0;"):js.index("function renderRevealedSecret(")] + r"""
+const texts = node => node.kids?.flatMap(texts) ?? [node];
+// What the list marks, which version of it the text shows, and whether the text can be seen
+const page = () => [state.vaultSelectedId, texts($('vault-detail-body')).find(Boolean), isVisible('vault-detail-body') ? 'text' : 'list'].join();
+const leave = {stays: nothing, 'opens another': () => openVaultDetail('b'), 'goes back': () => $('vault-back').onclick()};
 (async () => {
-  for (const [what, after] of [['回滚此版本', 'a'], ['删除', '']]) {
-    for (const leave of [false, true]) {
+  slow = null;
+  for (narrow of [true, false]) {
+    for (const [what, how, after] of [
+      ['回滚此版本', 'stays', 'a,a2,text'], ['回滚此版本', 'opens another', 'b,b1,text'],
+      ['删除', 'stays', ',,list'], ['删除', 'opens another', 'b,b1,text'],
+      ...narrow ? [['回滚此版本', 'goes back', 'a,a2,list'], ['删除', 'goes back', ',,list']] : []]) {
+      version = 1;
       await openVaultDetail('a');
       button(what).onclick();
       const done = confirm();
-      if (leave) await openVaultDetail('b');
+      await leave[how]();
       lists = 0;
+      version = 2;
       waiting.pop()({});
       await done;
-      assert.equal(state.vaultSelectedId, leave ? 'b' : after, what);
+      await settle();
+      assert.equal(page(), after, what + ', ' + how);
       assert.equal(lists, 1, 'the list shows the change in any case');
     }
+  }
+
+  // The entry is read again when somebody goes back to the list.
+  narrow = true;
+  await openVaultDetail('a');
+  slow = [];
+  version = 3;
+  reloadVault('a');
+  $('vault-back').onclick();
+  slow.pop()();
+  await settle();
+  assert.equal(page(), 'a,a3,list');
+  resize(false);
+  assert.equal(page(), 'a,a3,text');
+  resize(true);
+  assert.equal(page(), 'a,a3,text');
+
+  // The form for a grant waits for the list of devices.
+  slow = null;
+  for (const [how, after] of [['stays', 1], ['opens another', 0], ['goes back', 0]]) {
+    await openVaultDetail('a');
+    forms = 0;
+    const asked = vaultAuthorization({id: 'a'});
+    await leave[how]();
+    waiting.pop()({devices: [{id: 'd', status: 'approved', scopes: {vault_catalog: true}}]});
+    await asked;
+    assert.equal(forms, after, how);
   }
 })().catch(error => { console.error(error); process.exitCode = 1 });
 """)
