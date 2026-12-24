@@ -199,7 +199,7 @@ try {
     Write-KitJson (Join-Path $stage 'client_manifest.json') ([ordered]@{
         version = $version; built_at = $built; exe_sha256 = Get-KitHash $client
         exe_size = [IO.FileInfo]::new($client).Length; download_path = '/download/EVA-Hub-Connect.exe'
-        changelog = 'Check and download signed client updates from Gitee, GitHub or Gitea. Includes Remote Host 2.0.13.'
+        changelog = "Switch between light and dark themes and approve new phones in the Windows client. Includes Remote Host $hostVersion."
     })
     $meta = Join-Path $stage 'bundle.json'
     Write-KitJson $meta ([ordered]@{ version = $hostVersion; host = 'eva-remote-host.mjs'; service = 'EvaHubRemoteService.exe' })
@@ -209,7 +209,7 @@ try {
         version = $hostVersion; built_at = $built; sha256 = Get-KitHash $zip; size_bytes = [IO.FileInfo]::new($zip).Length
         artifact_name = 'eva-remote-bundle.zip'; download_path = '/download/remote/eva-remote-bundle.zip'
         min_client_version = '2.5.2'; requires_idle = $true
-        changelog = 'Fix mobile permission errors and Codex chat creation. Share one Host identity across relay nodes and track prompt receipts.'
+        changelog = 'Approve additional phones on the computer for each relay realm without restarting the remote engine.'
     })
     if ($IncludeNode) {
         $meta = Join-Path $stage 'runtime.json'

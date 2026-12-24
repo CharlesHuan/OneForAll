@@ -1,4 +1,4 @@
-"""Build once from a private main branch. Only a curated release commit goes to public hosts."""
+"""Publish the audited GitHub main commit first, then mirror that release and its binaries."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +26,8 @@ from eva_hub.release_kit import read_components
 from release_api import ReleaseAPI, ReleaseAPIError
 
 PREPARE = runpy.run_path(str(ROOT / "scripts/prepare-release.py"))
-PROVIDERS = ("gitea", "github", "gitee")
+MIRRORS = ("gitea", "gitee")
+PROVIDERS = ("github", *MIRRORS)
 MAIN = "refs/heads/main"
 
 
@@ -75,19 +76,19 @@ def signer() -> Ed25519PrivateKey:
 
 
 def channels() -> dict[str, GitReleases]:
-    source = text("remote", "get-url", "origin")
+    source = text("remote", "get-url", "nas")
     url = urlsplit(source)
     server = f"{url.scheme}://{url.netloc}"
     repo = url.path.removeprefix("/").removesuffix(".git")
     GitReleases("gitea", repo, server)
     require(source in (f"{server}/{repo}", f"{server}/{repo}.git") and
-            text("remote", "get-url", "--push", "origin") == source, "内网源码地址不一致。")
-    public = text("remote", "get-url", "github")
-    require(public.startswith("https://github.com/") and text("remote", "get-url", "--push", "github") == public,
+            text("remote", "get-url", "--push", "nas") == source, "内网源码地址不一致。")
+    public = text("remote", "get-url", "origin")
+    require(public.startswith("https://github.com/") and text("remote", "get-url", "--push", "origin") == public,
             "请核对 GitHub 目标。")
     results = {
-        "gitea": GitReleases("gitea", setting("giteaReleases"), server),
         "github": GitReleases("github", public.removeprefix("https://github.com/").removesuffix(".git")),
+        "gitea": GitReleases("gitea", setting("giteaReleases"), server),
         "gitee": GitReleases("gitee", setting("giteeRepository")),
     }
     require(results["gitea"].repository != repo, "内网发布仓库必须独立于私有源码仓库。")
@@ -144,46 +145,54 @@ def checked_tree(revision: str) -> str:
         return text("write-tree", env=env)
 
 
-def snapshot(tree: str, parent: str, tag: str, timestamp: str) -> str:
-    """Only an already public commit may parent a release, never the private development tip."""
-    author = {}
-    for role in ("AUTHOR", "COMMITTER"):
-        author.update({f"GIT_{role}_NAME": "OneForAll Release", f"GIT_{role}_EMAIL": "release@example.invalid",
-                       f"GIT_{role}_DATE": timestamp + " +0000"})
-    return text("commit-tree", tree, "-p", parent, "-m", "OneForAll " + validate_tag(tag), env=author)
-
-
 def references(url: str, tag: str) -> dict:
     rows = text("ls-remote", "--refs", url, MAIN, "refs/tags/" + validate_tag(tag)).splitlines()
     return {ref: oid for oid, ref in (row.split() for row in rows)}
 
 
-def release_revision(tree, gh_main, tag, timestamp, targets):
+def check_primary(refs: dict, tag: str, release: str):
+    pinned = refs.get("refs/tags/" + tag)
+    require(pinned in (None, release), "GitHub 已有不同的同名标签。")
+    require(refs.get(MAIN) == release or pinned == release, "请先将待发布的 main 推送到 GitHub。")
+
+
+def nas_revision(url: str, tip: str, release: str) -> str:
+    """Merge only into the private branch. The OTA source tag always uses GitHub's commit."""
+    git("fetch", "--quiet", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", url, MAIN)
+    base = text("merge-base", tip, release)
+    if tip == base:
+        return release
+
+    def extras(parent, revision):
+        changed = git("diff", "--no-renames", "--name-only", "--diff-filter=ADMT", "-z", parent, revision)
+        require(all(path.startswith(b"docs/") for path in changed.split(b"\0") if path) and
+                not git("diff", "--no-renames", "--name-only", "--diff-filter=DMT", parent, revision),
+                "内网主分支存在独立代码改动，请先人工核对。")
+        return git("diff", "--no-renames", "--raw", "--no-abbrev", "-z", parent, revision)
+
+    private = extras(base, tip)
+    if base == release:
+        return tip
+    tree = text("merge-tree", "--write-tree", tip, release)
+    require(extras(release, tree) == private, "内网文档与正式版冲突，未覆盖原文件。")
+    return text("commit-tree", tree, "-p", tip, "-p", release, "-m", "Sync GitHub release " + release)
+
+
+def push_source(provider: str, url: str, tag: str, release: str):
     tagref = "refs/tags/" + tag
-    # A retry may find GitHub already promoted. Recompute and compare the entire commit.
-    if targets["github"].get(tagref) == gh_main:
-        parent = text("rev-parse", "--verify", gh_main + "^")
+    before = references(url, tag)
+    require(before.get(tagref, release) == release, provider + " 上存在不同的同名标签，禁止覆盖。")
+    refs = [f"{release}:{tagref}"]
+    if provider == "github":
+        check_primary(before, tag, release)
     else:
-        parent = gh_main
-    release = snapshot(tree, parent, tag, timestamp)
-    for provider, refs in targets.items():
-        require(refs.get(tagref, release) == release, provider + " 上存在不同的同名标签，禁止覆盖。")
-        if provider != "gitea":
-            require(refs.get(MAIN) in (None, parent, release), provider + " 公开分支已分叉，停止发布。")
-    return release
-
-
-def push_sources(sources: dict, tag: str, release: str):
-    # Explicit refspecs. No --mirror, no follow-tags and no force pushes.
-    tagref = "refs/tags/" + tag
-    for provider, url in sources.items():
-        refs = [f"{release}:{tagref}"]
-        if provider != "gitea":
-            refs.insert(0, f"{release}:{MAIN}")
-        git("push", "--atomic", "--no-follow-tags", "--recurse-submodules=no", url, *refs)
-        actual = references(url, tag)
-        require(actual.get(tagref) == release and (provider == "gitea" or actual.get(MAIN) == release),
-                provider + " 源码回读不符，已停止。")
+        tip = before.get(MAIN)
+        target = nas_revision(url, tip, release) if provider == "gitea" and tip else release
+        refs.insert(0, f"{target}:{MAIN}")
+    git("push", "--atomic", "--no-follow-tags", "--recurse-submodules=no", url, *refs)
+    after = references(url, tag)
+    require(after.get(tagref) == release and (provider == "github" or after.get(MAIN) == target),
+            provider + " 源码回读不符，已停止。")
 
 
 def build_clients(work: Path, tag: str) -> tuple[Path, Path]:
@@ -241,43 +250,67 @@ def preflight(feeds):
             print(name, "发布仓库及写入授权已验证。")
         except (Blocked, ReleaseAPIError) as exc:
             print(str(exc))
-    require(len(apis) == len(PROVIDERS), "发布渠道尚未就绪。没有推送源码或上传附件。")
+    require(len(apis) == len(feeds), "发布渠道尚未就绪。没有推送源码或上传附件。")
     return apis
 
 
-def release_plan(work: Path, tag: str, refs: dict, notes: str | None, **inputs) -> tuple[str, str]:
-    """Bind retries to the same metadata, even if the separate downloads branch advances."""
+def release_plan(work: Path, tag: str, notes: str | None, **inputs) -> str:
+    """Bind retries to the same release metadata and destinations."""
     path = work / "publish.json"
     saved = json.loads(path.read_bytes()) if path.exists() else {}
-    target = saved.get("target", refs.get(MAIN))
-    require(target and refs.get("refs/tags/" + tag, target) == target,
-            "内网安装包仓库缺少 main 或同名标签已指向另一个提交。")
     notes = notes or saved.get("notes") or ("OneForAll " + tag)
     require(isinstance(notes, str) and len(notes) <= 2000, "发布说明无效或过长。")
     audit = runpy.run_path(str(ROOT / "scripts/check-clean.py"))
     audit["inspect"]("notes.txt", notes.encode(), False)
     require(not audit["failures"], "请移除发布说明中的私人信息。")
-    plan = dict(inputs, target=target, tag=tag, notes=notes)
+    plan = dict(inputs, tag=tag, notes=notes)
     if path.exists():
         require(plan == saved, "与首次发布的说明、渠道或提交不符。请沿用原参数重试。")
     else:
         with path.open("x", encoding="utf8") as output:
             json.dump(plan, output, ensure_ascii=False)
-    return target, notes
+    return notes
 
 
-def distribute(apis, sources, release, tag, notes, gitea_target, packages):
-    for name in PROVIDERS:
-        apis[name].validate_assets(packages / name / "release")
-    push_sources(sources, tag, release)
-    for name in PROVIDERS:
-        revision = gitea_target if name == "gitea" else release
+def download_target(work: Path, refs: dict, tag: str) -> str:
+    """Pin the separate Gitea downloads repository only when that mirror is reached."""
+    path = work / "gitea-target"
+    target = path.read_text(encoding="ascii") if path.exists() else refs.get(MAIN)
+    require(target and refs.get("refs/tags/" + tag, target) == target,
+            "内网安装包仓库缺少 main 或同名标签已指向另一个提交。")
+    if not path.exists():
+        with path.open("x", encoding="ascii") as output:
+            output.write(target)
+    return target
+
+
+def distribute(feeds, sources, release, tag, notes, work, prepare, primary):
+    def publish(name, api):
+        assets = prepare(name)
+        api.validate_assets(assets)
+        revision = release
+        if name == "gitea":
+            downloads = feeds[name].origin + "/" + feeds[name].repository + ".git"
+            revision = download_target(work, references(downloads, tag), tag)
+        push_source(name, sources[name], tag, release)
         print(name, "暂存并核对安装包及签名。", flush=True)
-        apis[name].stage(tag, revision, notes, packages / name / "release")
-    # No provider is promoted until every provider has verified all assets.
-    for name in PROVIDERS:
-        apis[name].publish(tag)
+        api.stage(tag, revision, notes, assets)
+        api.publish(tag)
         print(name, "正式版已发布并回读。", flush=True)
+
+    # publish() includes an anonymous read-back. No mirror request before it succeeds.
+    publish("github", primary)
+    failed = []
+    for name in MIRRORS:
+        try:
+            api = api_for(feeds[name])
+            api.preflight()
+            publish(name, api)
+        except Exception as exc:
+            failed.append(name)
+            reason = str(exc) if isinstance(exc, (Blocked, ReleaseAPIError)) else type(exc).__name__
+            print(name, "同步未完成。", reason, flush=True)
+    require(not failed, "GitHub 已发布。请用同一版本重试未完成的渠道 " + ", ".join(failed))
 
 
 def run(tag: str | None, notes: str | None) -> None:
@@ -289,34 +322,28 @@ def run(tag: str | None, notes: str | None) -> None:
         require({"provider": name, "repository": feeds[name].repository, "publicKey": pub} in profiles,
                 name + " 安装器中的仓库或签名公钥不匹配。")
     print("已核对发布仓库和签名身份。")
-    apis = preflight(feeds)
     if tag is None:
+        preflight(feeds)
         print("预检完成，未发布。")
         return
     validate_tag(tag)
     require(tag == "v" + json.loads((ROOT / "apps/android/app.json").read_bytes())["expo"]["version"],
             "标签须匹配待发布版本。")
     require(text("symbolic-ref", "HEAD") == MAIN and not git("status", "--porcelain"),
-            "请先把 main 的开发改动提交到内网主仓库。")
+            "请在干净的 GitHub main 分支上发布。")
     sources = {name: channel.origin + "/" + channel.repository + ".git" for name, channel in feeds.items()}
     downloads = sources["gitea"]
-    download_refs = references(downloads, tag)
-    sources["gitea"] = text("remote", "get-url", "origin")
-    refs = {name: references(url, tag) for name, url in sources.items()}
+    sources["gitea"] = text("remote", "get-url", "nas")
     head = text("rev-parse", "HEAD")
-    require(refs["gitea"].get(MAIN) == head, "请先将 main 同步到内网 Gitea。")
-    public_head = refs["github"].get(MAIN)
-    require(public_head, "找不到 GitHub 公开主分支。")
-    git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", sources["github"], MAIN)
-    require(text("rev-parse", "FETCH_HEAD") == public_head, "公开分支发生变化，请重新检查。")
+    check_primary(references(sources["github"], tag), tag, head)
     tree = checked_tree(head)
-    release = release_revision(tree, public_head, tag, text("show", "-s", "--format=%ct", head), refs)
+    require(tree == text("rev-parse", head + "^{tree}"), "GitHub 提交包含公开清单以外的文件。")
+    primary = preflight({"github": feeds["github"]})["github"]
     work = (Path(setting("storage")).expanduser() / "published" / tag).resolve()
     require(not work.is_relative_to(ROOT), "发布产物必须放在仓库外。")
     work.mkdir(parents=True, exist_ok=True)
-    gitea_target, notes = release_plan(work, tag, download_refs, notes, revision=head, release=release,
-                                       sources=sources, downloads=downloads, publicKey=pub)
-    print("核验源码与测试，正式版提交", release, flush=True)
+    notes = release_plan(work, tag, notes, revision=head, sources=sources, downloads=downloads, publicKey=pub)
+    print("核验源码与测试，正式版提交", head, flush=True)
     # Nested pnpm scripts need Corepack's shim; the standalone host still uses native npm.
     corepack = shutil.which("corepack")
     if corepack:
@@ -330,12 +357,14 @@ def run(tag: str | None, notes: str | None) -> None:
                or Path.home() / "AppData/Local/Android/Sdk")
     with TemporaryDirectory(dir=work) as tmp:
         packages = Path(tmp)
-        for name, feed in feeds.items():
-            PREPARE["prepare"](feed, tag, apk, kit, sdk, packages / name, key,
-                               source_url=sources[name], source_commit=release, hub_commit=release, hub_notes=notes)
+        def prepare(name):
+            PREPARE["prepare"](feeds[name], tag, apk, kit, sdk, packages / name, key,
+                               source_url=sources[name], source_commit=head, hub_commit=head, hub_notes=notes)
+            return packages / name / "release"
+
         require(text("rev-parse", "HEAD") == head and not git("status", "--porcelain") and
                 checked_tree(head) == tree, "构建期间源码变化，停止发布。")
-        distribute(apis, sources, release, tag, notes, gitea_target, packages)
+        distribute(feeds, sources, head, tag, notes, work, prepare, primary)
 
 
 if __name__ == "__main__":
@@ -343,7 +372,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="检查凭据和发布目标，不上传")
     mode.add_argument("--init-gitee", action="store_true", help="首次创建已配置的 Gitee 个人公开空仓，保留已有仓库")
-    mode.add_argument("--publish", metavar="TAG", help="创建公开源码快照和正式发布")
+    mode.add_argument("--publish", metavar="TAG", help="先发布 GitHub 正式版，回读成功后同步镜像")
     parser.add_argument("--notes", default="", help="供三个正式渠道使用的公开说明")
     args = parser.parse_args()
     try:

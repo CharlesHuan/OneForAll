@@ -3,13 +3,13 @@
     "name": "OneForAll",
     "slug": "eva-remote-clean",
     "scheme": "evaclean",
-    "version": "0.6.9-clean.9",
+    "version": "0.6.9-clean.10",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.eva.remote.clean",
-      "versionCode": 609009,
+      "versionCode": 609010,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",

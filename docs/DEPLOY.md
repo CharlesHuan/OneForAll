@@ -405,31 +405,32 @@ PY
 
 每个发布渠道都提供客户端安装包、清单和 `updates.json`。需要提供 Linux 短脚本时，另指定可供部署者克隆的源码地址和完整提交号。源码库可保持私有，客户端发布仓库要允许 Hub 匿名读取。
 
-#### 内网开发与三端发布
+#### GitHub 首发与镜像同步
 
-日常开发只向私有 Gitea 的 `origin/main` 推送。下列流程适用于维护者在 Windows 上发布已有 GitHub 正式版的项目。普通部署者和使用单个渠道的维护者可以跳过。
+日常开发、评审和合并只在 GitHub 主仓库进行。维护者在 Windows 上用本机脚本发布正式版，脚本会自动同步到 NAS Gitea 和 Gitee。**只在 GitHub 网页上创建 Release 不会触发本机脚本。** 普通部署者和只使用单个渠道的维护者可以跳过本节。
 
-1. 将本地 `main` 跟踪到 `origin/main`，用 `git config --local remote.pushDefault origin` 指定日常推送目标。另设 `github` 远程指向公开主仓库。三个仓库的地址都不要附加登录信息。
+1. 将 `origin` 指向 GitHub 公开主仓库，让本地 `main` 跟踪 `origin/main`，用 `git config --local remote.pushDefault origin` 指定日常推送目标。将 `nas` 指向 NAS Gitea 私有源码库，保留其独立历史和内部文档。**严禁把私有历史或内部文档合入 GitHub。** 仓库地址中不要附加登录信息。
 2. 用 `git config --local ofa.配置名 值` 设置下表各项。核对 `deploy/release-channels.json` 中两个公开仓库的路径和验签公钥。为每个平台单独配置 Git Credential Manager，确认它有写入对应仓库和发布附件的权限。
 3. 准备下文中的两端构建环境、原有 Android 签名身份和项目依赖，在同一个 Python 环境中执行 `python -m pip install -r apps/hub/requirements.txt requests keyring`。首次使用 Gitee 可运行 `python -B scripts/gitee_login.py`，在本机窗口输入具有 `user_info` 和 `projects` 权限的私人令牌。仅在需要新建公开空仓库时运行 `python -B scripts/publish.py --init-gitee`。
 
 | 本机 Git 配置 | 用途 |
 | --- | --- |
-| `ofa.giteaReleases`、`ofa.giteeRepository` | 各自的 `所有者/仓库名`，Gitea 的安装包仓库与内网源码仓库分开 |
+| `ofa.giteeRepository` | Gitee 源码和安装包镜像的 `所有者/仓库名`，无需另设 Git 远程 |
+| `ofa.giteaReleases` | NAS Gitea 安装包仓库的 `所有者/仓库名`，与 `nas` 私有源码库分开 |
 | `ofa.storage` | 仓库外的构建产物目录，保留同版本重试所需文件 |
 | `ofa.nodeVersion`、`ofa.nodeLicense` | `node -p process.versions.node` 的输出和对应的仓库外 LICENSE 路径 |
 | `ofa.signingKey`、`ofa.signingCredential` | 仓库外加密 PEM 文件路径和操作系统凭据管理器中的条目名。不要将口令写进 Git 配置 |
 
 ```powershell
-# 默认只做只读预检
+# 只读预检 GitHub、NAS Gitea 和 Gitee 的发布目标与授权
 python -B scripts/publish.py --check
 # 仅在确认正式发布时执行，替换为与 Android 应用相同的版本
 python -B scripts/publish.py --publish v1.2.3 --notes '本次公开发布说明'
 ```
 
-正式发布会检查三个渠道的授权，确认本地与内网主分支一致，运行测试并构建一次。公开提交仅包含通过导出检查的文件，延续 GitHub 公开历史。Gitea 源码库保留日常分支并新增相同的正式版标签。两端安装包共用，各渠道单独生成和签署清单。
+执行 `--publish` 前，先把待发布的提交合入 GitHub 的 `origin/main`，同步本地 `main` 并保持工作区干净。脚本核对提交、运行测试，只构建一次 Windows 和 Android 安装包。GitHub 草稿中的附件核验通过后，脚本将其转为正式版。**只有成功回读 GitHub 正式版后，脚本才会自动向 NAS Gitea 和 Gitee 同步源码、标签和安装包。** 各渠道共用同一套二进制文件，分别生成并签署各自的更新清单。
 
-源码先推送，随后上传附件。GitHub 和 Gitea 使用草稿，Gitee 使用可见的预发布。附件全部核验通过后才逐个平台转为正式版。跨平台操作无法一起回滚，中断后保留构建目录，用相同命令重试。遇到同名标签或附件内容冲突会停止。此流程不会替设备安装更新。
+某个镜像失败时，保留 `ofa.storage` 中该版本的产物和发布记录，在同一提交上用原参数重跑同一条 `--publish` 命令。脚本复用原有安装包和签名，核对已发布内容，补齐未完成的同步。遇到同名标签指向不同提交或同名附件内容不一致时，脚本会停止该渠道的同步，不会覆盖已有内容。发布不会自动给设备安装更新。
 
 #### 手动构建与单渠道打包
 
