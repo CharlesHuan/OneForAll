@@ -1,19 +1,15 @@
 import { heartbeatMessageBody } from '../../ui/heartbeat-message'
 import { ChatImageView } from '../../ui/chat-image'
-import { ArrowRightLeft, ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, FilePenLine, FileSearch, HelpCircle, ListTree, RefreshCw, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from 'lucide-react-native'
+import { ArrowRightLeft, ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, FilePenLine, FileSearch, HelpCircle, ListTree, RefreshCw, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from '../../ui/icons'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AccessibilityInfo,
-  ActivityIndicator,
   Animated,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
-  View,
 } from 'react-native'
 import { Alert } from '../../ui/alert'
 import * as Clipboard from 'expo-clipboard'
@@ -35,14 +31,15 @@ import type {
   ToolDisplayDetail,
 } from '../../types'
 import { Button, IconButton } from '../../ui/components'
-import { AppBrandMark } from '../../ui/app-brand-mark'
+import { Hamster, HamsterHead } from '../../ui/hamster'
 import { NativeMarkdown, parseMarkdownBlocks, useWorkspaceFilePress } from '../../ui/markdown'
 import { parseMessageQuotes, QuoteMarkIcon, QuotePreview } from '../../ui/quote-preview'
 import { PresentedFileGroup, type PresentedFileItem } from '../../ui/file-card'
 import { useTranscriptDisclosure } from '../../ui/transcript-disclosure'
 import { extractUserSubmittedFiles } from './submitted-files'
 import { SubmittedFileStack } from './submitted-file-stack'
-import { COLOR_PALETTES, getUserBubblePalettes, hexToRgba } from '../../ui/theme'
+import { SEARCH_HIT } from '../../ui/eva-theme'
+import { getUserBubblePalettes, hexToRgba } from '../../ui/theme'
 export { getUserBubblePalettes, type UserBubblePalettes } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
@@ -66,6 +63,7 @@ import {
   USER_MESSAGE_PAGE_SIZE,
   type SearchHighlightState,
 } from './chat-search'
+import { ActivityIndicator, Pressable, TextInput, View } from '../../ui/pixel'
 
 function sameSearchHighlight(a: SearchHighlightState | undefined, b: SearchHighlightState | undefined): boolean {
   if (a === b) return true
@@ -87,11 +85,7 @@ function renderPlainSearchRuns(
     return (
       <Text
         key={`${keyPrefix}:hl:${run.matchOffset}:${idx}`}
-        style={{
-          backgroundColor: isActive ? COLOR_PALETTES.amber.scale[400] : COLOR_PALETTES.amber.scale[200],
-          color: COLOR_PALETTES.graphite.scale[900],
-          fontWeight: isActive ? '700' : undefined,
-        }}
+        style={isActive ? SEARCH_HIT.current : SEARCH_HIT.other}
       >
         {run.text}
       </Text>
@@ -383,7 +377,7 @@ function CodexTurnProcess({ segments, lastResponseIndex, end, running, responseH
     : end?.reason === 'failed' ? zhCN.chat.failed
       : running ? zhCN.sessionActivity.active : zhCN.chat.completed
   const stateColor = end?.reason === 'failed' ? colors.danger
-    : end?.reason === 'stopped' ? colors.warning : running ? colors.primary : colors.muted
+    : running && end?.reason !== 'stopped' ? colors.primary : colors.muted
   const counts = [toolCount > 0 ? zhCN.chatProcess.toolOperations(toolCount) : undefined,
     partition.subagents.length > 0 ? zhCN.chatProcess.subtaskCount(partition.subagents.length) : undefined]
     .filter((value): value is string => value !== undefined).join(' · ')
@@ -442,7 +436,7 @@ function SubagentTaskCard({ task }: { task: SubagentProcessTask }) {
       : task.state === 'stopped' ? zhCN.sessionActivity.killed
         : task.state === 'failed' ? zhCN.sessionActivity.failed : zhCN.common.unknown
   const stateColor = task.state === 'running' ? colors.primary : task.state === 'completed' ? colors.success
-    : task.state === 'stopped' ? colors.warning : task.state === 'failed' ? colors.danger : colors.muted
+    : task.state === 'failed' ? colors.danger : colors.muted
   return <View style={styles.subagentTaskCard}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${task.name} · ${label}`}
       accessibilityState={{ expanded }} onPress={() => { preserveReadingPosition(); setExpanded(value => !value) }}
@@ -759,23 +753,23 @@ function HandoffContextCard({
   const { meta } = parsed
   const darkSolidText = isSolid && !/^#(?:fff|ffffff)$/iu.test(solidText.trim())
   const cardBg = userBubble
-    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.08 : 0.12)
+    ? hexToRgba(colors.ink, scheme === 'dark' ? 0.08 : 0.12)
     : isSolid
       ? hexToRgba(solidText, darkSolidText ? 0.08 : 0.14)
       : colors.surface
   const cardBorder = userBubble
-    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.16 : 0.22)
+    ? hexToRgba(colors.ink, scheme === 'dark' ? 0.16 : 0.22)
     : isSolid
       ? hexToRgba(solidText, darkSolidText ? 0.14 : 0.24)
       : palette.surfaceStrong
   const chipBg = userBubble
-    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.12 : 0.18)
+    ? hexToRgba(colors.ink, scheme === 'dark' ? 0.12 : 0.18)
     : isSolid
       ? (darkSolidText ? hexToRgba(solidText, 0.12) : palette.surfaceStrong)
       : colors.primarySoft
   const chipText = userBubble || isSolid ? palette.ink : colors.primary
   const bodyBg = userBubble
-    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.08 : 0.16)
+    ? hexToRgba(colors.ink, scheme === 'dark' ? 0.08 : 0.16)
     : isSolid
       ? hexToRgba(solidText, darkSolidText ? 0.08 : 0.14)
       : (colors.codeSurface ?? colors.surfaceStrong)
@@ -968,7 +962,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
             : appearance.bubbleStyle === 'minimal'
               ? styles.userMinimalBubble
               : styles.userSoftBubble
-    const quoteTint = userBubble ? colors.onInverse : isSolid ? solidText : colors.accent
+    const quoteTint = userBubble ? colors.ink : isSolid ? solidText : colors.accent
     const hasTrailingInstruction = quotes.length > 0 || hasVisibleMessageText(displayBody)
     return <View style={[styles.userBlock, parsedHandoff !== undefined && styles.handoffMessageBlock]}>
       {submittedFiles.length > 0 && (
@@ -999,7 +993,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
               ))}
               {hasVisibleMessageText(displayBody) && (
                 pagedBody ?? (
-                  <Text selectable style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
+                  <Text selectable style={[styles.userMessageInlineText, userBubble && { color: colors.ink }, isSolid && { color: solidText }]}>
                     {renderPlainSearchRuns(displayBody, searchHighlight, `uquotes:${item.id}`)}
                   </Text>
                 )
@@ -1030,7 +1024,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
         {user ? (
           <User size={16} color={colors.onPrimary ?? colors.white} />
         ) : (
-          <Bot size={17} color={colors.primary} />
+          <Bot size={17} color={colors.ink} />
         )}
       </View>
       <View style={[styles.messageBody, user && styles.messageBodyUser]}>
@@ -1116,7 +1110,7 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
       >
         <View style={styles.toolIcon}>
           {item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write') ? (
-            <IconChecklistOutline size={15} color={colors.primary} />
+            <IconChecklistOutline size={15} color={colors.muted} />
           ) : /command|bash|shell|命令|终端/i.test(item.toolName) ? (
             <Terminal size={15} color={colors.muted} />
           ) : (
@@ -1129,7 +1123,7 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
           {detail !== undefined && <Text style={styles.toolSummary} numberOfLines={1}>{detail}</Text>}
         </View>
         {item.state === 'running' && (
-          <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.7 }] }} />
+          <ActivityIndicator size={14} color={colors.primary} />
         )}
         {item.state === 'failed' && <Text style={styles.toolFailed}>{stateText}</Text>}
         {hasDetail && (expanded
@@ -1227,7 +1221,7 @@ function ApprovalCard({ item, busy, onRespond }: {
   return (
     <View style={styles.permissionCard} accessibilityRole="alert">
       <View style={styles.permissionHeader}>
-        <View style={styles.permissionIcon}><ShieldAlert size={18} color={colors.ink} strokeWidth={1.9} /></View>
+        <View style={styles.permissionIcon}><ShieldAlert size={18} color={colors.warning} strokeWidth={1.9} /></View>
         <View style={styles.permissionHeaderCopy}>
           <Text style={styles.permissionTitle}>{zhCN.chat.permissionTitle}</Text>
           <Text style={styles.permissionKind}>{zhCN.chat.hostOperation(item.toolName)}</Text>
@@ -1296,7 +1290,7 @@ function QuestionCard({ item, busy, onRespond }: {
   return (
     <View style={styles.questionCard} accessibilityRole="alert">
       <View style={styles.permissionHeader}>
-        <View style={styles.permissionIcon}><HelpCircle size={18} color={colors.ink} strokeWidth={1.9} /></View>
+        <View style={styles.permissionIcon}><HelpCircle size={18} color={colors.warning} strokeWidth={1.9} /></View>
         <View style={styles.permissionHeaderCopy}>
           <Text style={styles.permissionTitle}>{zhCN.chat.questionTitle}</Text>
           <Text style={styles.permissionKind}>{item.questionState === 'continued' ? zhCN.chat.questionContinued : remaining === undefined ? zhCN.chat.answerToContinue : zhCN.chat.questionRemaining(remaining)}</Text>
@@ -1316,7 +1310,7 @@ function QuestionCard({ item, busy, onRespond }: {
                 onPress={() => toggle(question.id, option.label, question.multiSelect === true)}
                 style={[styles.optionRow, chosen && styles.optionChosen]}
               >
-                <View style={[styles.optionDot, chosen && styles.optionDotChosen]}>{chosen && <Check size={11} color={colors.onInverse} strokeWidth={2.5} />}</View>
+                <View style={[styles.optionDot, chosen && styles.optionDotChosen]}>{chosen && <Check size={11} color={colors.onPrimary ?? colors.white} strokeWidth={2.5} />}</View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.optionLabel}>{option.label}</Text>
                   {option.description !== undefined && option.description.trim().length > 0 && (
@@ -1377,7 +1371,7 @@ export function QueueDock({ items }: { items: { id?: string; rpcId?: string; pre
   return (
     <View style={styles.queueDock} accessibilityRole="summary" accessibilityLabel={zhCN.chat.queueTitle(items.length)}>
       <View style={styles.queueDockHeader}>
-        <ListTree size={14} color={colors.primary} />
+        <ListTree size={14} color={colors.ink} />
         <Text style={styles.queueDockTitle}>{zhCN.chat.queueTitle(items.length)}</Text>
       </View>
       {items.map((item, index) => {
@@ -1401,7 +1395,7 @@ export function QueueDock({ items }: { items: { id?: string; rpcId?: string; pre
               ]}
             >
               {pendingAction === 'steer'
-                ? <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.7 }] }} />
+                ? <ActivityIndicator size={14} color={colors.primary} />
                 : <ArrowUp size={13} color={colors.primary} strokeWidth={2.4} />}
               <Text style={styles.queueDockSteerText}>{zhCN.chat.queueSteer}</Text>
             </Pressable>
@@ -1430,7 +1424,7 @@ export function ReplyStatusBanner({ label, stopping }: { label: string; stopping
       accessibilityLiveRegion="polite"
       style={styles.replyStatus}
     >
-      <AppBrandMark size={15} />
+      <HamsterHead />
       <Text style={styles.replyStatusText}>{label}</Text>
       {!stopping && <ReplyStatusDots />}
     </View>
@@ -1441,7 +1435,7 @@ export function WelcomeMessage({ policyHint }: { policyHint?: string } = {}) {
   const styles = useThemedStyles(createStyles)
   return (
     <View style={styles.welcome}>
-      <AppBrandMark size={64} />
+      <Hamster pose="chat" />
       <View style={styles.welcomeRow}>
         <Text style={styles.welcomeSlogan}>{zhCN.chat.welcomeSlogan}</Text>
         <View style={styles.welcomeBadge}>

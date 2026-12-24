@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import { ActivityIndicator, Alert as NativeAlert, NativeModules, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert as NativeAlert, NativeModules, Platform, StyleSheet, Text } from 'react-native'
 import { randomUUID } from 'expo-crypto'
 import { File as LocalFile, FileMode, Paths } from 'expo-file-system'
 import * as FileSystem from 'expo-file-system/legacy'
@@ -10,6 +10,8 @@ import { useTheme } from '../ui/theme-context'
 import { spacing, type } from '../ui/theme'
 import { sessionToolsError } from './session-tools-error'
 import { formatSubmittedFileSize } from './chat/submitted-files'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const downloads = Platform.OS === 'android' ? NativeModules.DshRemoteDownloads as {
   supported: boolean
@@ -185,7 +187,7 @@ export function ByteProgress({ written, total }: { written: number; total?: numb
       </Text>
       {percent !== undefined && <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }}
         style={[styles.track, { backgroundColor: colors.separator }]}>
-        <View style={[styles.fill, { width: (percent + '%') as `${number}%`, backgroundColor: colors.primary }]} />
+        <View style={[styles.fill, { width: (percent + '%') as `${number}%`, backgroundColor: colors.brand }]} />
       </View>}
     </View>
   )
@@ -225,12 +227,12 @@ export function WorkspaceDownloadBar() {
 }
 
 const styles = StyleSheet.create({
-  bar: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  bar: { borderTopWidth: UNIT, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   copy: { flex: 1, gap: 2 },
   action: { minHeight: 40, paddingHorizontal: 4, justifyContent: 'center' },
   progress: { gap: spacing.xs, alignSelf: 'stretch', marginTop: spacing.xs },
-  track: { height: 5, borderRadius: 3, overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: 3 },
+  track: { height: 5, borderRadius: 1, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 1 },
   bytes: { ...type.caption, fontVariant: ['tabular-nums'] },
 })

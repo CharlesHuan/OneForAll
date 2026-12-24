@@ -1,6 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
-import { ActivityIndicator, FlatList, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Bot, ChevronDown, ChevronRight, Layers, Search, Settings2, User, Wrench, X } from 'lucide-react-native'
+import { FlatList, Keyboard, ScrollView, StyleSheet, Text, TextInput } from 'react-native'
+import { Bot, ChevronDown, ChevronRight, Layers, Search, Settings2, User, Wrench, X } from '../ui/icons'
 import type { ChatImage, ChatItem, ChatMessage } from '../types'
 import { strings } from '../locales/i18n'
 import { IconButton } from '../ui/components'
@@ -10,6 +10,8 @@ import { useResponsiveLayout } from '../ui/responsive'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { MessageActions, messageClock, messageTime } from './message-actions'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 type Category = 'all' | 'system' | 'user' | 'context' | 'assistant' | 'tool'
 const CATEGORIES = ['all', 'system', 'user', 'context', 'assistant', 'tool'] as const
@@ -127,12 +129,12 @@ function TrajectoryMessage({ item, renderImages }: { item: ChatMessage; renderIm
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   root: { flex: 1, minHeight: 0 },
   search: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginHorizontal: spacing.lg, marginTop: spacing.sm,
-    paddingLeft: spacing.sm, paddingRight: spacing.xxs, minHeight: 48, borderRadius: radius.md, backgroundColor: colors.surfaceStrong },
+    paddingLeft: spacing.sm, paddingRight: spacing.xxs, minHeight: 48, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: UNIT, borderColor: colors.frame },
   searchInput: { ...type.small, flex: 1, minWidth: 0, minHeight: 48, paddingVertical: spacing.sm, color: colors.ink },
-  filterBar: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+  filterBar: { borderBottomWidth: UNIT, borderBottomColor: colors.separator },
   filters: { paddingHorizontal: spacing.lg, gap: spacing.md },
   filter: { minHeight: 48, paddingHorizontal: spacing.xxs, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  filterSelected: { borderBottomColor: colors.primary },
+  filterSelected: { borderBottomColor: colors.brandLine },
   filterText: { ...type.small, color: colors.muted },
   filterTextSelected: { color: colors.primary, fontWeight: '600' },
   pressed: { backgroundColor: colors.surfaceStrong },
@@ -141,7 +143,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   hint: { ...type.caption, color: colors.muted },
   loadOlder: { minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: spacing.xs },
   loadOlderText: { ...type.small, color: colors.primary },
-  entry: { paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+  entry: { paddingVertical: spacing.md, borderBottomWidth: UNIT, borderBottomColor: colors.separator },
   meta: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 24, marginBottom: spacing.xs },
   role: { ...type.caption, color: colors.muted },
   turn: { ...type.caption, color: colors.muted, flexShrink: 1 },

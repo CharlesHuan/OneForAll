@@ -4,7 +4,7 @@
  * bundle's sandboxed widget iframe, never as this page's document.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Share, StyleSheet, Text, View } from 'react-native'
+import { Share, StyleSheet, Text } from 'react-native'
 import { Alert } from '../ui/alert'
 import * as Crypto from 'expo-crypto'
 import WebView from 'react-native-webview'
@@ -14,6 +14,8 @@ import type { UiArtifact } from '../state/ui-artifacts'
 import { parseUiBridgeMessage, UiActionGuard } from '../state/ui-action-guard'
 import { useTheme } from '../ui/theme-context'
 import { INTELLIGENT_UI_RENDERER_CODE } from '../generated/intelligent-ui-renderer-code'
+import { View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const MAX_PROMPT = 4000
 const MAX_FRAME_HEIGHT = 4000
@@ -255,8 +257,8 @@ export function IntelligentUiCard({ artifact, onSendPrompt }: { artifact: UiArti
   </View>
 }
 const styles = StyleSheet.create({
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, marginVertical: 6, overflow: 'hidden' },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, gap: 6 },
+  card: { borderWidth: UNIT, borderRadius: 3, marginVertical: 6, overflow: 'hidden' },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: UNIT, gap: 6 },
   titleIcon: { fontSize: 13, fontWeight: '700' },
   title: { fontSize: 13, fontWeight: '600', flex: 1 },
   content: { padding: 4 },

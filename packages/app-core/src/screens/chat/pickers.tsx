@@ -1,6 +1,6 @@
-import { Check, ChevronLeft, ChevronRight, Folder, GitCompareArrows, Pencil, Plus, Terminal, Trash2, X, Zap } from 'lucide-react-native'
+import { Check, ChevronLeft, ChevronRight, Folder, GitCompareArrows, Pencil, Plus, Terminal, Trash2, X, Zap } from '../../ui/icons'
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
+import { ScrollView, Text } from 'react-native'
 import { strings as zhCN } from '../../locales/i18n'
 import type { CustomPrompt, QuickPromptActionMode } from '../../services/storage'
 import type {
@@ -18,6 +18,7 @@ import type { SessionToolsMode } from '../session-tools-panel'
 import { createStyles } from './styles'
 import { CodexQuota } from './codex-quota'
 import { AntigravityQuota } from './antigravity-quota'
+import { ActivityIndicator, Pressable, TextInput, View } from '../../ui/pixel'
 
 export function ModePicker({ visible, options, current, loading, selecting, onClose, onPick }: {
   visible: boolean
@@ -144,7 +145,7 @@ export function ToolAccessPicker({ visible, supportsChanges = true, onClose, onP
                 onPress={() => onPick(option.id)}
                 style={({ pressed }) => [styles.permissionOption, pressed && styles.plusMenuOptionPressed]}
               >
-                <Icon size={20} color={colors.primary} />
+                <Icon size={20} color={colors.ink} />
                 <View style={styles.permissionOptionCopy}>
                   <Text style={styles.permissionOptionName}>{option.name}</Text>
                   <Text style={styles.permissionOptionDescription}>{option.description}</Text>
@@ -344,7 +345,7 @@ export function PromptEditor({ visible, prompt, promptsLoading, onBack, onClose,
           accessibilityLabel={zhCN.chat.toolPromptSave}
           disabled={!canSave}
           onPress={() => onSave(title, text)}
-          style={({ pressed }) => [styles.effortRow, { justifyContent: 'center', backgroundColor: canSave ? colors.primary : colors.surface, marginTop: 12 }, pressed && canSave && styles.plusMenuOptionPressed]}
+          style={({ pressed }) => [styles.effortRow, { justifyContent: 'center', backgroundColor: canSave ? colors.brand : colors.surface, marginTop: 12 }, pressed && canSave && styles.plusMenuOptionPressed]}
         >
           <Check size={16} color={canSave ? colors.surface : colors.disabled} />
           <Text style={[styles.effortRowLabel, { color: canSave ? colors.surface : colors.disabled, marginLeft: 6 }]}>{zhCN.chat.toolPromptSave}</Text>

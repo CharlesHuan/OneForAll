@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
-  ActivityIndicator,
   Dimensions,
   Modal,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  View,
 } from 'react-native'
 import { Alert } from '../ui/alert'
 import { sanitizeHandoffDisplayTitle } from '../lib/handoff-preview'
 import {
   AlertCircle,
-  ArrowLeft,
   Bot,
   Check,
   ChevronDown,
@@ -26,11 +22,10 @@ import {
   Pause,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Trash2,
   X,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAppStore } from '../state/store'
 import type {
@@ -52,9 +47,11 @@ import {
 } from './automation-schedule-logic'
 import { strings } from '../locales/i18n'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
-import { androidRipple, continuousRadius } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { Button, EmptyState, IconButton, RefreshAction, TopBar } from '../ui/components'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export interface AutomationTasksModalProps {
   visible: boolean
@@ -840,60 +837,33 @@ export function AutomationTasksModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={handleRequestClose}>
-      <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <View style={[styles.container, { paddingBottom: insets.bottom }]}>
         {/* Unsupported Backend View */}
         {isNonNativeBackend ? (
           <View style={styles.flex}>
-            <View style={styles.header}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={strings.common.close}
-                onPress={onClose}
-                hitSlop={8}
-                style={styles.headerBtn}
-              >
-                <ArrowLeft size={20} color={colors.ink} />
-              </Pressable>
-              <Text style={styles.headerTitle}>{strings.automation.title}</Text>
-              <View style={styles.headerRightSpacer} />
-            </View>
+            <TopBar centered title={strings.automation.title} backLabel={strings.common.close} onBack={onClose} />
             <View style={styles.centerContainer}>
-              <AlertCircle size={52} color={colors.muted} style={styles.emptyIcon} />
-              <Text style={styles.unsupportedHeading}>{strings.automation.unsupportedBackendTitle}</Text>
-              <Text style={styles.unsupportedBody}>{strings.automation.unsupportedBackendDesc}</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={onClose}
-                style={({ pressed }) => [styles.emptyActionBtn, pressed && styles.pressedBg]}
-              >
-                <Text style={styles.emptyActionBtnText}>{strings.common.back}</Text>
-              </Pressable>
+              <EmptyState
+                pose="sleep"
+                title={strings.automation.unsupportedBackendTitle}
+                body={strings.automation.unsupportedBackendDesc}
+                action={<Button label={strings.common.back} onPress={onClose} />}
+              />
             </View>
           </View>
         ) : formMode !== null ? (
           /* Create / Edit Form View */
           <View style={styles.flex}>
-            <View style={styles.formHeader}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={strings.common.cancel}
-                onPress={() => {
-                  formTokenRef.current++
-                  setSubmitting(false)
-                  setFormMode(null)
-                }}
-                hitSlop={8}
-                style={[styles.headerBtn, styles.formBackBtn]}
-              >
-                <ArrowLeft size={20} color={colors.ink} />
-              </Pressable>
-              <View style={styles.formHeaderText}>
-                <Text style={styles.formEyebrow}>{strings.automation.title}</Text>
-                <Text style={styles.formTitleLeft} numberOfLines={1}>
-                  {formMode === 'create' ? strings.automation.newTask : strings.automation.editTask}
-                </Text>
-              </View>
-            </View>
+            <TopBar
+              centered
+              title={formMode === 'create' ? strings.automation.newTask : strings.automation.editTask}
+              backLabel={strings.common.cancel}
+              onBack={() => {
+                formTokenRef.current++
+                setSubmitting(false)
+                setFormMode(null)
+              }}
+            />
 
             <ScrollView
               contentContainerStyle={styles.formContainer}
@@ -1121,31 +1091,16 @@ export function AutomationTasksModal({
             </ScrollView>
 
             <View style={styles.formFooter}>
-              <Pressable
-                accessibilityRole="button"
-                android_ripple={androidRipple(colors)}
+              <Button
+                variant="secondary"
+                label={strings.common.cancel}
                 onPress={() => {
                   formTokenRef.current++
                   setSubmitting(false)
                   setFormMode(null)
                 }}
-                style={({ pressed }) => [styles.footerCancelBtn, pressed && styles.pressedBg]}
-              >
-                <Text style={styles.footerCancelText}>{strings.common.cancel}</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                android_ripple={androidRipple(colors)}
-                onPress={handleSaveForm}
-                disabled={submitting}
-                style={({ pressed }) => [styles.footerSaveBtn, pressed && styles.pressedBg]}
-              >
-                {submitting ? (
-                  <ActivityIndicator size="small" color={colors.onPrimary ?? colors.white} />
-                ) : (
-                  <Text style={styles.footerSaveText}>{strings.automation.saveTask}</Text>
-                )}
-              </Pressable>
+              />
+              <Button label={strings.automation.saveTask} onPress={handleSaveForm} loading={submitting} />
   
             <Modal
               visible={picker !== null}
@@ -1202,21 +1157,7 @@ export function AutomationTasksModal({
           /* Detail view */
           <View style={styles.flex}>
             {/* Detail Header */}
-            <View style={styles.header}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={strings.common.back}
-                onPress={() => setSelectedTaskId(null)}
-                hitSlop={8}
-                style={styles.headerBtn}
-              >
-                <ArrowLeft size={20} color={colors.ink} />
-              </Pressable>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {selectedTask.title || strings.automation.detailTitle}
-              </Text>
-              <View style={styles.headerRightSpacer} />
-            </View>
+            <TopBar centered title={selectedTask.title || strings.automation.detailTitle} onBack={() => setSelectedTaskId(null)} />
 
             {/* Detail Tabs */}
             <View style={styles.tabBar}>
@@ -1302,41 +1243,20 @@ export function AutomationTasksModal({
 
                   {/* Pause / Resume & Edit Action Buttons */}
                   <View style={styles.actionRowContainer}>
-                    {(selectedTask.status === 'active' || selectedTask.status === 'paused') && <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={selectedTask.status === 'active' ? strings.automation.pauseTask : strings.automation.resumeTask}
-                      onPress={handleToggleActive}
-                      disabled={toggling}
-                      style={({ pressed }) => [
-                        styles.toggleActiveBtn,
-                        selectedTask.status === 'active' ? styles.togglePauseBtn : styles.toggleResumeBtn,
-                        pressed && styles.pressedBg,
-                      ]}
-                    >
-                      {selectedTask.status === 'active' ? (
-                        <Pause size={16} color={colors.warning} />
-                      ) : (
-                        <Play size={16} color={colors.success} />
-                      )}
-                      <Text
-                        style={[
-                          styles.toggleActiveBtnText,
-                          { color: selectedTask.status === 'active' ? colors.warning : colors.success },
-                        ]}
-                      >
-                        {selectedTask.status === 'active' ? strings.automation.pauseTask : strings.automation.resumeTask}
-                      </Text>
-                    </Pressable>}
-
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={strings.automation.editRule}
-                      onPress={() => openEditForm(selectedTask)}
-                      style={({ pressed }) => [styles.editRuleBtn, pressed && styles.pressedBg]}
-                    >
-                      <Edit2 size={16} color={colors.primary} />
-                      <Text style={styles.editRuleBtnText}>{strings.automation.editRule}</Text>
-                    </Pressable>
+                    {(selectedTask.status === 'active' || selectedTask.status === 'paused') && (
+                      <View style={styles.actionCell}>
+                        <Button
+                          variant="secondary"
+                          icon={selectedTask.status === 'active' ? Pause : Play}
+                          label={selectedTask.status === 'active' ? strings.automation.pauseTask : strings.automation.resumeTask}
+                          onPress={handleToggleActive}
+                          disabled={toggling}
+                        />
+                      </View>
+                    )}
+                    <View style={styles.actionCell}>
+                      <Button variant="secondary" icon={Edit2} label={strings.automation.editRule} onPress={() => openEditForm(selectedTask)} />
+                    </View>
                   </View>
 
                   {/* Linked Session Section */}
@@ -1348,29 +1268,17 @@ export function AutomationTasksModal({
                         {sessionLabel(selectedTask.sessionId, linkedSession ? (resolveSessionDisplayTitle(linkedSession) ?? linkedSession.title) : undefined)}
                       </Text>
                     </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => void handleOpenLinkedSession()}
-                      style={({ pressed }) => [styles.actionButton, pressed && styles.pressedBg]}
-                    >
-                      <Text style={styles.actionButtonText}>
-                        {strings.automation.openLinkedSession}
-                      </Text>
-                    </Pressable>
+                    <Button variant="secondary" label={strings.automation.openLinkedSession} onPress={() => void handleOpenLinkedSession()} />
                   </View>
 
                   {/* Delete Button */}
-                  <Pressable
-                    accessibilityRole="button"
+                  <Button
+                    variant="danger"
+                    icon={Trash2}
+                    label={deleting ? strings.automation.deletePending : strings.automation.deleteTask}
                     onPress={handleDelete}
                     disabled={deleting}
-                    style={({ pressed }) => [styles.deleteBtn, pressed && styles.pressedBg]}
-                  >
-                    <Trash2 size={16} color={colors.danger} />
-                    <Text style={styles.deleteBtnText}>
-                      {deleting ? strings.automation.deletePending : strings.automation.deleteTask}
-                    </Text>
-                  </Pressable>
+                  />
                 </>
               ) : (
                 <View style={styles.card}>
@@ -1400,39 +1308,18 @@ export function AutomationTasksModal({
           /* List view */
           <View style={styles.flex}>
             {/* Top Header */}
-            <View style={styles.header}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={strings.common.close}
-                onPress={onClose}
-                hitSlop={8}
-                style={styles.headerBtn}
-              >
-                <ArrowLeft size={20} color={colors.ink} />
-              </Pressable>
-              <Text style={styles.headerTitle}>{strings.automation.title}</Text>
-              <View style={styles.headerRight}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.common.refresh}
-                  onPress={() => void loadTasks()}
-                  disabled={loading}
-                  hitSlop={8}
-                  style={styles.headerBtn}
-                >
-                  <RefreshCw size={18} color={colors.ink} />
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.automation.newTask}
-                  onPress={openCreateForm}
-                  hitSlop={8}
-                  style={[styles.headerBtn, styles.headerBtnPrimary]}
-                >
-                  <Plus size={20} color={colors.onPrimary ?? colors.white} />
-                </Pressable>
-              </View>
-            </View>
+            <TopBar
+              centered={92}
+              title={strings.automation.title}
+              backLabel={strings.common.close}
+              onBack={onClose}
+              action={
+                <>
+                  <RefreshAction refreshing={loading} onPress={() => void loadTasks()} />
+                  <IconButton label={strings.automation.newTask} icon={Plus} onPress={openCreateForm} />
+                </>
+              }
+            />
             {/* Error Banner if error occurred */}
             {Boolean(error) && (
               <View style={styles.errorBanner}>
@@ -1518,8 +1405,7 @@ export function AutomationTasksModal({
                   />
                 }
               >
-                <Clock size={56} color={colors.subtle} style={styles.emptyIcon} />
-                <Text style={styles.emptyHeading}>{emptyTitle}</Text>
+                <EmptyState pose="sleep" title={emptyTitle} />
               </ScrollView>
             ) : (
               <ScrollView
@@ -1549,7 +1435,7 @@ export function AutomationTasksModal({
                         ]}
                       >
                         <View style={styles.taskIconBox}>
-                          <Clock size={17} color={active ? colors.primary : colors.muted} />
+                          <Clock size={17} color={active ? colors.ink : colors.muted} />
                         </View>
                         <View style={styles.taskContent}>
                           <View style={styles.taskTitleRow}>
@@ -1588,54 +1474,6 @@ function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     flex: { flex: 1 },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
-    },
-    headerBtn: {
-      width: 44,
-      height: 44,
-      borderRadius: radius.pill,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.elevated,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-      ...floatingShadow(colors),
-    },
-    saveHeaderBtn: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
-    },
-    headerRightSpacer: { width: 44 },
-    headerTitle: {
-      ...type.heading,
-      fontSize: 17,
-      fontWeight: '700',
-      color: colors.ink,
-      flex: 1,
-      textAlign: 'center',
-      marginHorizontal: spacing.sm,
-    },
-    headerRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    newBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: colors.primary,
-      width: 'auto',
-      paddingHorizontal: spacing.md,
-      height: 44,
-      borderRadius: radius.pill,
-      borderWidth: 0,
-      gap: 4,
-    },
-    newBtnText: { ...type.smallStrong, color: colors.onPrimary ?? colors.white },
-    headerBtnPrimary: {
-      backgroundColor: colors.primary,
-    },
     filterRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1680,7 +1518,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.md,
       borderRadius: radius.pill,
       height: 42,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     searchIcon: { marginRight: spacing.xs },
@@ -1689,7 +1527,7 @@ function createStyles(colors: ThemeColors) {
     listCard: {
       backgroundColor: colors.card,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       overflow: 'hidden',
     },
@@ -1701,13 +1539,13 @@ function createStyles(colors: ThemeColors) {
       gap: spacing.sm,
     },
     taskRowDivided: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     taskIconBox: {
       width: 36,
       height: 36,
-      borderRadius: 10,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.primarySoft,
@@ -1740,36 +1578,9 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.xl,
     },
     loadingText: { ...type.body, color: colors.muted, marginTop: spacing.md },
-    emptyIcon: { marginBottom: spacing.md },
-    emptyHeading: { ...type.body, color: colors.muted, textAlign: 'center', marginBottom: spacing.lg },
-    unsupportedHeading: {
-      ...type.heading,
-      fontSize: 18,
-      fontWeight: '700',
-      color: colors.ink,
-      textAlign: 'center',
-      marginBottom: spacing.sm,
-    },
-    unsupportedBody: {
-      ...type.body,
-      color: colors.muted,
-      textAlign: 'center',
-      lineHeight: 22,
-      marginBottom: spacing.xl,
-    },
-    emptyActionBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-      paddingHorizontal: spacing.xl,
-      height: 50,
-      borderRadius: radius.pill,
-      backgroundColor: colors.inverse,
-    },
-    emptyActionBtnText: { ...type.bodyStrong, color: colors.onInverse },
     tabBar: {
       flexDirection: 'row',
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: colors.separator,
       paddingHorizontal: spacing.md,
     },
@@ -1789,7 +1600,7 @@ function createStyles(colors: ThemeColors) {
       borderRadius: radius.xl,
       padding: spacing.md,
       marginBottom: spacing.md,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     cardHeaderTitle: { ...type.bodyStrong, color: colors.ink, marginBottom: spacing.sm },
@@ -1799,67 +1610,15 @@ function createStyles(colors: ThemeColors) {
     fieldSubLabel: { ...type.caption, color: colors.muted, marginBottom: spacing.xs, fontWeight: '600' },
     fieldValue: { ...type.body, color: colors.ink },
     fieldValueMuted: { ...type.caption, color: colors.muted },
-    divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginVertical: spacing.xs },
+    divider: { height: UNIT, backgroundColor: colors.separator, marginVertical: spacing.xs },
     linkedSessionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm },
     linkedSessionTitle: { ...type.body, color: colors.ink, flex: 1 },
-    actionButton: {
-      backgroundColor: colors.surfaceStrong,
-      borderRadius: radius.pill,
-      paddingVertical: spacing.sm,
-      paddingHorizontal: spacing.lg,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginTop: spacing.xs,
-    },
-    actionButtonText: { ...type.bodyStrong, color: colors.ink },
+    actionCell: { flex: 1 },
     actionRowContainer: {
       flexDirection: 'row',
       gap: spacing.sm,
       marginBottom: spacing.md,
     },
-    toggleActiveBtn: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: spacing.xs,
-      paddingVertical: spacing.sm + 2,
-      borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
-    },
-    togglePauseBtn: {
-      backgroundColor: colors.warningSoft,
-      borderColor: colors.warning,
-    },
-    toggleResumeBtn: {
-      backgroundColor: colors.successSoft,
-      borderColor: colors.success,
-    },
-    toggleActiveBtnText: { ...type.bodyStrong },
-    editRuleBtn: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: spacing.xs,
-      paddingVertical: spacing.sm + 2,
-      borderRadius: radius.pill,
-      backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.primary,
-    },
-    editRuleBtnText: { ...type.bodyStrong, color: colors.primary },
-    deleteBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: spacing.xs,
-      paddingVertical: spacing.sm + 2,
-      borderRadius: radius.pill,
-      backgroundColor: colors.dangerSoft,
-      marginTop: spacing.sm,
-    },
-    deleteBtnText: { ...type.bodyStrong, color: colors.danger },
     emptyText: { ...type.body, color: colors.muted, textAlign: 'center', paddingVertical: spacing.lg },
     pressedBg: { opacity: 0.7 },
     errorBanner: {
@@ -1885,32 +1644,6 @@ function createStyles(colors: ThemeColors) {
       padding: spacing.md,
       paddingBottom: 120,
     },
-    formHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.sm,
-      paddingBottom: spacing.md,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.separator,
-    },
-    formBackBtn: {
-      alignSelf: 'flex-start',
-    },
-    formHeaderText: { flex: 1 },
-    formEyebrow: {
-      ...type.caption,
-      color: colors.muted,
-      marginBottom: 2,
-    },
-    formTitleLeft: {
-      fontSize: 22,
-      lineHeight: 28,
-      fontWeight: '700',
-      color: colors.ink,
-      includeFontPadding: false,
-    },
     titleInput: {
       fontSize: 16,
       lineHeight: 21,
@@ -1928,7 +1661,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 2,
     },
     cardDivider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
     },
     paramRow: {
@@ -2017,12 +1750,12 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.background,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     optionChipActive: {
       backgroundColor: colors.primarySoft,
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
     },
     optionChipText: {
       fontSize: 13,
@@ -2039,7 +1772,7 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.background,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     nextBlock: {
@@ -2105,7 +1838,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.sm + 2,
       borderRadius: radius.pill,
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       maxWidth: '100%',
     },
@@ -2120,7 +1853,7 @@ function createStyles(colors: ThemeColors) {
       gap: 4,
       paddingHorizontal: spacing.sm,
       paddingVertical: 6,
-      borderRadius: 8,
+      borderRadius: 3,
       backgroundColor: colors.background,
       maxWidth: '65%',
     },
@@ -2132,13 +1865,13 @@ function createStyles(colors: ThemeColors) {
     triggerSegment: {
       flexDirection: 'row',
       padding: 2,
-      borderRadius: 8,
+      borderRadius: 3,
       backgroundColor: colors.background,
     },
     triggerSegmentItem: {
       paddingHorizontal: spacing.sm + 2,
       paddingVertical: 5,
-      borderRadius: 6,
+      borderRadius: 3,
     },
     triggerSegmentItemActive: {
       backgroundColor: colors.card,
@@ -2162,7 +1895,7 @@ function createStyles(colors: ThemeColors) {
       marginHorizontal: spacing.md,
       marginBottom: spacing.sm,
       borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       backgroundColor: colors.card,
       overflow: 'hidden',
@@ -2179,7 +1912,7 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.md,
     },
     dropdownItemDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     dropdownItemText: {
@@ -2206,7 +1939,7 @@ function createStyles(colors: ThemeColors) {
       borderRadius: radius.lg,
       backgroundColor: colors.card,
       paddingVertical: spacing.xs,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       ...floatingShadow(colors),
     },
@@ -2226,41 +1959,15 @@ function createStyles(colors: ThemeColors) {
       gap: spacing.sm,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
       backgroundColor: colors.background,
       ...floatingShadow(colors),
     },
-    footerCancelBtn: {
-      height: 46,
-      paddingHorizontal: spacing.lg,
-      alignItems: 'center',
-      justifyContent: 'center',
-      ...continuousRadius(radius.pill),
-      backgroundColor: colors.surfaceStrong,
-      overflow: 'hidden',
-    },
-    footerCancelText: {
-      ...type.bodyStrong,
-      color: colors.ink,
-    },
-    footerSaveBtn: {
-      height: 46,
-      paddingHorizontal: spacing.xl,
-      alignItems: 'center',
-      justifyContent: 'center',
-      ...continuousRadius(radius.pill),
-      backgroundColor: colors.primary,
-      overflow: 'hidden',
-    },
-    footerSaveText: {
-      ...type.bodyStrong,
-      color: colors.onPrimary ?? colors.white,
-    },
     formCard: {
       backgroundColor: colors.card,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       marginBottom: spacing.md,
       overflow: 'hidden',
@@ -2275,7 +1982,7 @@ function createStyles(colors: ThemeColors) {
       borderRadius: radius.lg,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       ...type.body,
       color: colors.ink,
@@ -2295,12 +2002,12 @@ function createStyles(colors: ThemeColors) {
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.background,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     sessionPillActive: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
+      backgroundColor: colors.brand,
+      borderColor: colors.brandLine,
     },
     sessionPillText: {
       ...type.small,
@@ -2327,12 +2034,12 @@ function createStyles(colors: ThemeColors) {
       justifyContent: 'center',
       borderRadius: radius.pill,
       backgroundColor: colors.grouped,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     kindPillActive: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
+      backgroundColor: colors.brand,
+      borderColor: colors.brandLine,
     },
     kindPillText: {
       ...type.small,
@@ -2359,12 +2066,12 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: spacing.xs,
       borderRadius: radius.pill,
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     timeChipActive: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
+      backgroundColor: colors.brand,
+      borderColor: colors.brandLine,
     },
     timeChipText: {
       ...type.caption,
@@ -2383,7 +2090,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.ink,
       width: 100,
       textAlign: 'center',
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     weekdaysPillRow: {
@@ -2394,16 +2101,16 @@ function createStyles(colors: ThemeColors) {
     weekdayCircle: {
       width: 36,
       height: 36,
-      borderRadius: 18,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     weekdayCircleActive: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
+      backgroundColor: colors.brand,
+      borderColor: colors.brandLine,
     },
     weekdayCircleText: {
       ...type.small,
@@ -2414,7 +2121,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.onPrimary ?? colors.white,
     },
     submitFormBtn: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
       height: 50,
       borderRadius: radius.pill,
       alignItems: 'center',

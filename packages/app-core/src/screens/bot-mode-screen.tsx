@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Animated, AppState, Easing, Pressable, ScrollView, Text, View } from 'react-native'
+import { Animated, AppState, Easing, ScrollView, Text } from 'react-native'
 import { Alert } from '../ui/alert'
 import * as Clipboard from 'expo-clipboard'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   ArrowLeftRight,
-  Bot,
   ChevronLeft,
   Copy,
   Info,
@@ -17,13 +16,13 @@ import {
   Square,
   Trash2,
   Users,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import { strings as s } from '../locales/i18n'
 import { browseScope } from '../services/browse-memory'
 import { canDeleteBot, objects, resolveBotTargetSessionId, text, type BotRemoteClient } from '../services/bot-catalog'
 import { getConnectionGeneration, requireBotClient, useAppStore } from '../state/store'
 import { useBotTeamStore } from '../state/bot-store'
-import { BlurHeaderFrame, Button, EmptyState, ErrorBanner, IconButton, TopBar } from '../ui/components'
+import { HeaderFrame, Button, EmptyState, ErrorBanner, IconButton, TopBar } from '../ui/components'
 import { KeyboardInset } from '../ui/keyboard-inset'
 import { useTheme } from '../ui/theme-context'
 import { useReduceMotion } from '../ui/use-reduce-motion'
@@ -36,6 +35,7 @@ import { BotFloatingPopover, type BotPopoverAction } from './bot/popover-menu'
 import { createBotStyles } from './bot/styles'
 import { ExpandedComposer, type ExpandedComposerProps } from './chat/expanded-composer'
 import { BotModalsGate, BotSidebarSection, DsBotInstallCard, useBotTeamLoad } from './bot-sidebar-section'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
 
 export function runBotConversationEnterMotion(
   enterAnim: Pick<Animated.Value, 'setValue' | 'stopAnimation'>,
@@ -374,7 +374,7 @@ export function BotModeScreen({
         accessibilityRole="button"
         accessibilityLabel={bot?.name ?? room?.name ?? s.bots.title}
         onPress={() => setDetailsOpen(true)}
-        style={({ pressed }) => [styles.headerPill, pressed && { opacity: 0.82, transform: [{ scale: 0.98 }] }]}
+        style={({ pressed }) => [styles.headerPill, pressed && { opacity: 0.82 }]}
       >
         {bot ? (
           <BotAvatar bot={bot} size={26} />
@@ -440,7 +440,7 @@ export function BotModeScreen({
   return (
     <KeyboardInset>
       <View style={styles.flex}>
-        <BlurHeaderFrame header={header} inset>
+        <HeaderFrame header={header} inset>
           {screenActive && !splitView && !drawerOpen && storeError !== undefined && (
             <ErrorBanner
               message={storeError}
@@ -482,7 +482,7 @@ export function BotModeScreen({
                 </View>
               ) : connectionPhase !== 'connected' && targetSessionId && state !== undefined ? (
                 <EmptyState
-                  icon={Bot}
+                  pose="sleep"
                   title={s.status.offline}
                   body={visibleError ?? s.workspaces.offlineBody}
                   action={<Button label={s.bots.back} onPress={() => handleSelect(undefined)} />}
@@ -493,7 +493,7 @@ export function BotModeScreen({
                 </ScrollView>
               ) : state.bots.length === 0 ? (
                 <EmptyState
-                  icon={Bot}
+                  pose="heart"
                   title={s.bots.empty}
                   body={s.bots.emptyHint}
                   action={
@@ -506,7 +506,7 @@ export function BotModeScreen({
                 />
               ) : (
                 <EmptyState
-                  icon={Bot}
+                  pose="find"
                   title={s.bots.sessionUnavailable}
                   body={visibleError ?? s.bots.sessionUnavailable}
                   action={<Button label={s.bots.back} onPress={() => handleSelect(undefined)} />}
@@ -514,7 +514,7 @@ export function BotModeScreen({
               )}
             </Animated.View>
           )}
-        </BlurHeaderFrame>
+        </HeaderFrame>
         <BotFloatingPopover
           visible={chatMoreOpen}
           actions={headerMoreActions}

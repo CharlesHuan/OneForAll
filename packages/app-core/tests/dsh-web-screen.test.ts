@@ -95,6 +95,7 @@ vi.mock('../src/state/store', () => ({
   useAppStore: (selector: (state: { language: string }) => unknown) => selector({ language: 'en-US' }),
 }))
 
+vi.mock('../src/ui/pixel', async () => (await import('./mock-pixel')).pixelMock)
 vi.mock('../src/ui/components', () => ({
   ErrorBanner: 'ErrorBanner',
   TopBar: 'TopBar',

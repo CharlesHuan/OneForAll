@@ -1,17 +1,21 @@
-import type { RefObject } from 'react'
-import { StyleSheet, Text, TextInput, View } from 'react-native'
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react-native'
+import type { ReactNode, RefObject } from 'react'
+import { StyleSheet, Text, TextInput } from 'react-native'
+import { ChevronDown, ChevronUp, Search, X } from '../../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings } from '../../locales/i18n'
-import { IconButton, HeaderBlurBackdrop } from '../../ui/components'
+import { IconButton, HeaderBackdrop } from '../../ui/components'
 import { continuousRadius } from '../../ui/platform-style'
 import { floatingShadow, radius, spacing, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
+import { View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export interface ChatSearchBarProps {
   inputRef: RefObject<TextInput | null>
   query: string
+  /** State of the conversation, shown below the field. */
+  status?: ReactNode
   hasActiveQuery: boolean
   matchCount: number
   activeIndex: number
@@ -25,6 +29,7 @@ export interface ChatSearchBarProps {
 export function ChatSearchBar({
   inputRef,
   query,
+  status,
   hasActiveQuery,
   matchCount,
   activeIndex,
@@ -51,7 +56,7 @@ export function ChatSearchBar({
         },
       ]}
     >
-      <HeaderBlurBackdrop />
+      <HeaderBackdrop />
       <View style={styles.pill}>
         <Search size={18} color={colors.muted} strokeWidth={2} />
         <TextInput
@@ -100,6 +105,7 @@ export function ChatSearchBar({
           onPress={onClose}
         />
       </View>
+      {status !== undefined && <View style={styles.status}>{status}</View>}
     </View>
   )
 }
@@ -111,11 +117,12 @@ const createStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.xs,
       minHeight: 56,
     },
+    status: { alignItems: 'center', paddingTop: spacing.xs },
     pill: {
       minHeight: 46,
       ...continuousRadius(radius.pill),
       backgroundColor: colors.elevated,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       flexDirection: 'row',
       alignItems: 'center',

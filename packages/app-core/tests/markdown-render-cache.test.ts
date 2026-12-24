@@ -108,15 +108,12 @@ vi.mock('expo-system-ui', () => ({
   setBackgroundColorAsync: vi.fn(async () => undefined),
 }))
 
-vi.mock('expo-blur', () => ({
-  BlurView: 'BlurView',
-}))
-
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-CN', languageCode: 'zh' }],
 }))
 
-vi.mock('lucide-react-native', () => new Proxy({}, {
+vi.mock('../src/ui/pixel', async () => (await import('./mock-pixel')).pixelMock)
+vi.mock('../src/ui/icons', () => new Proxy({}, {
   get: (_target, prop) => {
     if (prop === '__esModule') return true
     if (prop === 'then') return undefined
@@ -185,7 +182,8 @@ function renderElementTree(node: unknown): unknown {
     return renderElementTree((memoType.type as (props: Record<string, unknown>) => unknown)(el.props ?? {}))
   }
   if (el.props !== undefined && 'children' in el.props) {
-    return { ...el, props: { ...el.props, children: renderElementTree(el.props.children) } }
+    const { children } = el.props
+    return { ...el, props: { ...el.props, children: renderElementTree(typeof children === 'function' ? children({ pressed: false }) : children) } }
   }
   return el
 }

@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Animated,
   BackHandler,
   Dimensions,
   Easing,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  View,
 } from 'react-native'
 import { Alert } from '../../ui/alert'
 import * as Clipboard from 'expo-clipboard'
@@ -35,7 +32,7 @@ import {
   Trash2,
   Users,
   X,
-} from 'lucide-react-native'
+} from '../../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings as s } from '../../locales/i18n'
 import {
@@ -71,6 +68,8 @@ import {
   formatCompactTokens,
   formatScheduleSummary,
 } from './shared-panels'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 type ProfileTopTab = 'details' | 'browser'
 type ProfileSubPage = 'sessions' | 'memory' | 'usage' | 'schedules' | null
@@ -660,7 +659,7 @@ export function BotProfilePage({
               accessibilityLabel={s.common.back}
               onPress={onClose}
               hitSlop={8}
-              style={({ pressed }) => [styles.circleBtn, { backgroundColor: cardBg }, pressed && styles.btnPressed]}
+              style={({ pressed }) => [styles.circleBtn, pressed && styles.btnPressed]}
             >
               <ChevronLeft size={22} color={colors.ink} strokeWidth={2.1} />
             </Pressable>
@@ -674,7 +673,6 @@ export function BotProfilePage({
                 hitSlop={8}
                 style={({ pressed }) => [
                   styles.circleBtn,
-                  { backgroundColor: cardBg },
                   pressed && styles.btnPressed,
                   (busy || Boolean(state.readOnly)) && { opacity: 0.45 },
                 ]}
@@ -687,7 +685,7 @@ export function BotProfilePage({
                 accessibilityLabel={s.sessions.moreActions}
                 onPress={() => setMoreOpen(true)}
                 hitSlop={8}
-                style={({ pressed }) => [styles.circleBtn, { backgroundColor: cardBg }, pressed && styles.btnPressed]}
+                style={({ pressed }) => [styles.circleBtn, pressed && styles.btnPressed]}
               >
                 <MoreHorizontal size={20} color={colors.ink} strokeWidth={2} />
               </Pressable>
@@ -1252,7 +1250,7 @@ export function BotProfilePage({
                   accessibilityLabel={s.common.back}
                   onPress={closeSubPage}
                   hitSlop={8}
-                  style={({ pressed }) => [styles.circleBtn, { backgroundColor: cardBg }, pressed && styles.btnPressed]}
+                  style={({ pressed }) => [styles.circleBtn, pressed && styles.btnPressed]}
                 >
                   <ChevronLeft size={22} color={colors.ink} strokeWidth={2.1} />
                 </Pressable>
@@ -1281,7 +1279,6 @@ export function BotProfilePage({
                     hitSlop={8}
                     style={({ pressed }) => [
                       styles.circleBtn,
-                      { backgroundColor: cardBg },
                       pressed && styles.btnPressed,
                       (busy || Boolean(state.readOnly)) && { opacity: 0.4 },
                     ]}
@@ -1540,7 +1537,10 @@ const createProfileStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingHorizontal: 16,
-      paddingBottom: 6,
+      paddingBottom: 8,
+      backgroundColor: colors.bar,
+      borderBottomWidth: UNIT,
+      borderBottomColor: colors.border,
     },
     topRightGroup: {
       flexDirection: 'row',
@@ -1550,14 +1550,12 @@ const createProfileStyles = (colors: ThemeColors) =>
     circleBtn: {
       width: 40,
       height: 40,
-      borderRadius: 20,
+      borderRadius: 3,
+      borderWidth: UNIT,
+      borderColor: colors.border,
+      backgroundColor: colors.button,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 8,
-      shadowOffset: { width: 0, height: 2 },
-      elevation: 2,
     },
     circlePlaceholder: {
       width: 40,
@@ -1590,7 +1588,7 @@ const createProfileStyles = (colors: ThemeColors) =>
     roomHeroAvatar: {
       width: 76,
       height: 76,
-      borderRadius: 24,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       position: 'relative',
@@ -1622,20 +1620,17 @@ const createProfileStyles = (colors: ThemeColors) =>
       alignSelf: 'stretch',
       marginTop: 14,
       padding: 3,
-      borderRadius: 999,
+      borderRadius: 3,
     },
     segmentedTab: {
       flex: 1,
       height: 34,
-      borderRadius: 999,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
     segmentedTabActive: {
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 4,
-      shadowOffset: { width: 0, height: 1 },
+      shadowColor: 'transparent',
       elevation: 1,
     },
     segmentedTabText: {
@@ -1662,9 +1657,9 @@ const createProfileStyles = (colors: ThemeColors) =>
       minHeight: 48,
       paddingHorizontal: 14,
       paddingVertical: 10,
-      borderRadius: 14,
+      borderRadius: 3,
       gap: 10,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     selectorPrimaryText: {
@@ -1679,21 +1674,18 @@ const createProfileStyles = (colors: ThemeColors) =>
     permSegmented: {
       flexDirection: 'row',
       padding: 3,
-      borderRadius: 12,
+      borderRadius: 3,
     },
     permOption: {
       flex: 1,
       minHeight: 36,
       paddingHorizontal: 6,
-      borderRadius: 9,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
     },
     permOptionActive: {
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 3,
-      shadowOffset: { width: 0, height: 1 },
+      shadowColor: 'transparent',
       elevation: 1,
     },
     permOptionText: {
@@ -1726,9 +1718,9 @@ const createProfileStyles = (colors: ThemeColors) =>
       paddingHorizontal: 12,
     },
     groupCard: {
-      borderRadius: 16,
+      borderRadius: 3,
       overflow: 'hidden',
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     cardRow: {
@@ -1740,7 +1732,7 @@ const createProfileStyles = (colors: ThemeColors) =>
       gap: 10,
     },
     cardRowDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     cardRowPressed: {

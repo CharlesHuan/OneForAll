@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Modal, ScrollView, StyleSheet, Text, TextInput } from 'react-native'
 import * as Haptics from 'expo-haptics'
-import { MessageSquare, Search, X } from 'lucide-react-native'
+import { MessageSquare, Search, X } from '../../ui/icons'
 import { isSubagentSession } from '../../lib/session-kind'
 import { strings } from '../../locales/i18n'
 import { useAppStore } from '../../state/store'
@@ -15,6 +15,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { resolveSessionDisplayTitle } from '../session-title'
 import { ModalSurface } from './modal'
 import { relativeTime } from './presentation'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export interface ReferenceChatCandidate {
   id: string
@@ -266,7 +268,7 @@ function createStyles(colors: ThemeColors) {
       minHeight: 54,
     },
     rowDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     rowPressed: {
@@ -339,8 +341,8 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 5,
       borderRadius: radius.pill,
       backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.primary,
+      borderWidth: UNIT,
+      borderColor: colors.brandLine,
     },
     referencePillText: {
       ...type.smallStrong,

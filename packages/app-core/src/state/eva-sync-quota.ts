@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createStore } from 'zustand/vanilla'
+import { strings } from '../locales/i18n'
 import {
+  formatAntigravityGroupTitle,
+  selectAntigravityGroup,
   selectAntigravityPrimary5hPercent,
   selectAntigravityPrimaryWeeklyPercent,
   type AntigravityUsageData,
@@ -33,7 +36,7 @@ export interface EvaSyncQuotaState {
   antigravityLoadedAt?: number
   antigravityHostKey?: string
   antigravityLoading: boolean
-  antigravityError?: string
+  antigravityError?: 'hostUpdate' | 'unavailable'
 
   deepseekConfigLoaded: boolean
   deepseekConfig?: DeepSeekBalanceConfig
@@ -42,7 +45,7 @@ export interface EvaSyncQuotaState {
   deepseekPercent?: number
   deepseekLoadedAt?: number
   deepseekLoading: boolean
-  deepseekError?: string
+  deepseekError?: 'unavailable'
 
   setCodexWindows(windows: readonly CodexRateLimitWindow[], hostKey?: string): void
   refreshCodexQuota(hostKey: string, force?: boolean): Promise<void>
@@ -54,8 +57,11 @@ export interface EvaSyncQuotaState {
   refreshDeepSeekBalance(force?: boolean): Promise<void>
 }
 
-let codexFetchFlight: Promise<void> | undefined
-let antigravityFetchFlight: Promise<void> | undefined
+/** A running request. One for another computer takes its place, and its answer then no longer counts. */
+interface Flight { hostKey: string; task: Promise<void> }
+
+let codexFetchFlight: Flight | undefined
+let antigravityFetchFlight: Flight | undefined
 let deepseekFetchFlight: Promise<void> | undefined
 
 const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
@@ -79,35 +85,30 @@ const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
     if (!force && state.codexHostKey === hostKey && state.codexLoadedAt !== undefined && now - state.codexLoadedAt < REFRESH_TTL_MS) {
       return
     }
-    if (codexFetchFlight !== undefined) return codexFetchFlight
-    const task = (async () => {
-      set({ codexLoading: true })
+    if (codexFetchFlight?.hostKey === hostKey) return codexFetchFlight.task
+    const flight: Flight = { hostKey, task: Promise.resolve() }
+    codexFetchFlight = flight
+    // The figure of another computer goes now. If this one does not answer, there is none.
+    set({ codexLoading: true, codexHostKey: hostKey, ...(state.codexHostKey === hostKey ? {} : { codexWeeklyPercent: undefined }) })
+    flight.task = (async () => {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 12_000)
+      let answer: Pick<EvaSyncQuotaState, 'codexWeeklyPercent'> = {}
       try {
         const storeMod = await import('./store')
-        if (typeof storeMod.readCodexRateLimits !== 'function') {
-          set({ codexLoading: false, codexHostKey: hostKey, codexLoadedAt: Date.now() })
-          return
+        if (typeof storeMod.readCodexRateLimits === 'function') {
+          answer = { codexWeeklyPercent: selectCodexWeeklyRemainingPercent(await storeMod.readCodexRateLimits(controller.signal)) }
         }
-        const windows = await storeMod.readCodexRateLimits(controller.signal)
-        const weekly = selectCodexWeeklyRemainingPercent(windows)
-        set({
-          codexWeeklyPercent: weekly,
-          codexHostKey: hostKey,
-          codexLoadedAt: Date.now(),
-          codexLoading: false,
-        })
       } catch {
-        set({ codexLoading: false, codexHostKey: hostKey, codexLoadedAt: Date.now() })
+        // The last figure of this computer stays.
       } finally {
         clearTimeout(timer)
       }
-    })().finally(() => {
-      if (codexFetchFlight === task) codexFetchFlight = undefined
-    })
-    codexFetchFlight = task
-    return task
+      if (codexFetchFlight !== flight) return
+      codexFetchFlight = undefined
+      set({ codexLoading: false, ...(get().codexHostKey === hostKey ? { ...answer, codexLoadedAt: Date.now() } : {}) })
+    })()
+    return flight.task
   },
 
   setAntigravityUsage(usage, hostKey) {
@@ -132,45 +133,41 @@ const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
     ) {
       return
     }
-    if (antigravityFetchFlight !== undefined) return antigravityFetchFlight
-    const task = (async () => {
-      set({ antigravityLoading: true, antigravityError: undefined })
+    if (antigravityFetchFlight?.hostKey === hostKey) return antigravityFetchFlight.task
+    const flight: Flight = { hostKey, task: Promise.resolve() }
+    antigravityFetchFlight = flight
+    set({
+      antigravityLoading: true,
+      antigravityError: undefined,
+      antigravityHostKey: hostKey,
+      ...(state.antigravityHostKey === hostKey ? {}
+        : { antigravityUsage: undefined, antigravityWeeklyPercent: undefined, antigravity5hPercent: undefined }),
+    })
+    flight.task = (async () => {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 18_000)
+      let answer: Partial<EvaSyncQuotaState> = {}
       try {
         const storeMod = await import('./store')
-        if (typeof storeMod.readAntigravityUsage !== 'function') {
-          set({ antigravityLoading: false, antigravityHostKey: hostKey, antigravityLoadedAt: Date.now() })
-          return
+        if (typeof storeMod.readAntigravityUsage === 'function') {
+          const usage = await storeMod.readAntigravityUsage(controller.signal, force)
+          answer = {
+            antigravityUsage: usage,
+            antigravityWeeklyPercent: selectAntigravityPrimaryWeeklyPercent(usage),
+            antigravity5hPercent: selectAntigravityPrimary5hPercent(usage),
+          }
         }
-        const usage = await storeMod.readAntigravityUsage(controller.signal, force)
-        set({
-          antigravityUsage: usage,
-          antigravityWeeklyPercent: selectAntigravityPrimaryWeeklyPercent(usage),
-          antigravity5hPercent: selectAntigravityPrimary5hPercent(usage),
-          antigravityHostKey: hostKey,
-          antigravityLoadedAt: Date.now(),
-          antigravityLoading: false,
-          antigravityError: undefined,
-        })
       } catch (err) {
         const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code ?? '') : ''
-        set({
-          antigravityLoading: false,
-          antigravityHostKey: hostKey,
-          antigravityLoadedAt: Date.now(),
-          antigravityError: code === 'METHOD_NOT_ALLOWED'
-            ? '请升级该主机上的 EVA Host 插件'
-            : (err instanceof Error ? err.message : '读取失败'),
-        })
+        answer = { antigravityError: code === 'METHOD_NOT_ALLOWED' ? 'hostUpdate' : 'unavailable' }
       } finally {
         clearTimeout(timer)
       }
-    })().finally(() => {
-      if (antigravityFetchFlight === task) antigravityFetchFlight = undefined
-    })
-    antigravityFetchFlight = task
-    return task
+      if (antigravityFetchFlight !== flight) return
+      antigravityFetchFlight = undefined
+      set({ antigravityLoading: false, ...(get().antigravityHostKey === hostKey ? { ...answer, antigravityLoadedAt: Date.now() } : {}) })
+    })()
+    return flight.task
   },
 
   async ensureDeepSeekConfigLoaded() {
@@ -242,7 +239,7 @@ const evaSyncQuotaStore = createStore<EvaSyncQuotaState>((set, get) => ({
         set({
           deepseekLoading: false,
           deepseekLoadedAt: Date.now(),
-          deepseekError: '请检查网络、查询地址和授权',
+          deepseekError: 'unavailable',
         })
       } finally {
         clearTimeout(timer)
@@ -279,74 +276,75 @@ export const useEvaSyncQuotaStore = Object.assign(useEvaSyncQuotaSelector, {
 })
 
 export interface EvaSyncDisplay {
+  /** False while there is nothing to ask: a platform without such a figure, no connection, or no key for the balance. */
+  available: boolean
+  /** Names the figure: a balance, or a weekly limit and the models it is for. */
+  label: string
   syncText: string
   syncPercent?: number
   refresh: () => void
 }
 
+/** An amount with the sign of its currency. */
+export function formatBalance(balance: number, currency: string | undefined): string {
+  return `${currency === 'USD' ? '$' : '¥'}${balance.toFixed(2)}`
+}
+
 /**
- * Provides live EVA `SYNC` percentage readout for the active backend:
- * - `harness` (DeepSeek): balance / 100 as percentage (falls back to `--` if not configured)
- * - `antigravity`: Antigravity Gemini weekly limit remaining percentage
- * - `codex` (and fallback for other host backends): Codex 7-day weekly limit remaining percentage
+ * What is left for a platform. Only three of them can be asked:
+ * - `harness` (DeepSeek): the balance; 100 fill the battery
+ * - `codex`: the weekly limit
+ * - `antigravity`: the weekly limit for the model of the conversation, `null` while that is not known. Without one it
+ *   is the limit of the Gemini models.
+ *
+ * All others have limits of their own that nobody reports, so they never show a figure of these three.
  */
-export function useEvaSyncDisplay(backend?: AgentBackend): EvaSyncDisplay {
+export function useEvaSyncDisplay(backend?: AgentBackend, model?: string | null): EvaSyncDisplay {
   const connected = useAppStore(state => state.connection?.phase === 'connected')
   const codexAvailable = useAppStore(state => state.codexAvailable === true)
   const antigravityAvailable = useAppStore(state => state.antigravityAvailable === true)
-  const deviceId = useAppStore(state => state.selectedDevice?.deviceId)
+  const hostKey = useAppStore(state => state.selectedDevice?.deviceId) ?? 'default'
 
   const codexWeeklyPercent = useEvaSyncQuotaStore(state => state.codexWeeklyPercent)
   const codexHostKey = useEvaSyncQuotaStore(state => state.codexHostKey)
-  const antigravityWeeklyPercent = useEvaSyncQuotaStore(state => state.antigravityWeeklyPercent)
+  const antigravityUsage = useEvaSyncQuotaStore(state => state.antigravityUsage)
   const antigravityHostKey = useEvaSyncQuotaStore(state => state.antigravityHostKey)
   const deepseekPercent = useEvaSyncQuotaStore(state => state.deepseekPercent)
+  const deepseekBalance = useEvaSyncQuotaStore(state => state.deepseekBalance)
+  const deepseekCurrency = useEvaSyncQuotaStore(state => state.deepseekCurrency)
   const deepseekConfigLoaded = useEvaSyncQuotaStore(state => state.deepseekConfigLoaded)
   const deepseekConfigured = useEvaSyncQuotaStore(state => state.deepseekConfig !== undefined)
 
-  const isHarness = backend === 'harness'
-  const isAntigravity = backend === 'antigravity' || (!isHarness && !codexAvailable && antigravityAvailable)
-  const hostKey = deviceId ?? 'default'
+  const source = backend === 'harness' ? 'balance'
+    : backend === 'codex' && connected && codexAvailable ? 'codex'
+      : backend === 'antigravity' && connected && antigravityAvailable ? 'antigravity'
+        : undefined
 
-  useEffect(() => {
-    if (isHarness) {
-      void evaSyncQuotaStore.getState().refreshDeepSeekBalance(false)
-      return
-    }
-    if (isAntigravity) {
-      if (connected && antigravityAvailable) {
-        void evaSyncQuotaStore.getState().refreshAntigravityQuota(hostKey, false)
-      }
-      return
-    }
-    if (connected && codexAvailable) {
-      void evaSyncQuotaStore.getState().refreshCodexQuota(hostKey, false)
-    }
-  }, [isHarness, isAntigravity, connected, codexAvailable, antigravityAvailable, hostKey, deepseekConfigLoaded, deepseekConfigured])
+  const load = useCallback((force: boolean) => {
+    const quota = evaSyncQuotaStore.getState()
+    if (source === 'balance') void quota.refreshDeepSeekBalance(force)
+    if (source === 'codex') void quota.refreshCodexQuota(hostKey, force)
+    if (source === 'antigravity') void quota.refreshAntigravityQuota(hostKey, force)
+  }, [source, hostKey])
+  useEffect(() => load(false), [load, deepseekConfigLoaded, deepseekConfigured])
+  const refresh = useCallback(() => load(true), [load])
 
-  const refresh = useCallback(() => {
-    if (isHarness) {
-      void evaSyncQuotaStore.getState().refreshDeepSeekBalance(true)
-      return
+  if (source === 'balance') {
+    return {
+      available: deepseekConfigured,
+      label: strings.quota.balance,
+      syncText: deepseekBalance === undefined ? formatSyncPercent(undefined) : formatBalance(deepseekBalance, deepseekCurrency),
+      syncPercent: deepseekPercent,
+      refresh,
     }
-    if (isAntigravity) {
-      if (connected && antigravityAvailable) {
-        void evaSyncQuotaStore.getState().refreshAntigravityQuota(hostKey, true)
-      }
-      return
-    }
-    if (connected && codexAvailable) {
-      void evaSyncQuotaStore.getState().refreshCodexQuota(hostKey, true)
-    }
-  }, [isHarness, isAntigravity, connected, codexAvailable, antigravityAvailable, hostKey])
-
-  const syncPercent = isHarness
-    ? deepseekPercent
-    : isAntigravity
-      ? (connected && antigravityAvailable && antigravityHostKey === hostKey ? antigravityWeeklyPercent : undefined)
-      : (connected && codexAvailable && (codexHostKey === undefined || codexHostKey === hostKey) ? codexWeeklyPercent : undefined)
-
+  }
+  const usage = source === 'antigravity' && antigravityHostKey === hostKey && model !== null ? antigravityUsage : undefined
+  const group = selectAntigravityGroup(usage, model ?? undefined)
+  const syncPercent = source === 'codex' && codexHostKey === hostKey ? codexWeeklyPercent
+    : selectAntigravityPrimaryWeeklyPercent(usage, model ?? undefined)
   return {
+    available: source !== undefined,
+    label: group === undefined ? strings.quota.weekly : `${formatAntigravityGroupTitle(group.name)} · ${strings.quota.weekly}`,
     syncText: formatSyncPercent(syncPercent),
     syncPercent,
     refresh,

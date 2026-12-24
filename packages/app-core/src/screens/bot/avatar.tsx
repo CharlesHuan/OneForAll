@@ -1,11 +1,12 @@
 import { useId, useState } from 'react'
-import { Image, StyleSheet, View } from 'react-native'
-import { Star } from 'lucide-react-native'
+import { Image, StyleSheet } from 'react-native'
+import { Star } from '../../ui/icons'
 import Svg, { Defs, G, LinearGradient, Mask, Path, Rect, Stop } from 'react-native-svg'
 import type { BotEntry } from '../../services/bot-catalog'
 import { useTheme } from '../../ui/theme-context'
 import { badgeOf, BotAgentAvatar, engineOfModel } from './agent-badge'
 import { avatarCharacterOf, resolveAvatarColor, resolveAvatarFill, resolveAvatarShape } from './avatar-look'
+import { View } from '../../ui/pixel'
 
 // Static native rendering of DeepSeek-Bot v0.2.0–v0.4.1 characters and local-agent marks (Apache-2.0).
 // Attribution and upstream license are retained in assets/.
@@ -112,7 +113,7 @@ const badgeStyles = StyleSheet.create({
     position: 'absolute',
     right: -1,
     bottom: -1,
-    backgroundColor: '#F5A623',
+    backgroundColor: '#0078D4',
     alignItems: 'center',
     justifyContent: 'center',
   },

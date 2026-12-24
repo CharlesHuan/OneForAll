@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Image, Modal, StyleSheet, Text } from 'react-native'
 import { strings } from '../locales/i18n'
 import type { ChatImage } from '../types'
 import { chatImageError } from '../services/chat-image-error'
 import type { ChatImageLoader } from '../services/chat-image-loader'
 import { validatedImageDataUri } from '../services/chat-image-loader'
 import { useTheme } from './theme-context'
+import { ActivityIndicator, Pressable, View } from './pixel'
 
 const imageLoaderContext = createContext<ChatImageLoader | undefined>(undefined)
 export const ChatImageProvider = imageLoaderContext.Provider
@@ -65,7 +66,7 @@ export function ChatImageView({ image, remoteSource = false }: { image: ChatImag
 }
 
 const styles = StyleSheet.create({
-  frame: { width: 220, height: 160, borderRadius: 8, overflow: 'hidden' },
+  frame: { width: 220, height: 160, borderRadius: 3, overflow: 'hidden' },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 12, gap: 8 },
   errorText: { fontSize: 12, lineHeight: 16, textAlign: 'center' },
   backdrop: { flex: 1, backgroundColor: '#000', paddingTop: 52, paddingBottom: 24 },

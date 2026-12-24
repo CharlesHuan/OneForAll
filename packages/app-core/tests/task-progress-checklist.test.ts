@@ -50,11 +50,12 @@ vi.mock('react-native-svg', () => {
   }
 })
 
-vi.mock('lucide-react-native', () => {
+vi.mock('../src/ui/icons', () => {
   const React = require('react')
   return {
     ChevronDown: (props: any) => React.createElement('ChevronDown', props),
     ChevronUp: (props: any) => React.createElement('ChevronUp', props),
+    ListChecks: (props: any) => React.createElement('ListChecks', props),
   }
 })
 
@@ -134,45 +135,15 @@ describe('Task Progress Checklist (任务进度清单)', () => {
       expect(taskStatusLabel('pending', copy)).toBe(copy.pending)
     })
   })
-  describe('TaskStatusGlyph 状态指示几何与色彩', () => {
-    it('renders hollow circle for pending state (空心圆表示待执行)', () => {
-      const element = renderGlyph({ status: 'pending', colors: MOCK_THEME_COLORS as any })
-      expect(element.props.testID).toBe('glyph-pending')
-      const svg = element.props.children
-      expect(svg).toBeTruthy()
-      const circle = svg.props.children
-      expect(circle).toBeTruthy()
-      expect(circle.props.stroke).toBe(MOCK_THEME_COLORS.muted)
-      expect(circle.props.fill).toBe('none')
-    })
-
-    it('renders blue circle with spinner for in_progress state (蓝色圆圈表示正在执行)', () => {
-      const element = renderGlyph({ status: 'in_progress', colors: MOCK_THEME_COLORS as any })
-      expect(element.props.testID).toBe('glyph-in-progress')
-      const svg = element.props.children
-      expect(svg).toBeTruthy()
-      const children = Array.isArray(svg.props.children) ? svg.props.children : [svg.props.children]
-      const circle1 = children[0]
-      const circle2 = children[1]
-      expect(circle1.props.stroke).toBe(MOCK_THEME_COLORS.primary)
-      expect(circle2.props.stroke).toBe(MOCK_THEME_COLORS.primary)
-      expect(circle2.props.strokeDasharray).toBe('10 30')
-    })
-
-    it('renders green checkmark badge for completed state (完成后通常显示勾选)', () => {
-      const element = renderGlyph({ status: 'completed', colors: MOCK_THEME_COLORS as any })
-      expect(element.props.testID).toBe('glyph-completed')
-      const svg = element.props.children
-      expect(svg).toBeTruthy()
-      const children = Array.isArray(svg.props.children) ? svg.props.children : [svg.props.children]
-      const circle = children[0]
-      const path = children[1]
-      expect(circle.props.fill).toBe(MOCK_THEME_COLORS.success)
-      expect(path.props.stroke).toBe('#FFFFFF')
-
-      const darkElement = renderGlyph({ status: 'completed', colors: { ...MOCK_THEME_COLORS, onSuccess: '#1A2818', white: '#FFFFFF' } as any })
-      const darkPath = darkElement.props.children.props.children[1]
-      expect(darkPath.props.stroke).toBe('#1A2818')
+  describe('TaskStatusGlyph', () => {
+    it.each([
+      ['pending', 'idle', 'glyph-pending'],
+      ['in_progress', 'busy', 'glyph-in-progress'],
+      ['completed', 'done', 'glyph-completed'],
+    ] as const)('shows a %s step as %s', (status, state, testID) => {
+      const element = renderGlyph({ status, colors: MOCK_THEME_COLORS as any })
+      expect(element.props.testID).toBe(testID)
+      expect(element.props.state).toBe(state)
     })
   })
 

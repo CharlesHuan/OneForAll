@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
-import { ChevronDown, ChevronUp, Flag, Layers, PauseCircle, Users, X } from 'lucide-react-native'
+import { Modal, ScrollView, StyleSheet, Text, useWindowDimensions } from 'react-native'
+import { ChevronDown, ChevronUp, Flag, Layers, PauseCircle, Users, X } from '../../ui/icons'
 import type { RemoteGatewayStream } from '@dsh-remote/client-core'
 import type { BackgroundJob } from '../../services/session-tools'
 import type { RemoteSession, TeamMemberSnapshot, TeamTaskSnapshot } from '../../types'
@@ -15,6 +15,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { formatTaskProgress, TaskProgressChecklist, TaskStatusGlyph } from './task-progress-checklist'
 import { BackgroundJobsCard, JobStatusGlyph, formatJobStats } from './background-jobs-card'
 import { AgentStatusGlyph, AgentTeamCard, SubagentsCard, formatSubagentStats, formatTeamStats } from './agents'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 type Todo = { content: string; status: 'pending' | 'in_progress' | 'completed' }
@@ -534,15 +536,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingVertical: 5,
     ...continuousRadius(radius.pill),
     backgroundColor: colors.surfaceMuted ?? colors.card,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     borderColor: colors.separator,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   pillActive: {
-    backgroundColor: colors.primarySoft,
-    borderColor: colors.primary,
+    backgroundColor: colors.button,
+    borderColor: colors.frame,
   },
   pillText: {
     ...typography.caption,
@@ -550,7 +552,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: '600',
   },
   pillTextActive: {
-    color: colors.primary,
+    color: colors.ink,
   },
   pillBadge: {
     ...typography.caption,
@@ -558,7 +560,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   pillBadgeActive: {
-    color: colors.primary,
+    color: colors.ink,
     fontWeight: '600',
   },
   sheetBody: {
@@ -621,15 +623,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   title: { ...typography.smallStrong, color: colors.ink, flexShrink: 1 },
   summary: { ...typography.small, color: colors.ink, flex: 1 },
   status: { ...typography.caption, color: colors.muted, fontVariant: ['tabular-nums'] },
-  inlineTrack: { width: 28, height: 3, borderRadius: 2, backgroundColor: colors.surfaceStrong },
+  inlineTrack: { width: 28, height: 3, borderRadius: 1, backgroundColor: colors.surfaceStrong },
   details: { maxHeight: 160, paddingHorizontal: spacing.sm, marginBottom: spacing.xs },
   jobs: { maxHeight: 220 },
   todo: { flexDirection: 'row', gap: spacing.xs, paddingVertical: spacing.xs, alignItems: 'flex-start' },
   todoText: { ...typography.small, color: colors.ink, flex: 1 },
   detailText: { ...typography.small, color: colors.ink, paddingBottom: spacing.xs },
   muted: { ...typography.caption, color: colors.muted },
-  progressTrack: { height: 3, backgroundColor: colors.surfaceStrong, marginHorizontal: spacing.sm, marginBottom: spacing.xs, borderRadius: 2 },
-  progressFill: { height: 3, backgroundColor: colors.primary, borderRadius: 2 },
+  progressTrack: { height: 3, backgroundColor: colors.surfaceStrong, marginHorizontal: spacing.sm, marginBottom: spacing.xs, borderRadius: 1 },
+  progressFill: { height: 3, backgroundColor: colors.brand, borderRadius: 1 },
   progressComplete: { backgroundColor: colors.success },
   jobHeader: { minHeight: 48, padding: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   jobCopy: { flex: 1, gap: spacing.xxs },

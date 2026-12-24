@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Animated, Easing, Modal, Platform, StyleSheet, Text } from 'react-native'
 import { nextSheetPhase, type SheetPhase } from '../../ui/motion'
-import { androidRipple, continuousRadius, elevationStyle } from '../../ui/platform-style'
-import { radius } from '../../ui/theme'
+import { PixelFrame, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { useThemedStyles } from '../../ui/use-themed-styles'
@@ -10,7 +10,7 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 export interface ConfirmDialogButton {
   label: string
   onPress?: () => void
-  /** Destructive actions render as a filled red pill; cancel renders neutral. */
+  /** Destructive actions render in red; cancel renders neutral. */
   danger?: boolean
   role?: 'cancel' | 'default' | 'destructive'
 }
@@ -98,10 +98,6 @@ export function ConfirmDialog({
   // `pendingRef` when `!visible` — on iOS a valid action tap has already
   // flipped `visible` to false and is waiting for `Modal.onDismiss`.
   const modalVisible = isAndroid ? phase !== 'unmounted' : visible
-  // Android elevation shadows render at full strength regardless of the view's
-  // animated opacity, so the card's square shadow would pop in before the card
-  // fades in and linger after it fades out. Only draw elevation while fully shown.
-  const hideAndroidShadow = isAndroid && phase !== 'open'
   return (
     <Modal
       transparent
@@ -128,7 +124,8 @@ export function ConfirmDialog({
           }}
           accessibilityLabel={title}
         />
-        <View style={[styles.card, hideAndroidShadow ? styles.cardShadowless : null]} accessibilityViewIsModal>
+        <View style={styles.card} accessibilityViewIsModal>
+          <PixelFrame fill={colors.surface} line={colors.frame} steps={2} />
           <Text style={styles.title}>{title}</Text>
           {message ? <Text style={styles.message}>{message}</Text> : null}
           <View style={styles.buttons}>
@@ -144,23 +141,19 @@ export function ConfirmDialog({
                   key={button.label}
                   accessibilityRole="button"
                   accessibilityLabel={button.label}
-                  android_ripple={androidRipple(colors)}
                   onPress={() => {
                     if (!visible) return
                     pendingRef.current = button.onPress
                     onClose('action')
                     if (Platform.OS !== 'ios') runPending()
                   }}
-                  style={({ pressed }) => [
-                    styles.button,
-                    role === 'destructive'
-                      ? styles.buttonDanger
-                      : role === 'cancel'
-                        ? styles.buttonCancel
-                        : styles.buttonDefault,
-                    pressed && styles.buttonPressed,
-                  ]}
+                  style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
                 >
+                  {role === 'destructive'
+                    ? <PixelFrame fill={colors.dangerSoft} line={colors.danger} />
+                    : role === 'cancel'
+                      ? <PixelFrame fill={colors.button} line={colors.frame} edge={colors.buttonEdge} />
+                      : <PixelFrame fill={colors.brand} line={colors.brandFrame} edge={colors.brandEdge} />}
                   <Text
                     numberOfLines={1}
                     style={[
@@ -196,14 +189,9 @@ const createStyles = (colors: ThemeColors) =>
     card: {
       width: '100%',
       maxWidth: 340,
-      ...continuousRadius(radius.xl),
-      backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
       paddingHorizontal: 20,
       paddingTop: 20,
-      paddingBottom: 16,
-      ...elevationStyle(colors, 3),
+      paddingBottom: 18,
     },
     title: {
       fontSize: 17,
@@ -223,19 +211,10 @@ const createStyles = (colors: ThemeColors) =>
       marginTop: 18,
     },
     button: {
-      ...continuousRadius(14),
-      minHeight: 40,
+      minHeight: 44,
       paddingHorizontal: 16,
+      paddingBottom: UNIT,
       justifyContent: 'center',
-    },
-    buttonCancel: {
-      backgroundColor: colors.surfaceMuted ?? colors.surfaceStrong,
-    },
-    buttonDefault: {
-      backgroundColor: colors.primarySoft,
-    },
-    buttonDanger: {
-      backgroundColor: colors.dangerSoft,
     },
     buttonPressed: {
       opacity: 0.7,
@@ -248,12 +227,9 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.ink,
     },
     buttonLabelDefault: {
-      color: colors.primary,
+      color: colors.onPrimary,
     },
     buttonLabelDanger: {
       color: colors.danger,
-    },
-    cardShadowless: {
-      elevation: 0,
     },
   })

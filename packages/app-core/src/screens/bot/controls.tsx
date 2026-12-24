@@ -1,11 +1,12 @@
-import { Check, ChevronRight, Circle, Square, type LucideIcon } from 'lucide-react-native'
-import { Pressable, Text, View } from 'react-native'
+import { Check, ChevronRight, Circle, Square, type PixelIcon } from '../../ui/icons'
+import { Text } from 'react-native'
 import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createBotStyles } from './styles'
+import { Pressable, View } from '../../ui/pixel'
 
 export function BotAction({ label, icon: Icon, disabled = false, danger = false, navigate = false, onPress }: {
-  label: string; icon: LucideIcon; disabled?: boolean; danger?: boolean; navigate?: boolean; onPress: () => void
+  label: string; icon: PixelIcon; disabled?: boolean; danger?: boolean; navigate?: boolean; onPress: () => void
 }) {
   const styles = useThemedStyles(createBotStyles)
   const { colors } = useTheme()

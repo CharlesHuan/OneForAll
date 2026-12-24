@@ -1,21 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Image,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   Share,
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
 } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { type File as LocalFile, Paths } from 'expo-file-system'
 import * as FileSystem from 'expo-file-system/legacy'
-import { ChevronLeft, Copy, Download, ExternalLink, MoreHorizontal, RefreshCw, Share as ShareIcon, X } from 'lucide-react-native'
+import { ChevronLeft, Copy, Download, ExternalLink, MoreHorizontal, RefreshCw, Share as ShareIcon, X } from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings as t } from '../locales/i18n'
 import { isMessageFilePath, formatSubmittedFileSize } from './chat/submitted-files'
@@ -33,12 +30,14 @@ import {
 
 export { safeOpenMimeType, sanitizeOpenFileName }
 import { requireSessionTools } from '../state/store'
-import { BlurHeaderFrame, Button, IconButton, TopBar } from '../ui/components'
+import { HeaderFrame, Button, IconButton, TopBar } from '../ui/components'
 import { DshFileTypeIcon } from '../ui/dsh-icons'
 import { MarkdownLinkProvider, NativeMarkdown } from '../ui/markdown'
 import { continuousRadius, elevationStyle, monoFontFamily } from '../ui/platform-style'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const NOTICE_DISMISS_MS = 2500
 const OPEN_CACHE_PREFIX = 'workspace-open-'
@@ -303,7 +302,7 @@ export function WorkspaceFileViewer({
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <BlurHeaderFrame header={headerBar}>
+      <HeaderFrame header={headerBar}>
         {headerHeight => (
           <View style={styles.body}>
             {loading && (
@@ -415,7 +414,7 @@ export function WorkspaceFileViewer({
             )}
           </View>
         )}
-      </BlurHeaderFrame>
+      </HeaderFrame>
 
       {(openProgress || openError || store.get()) && (
         <View style={{ paddingBottom: insets.bottom }}>
@@ -669,7 +668,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
     paddingTop: spacing.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: UNIT,
   },
   imageStage: {
     flex: 1,
@@ -699,8 +698,8 @@ const styles = StyleSheet.create({
   },
   menuCard: {
     position: 'absolute',
-    borderWidth: StyleSheet.hairlineWidth,
-    ...continuousRadius(18),
+    borderWidth: UNIT,
+    ...continuousRadius(radius.lg),
     paddingVertical: spacing.xs,
     overflow: 'hidden',
   },
@@ -714,7 +713,7 @@ const styles = StyleSheet.create({
   menuFileIconBox: {
     width: 38,
     height: 38,
-    borderRadius: 9,
+    borderRadius: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -730,7 +729,7 @@ const styles = StyleSheet.create({
     ...type.caption,
   },
   menuDivider: {
-    height: StyleSheet.hairlineWidth,
+    height: UNIT,
     marginVertical: spacing.xxs,
   },
   menuRow: {

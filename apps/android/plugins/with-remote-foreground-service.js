@@ -343,14 +343,14 @@ function withRemoteForegroundService(config) {
     return config
   })
 
-  // Expo renders the square artwork at every density. Keep the ears and the
-  // OFA lettering inside Android's 66 dp safe circle on the 108 dp canvas.
+  // The margin is part of the picture: it is the whole 108 dp canvas, with the hamster and the OFA
+  // lettering inside Android's 66 dp safe circle.
   config = withFinalizedMod(config, ['android', async config => {
     const icons = path.join(config.modRequest.platformProjectRoot, 'app/src/main/res/mipmap-anydpi-v26')
     const launcher = `<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/iconBackground"/>
-    <foreground><inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="23%"/></foreground>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
     <monochrome><inset android:drawable="@drawable/ic_stat_eva" android:inset="24%"/></monochrome>
 </adaptive-icon>
 `

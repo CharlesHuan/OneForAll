@@ -1,5 +1,5 @@
-import { Check, X } from 'lucide-react-native'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { Check, X } from '../../ui/icons'
+import { ScrollView, Text } from 'react-native'
 import { strings } from '../../locales/i18n'
 import type { ModelCatalogModel, ModelSelection } from '../../types'
 import { IconButton } from '../../ui/components'
@@ -8,6 +8,7 @@ import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { usePickerListMaxHeight } from './modal'
 import { createStyles } from './styles'
+import { Pressable, View } from '../../ui/pixel'
 
 export function CodexSpeedPicker({ visible, model, current, supported, onClose, onPick }: {
   visible: boolean

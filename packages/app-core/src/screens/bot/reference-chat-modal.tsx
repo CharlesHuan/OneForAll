@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Modal, ScrollView, StyleSheet, Text, TextInput } from 'react-native'
 import * as Haptics from 'expo-haptics'
-import { CalendarDays, ImagePlus, MessageCircle, MessageSquare, Paperclip, Search, X } from 'lucide-react-native'
+import { CalendarDays, ImagePlus, MessageCircle, MessageSquare, Paperclip, Search, X } from '../../ui/icons'
 import { strings } from '../../locales/i18n'
 import type { BotState } from '../../services/bot-catalog'
 import { useAppStore } from '../../state/store'
@@ -16,6 +16,8 @@ import { ModalSurface } from '../chat/modal'
 import { relativeTime } from '../chat/presentation'
 import { buildReferenceChatGroups, type ReferenceChatCandidate } from './at-menu'
 import { BotAvatar } from './avatar'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export function BotPlusMenuModal({
   visible,
@@ -405,7 +407,7 @@ function createStyles(colors: ThemeColors) {
       minHeight: 54,
     },
     rowDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     rowPressed: {
@@ -478,8 +480,8 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 5,
       borderRadius: radius.pill,
       backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.primary,
+      borderWidth: UNIT,
+      borderColor: colors.brandLine,
     },
     referencePillText: {
       ...type.smallStrong,

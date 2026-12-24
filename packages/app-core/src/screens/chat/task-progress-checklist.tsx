@@ -1,22 +1,19 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useMemo, useState } from 'react'
 import {
-  Animated,
-  Easing,
-  Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
 } from 'react-native'
-import Svg, { Circle, Path } from 'react-native-svg'
-import { ChevronDown, ChevronUp } from 'lucide-react-native'
+import { ChevronDown, ChevronUp } from '../../ui/icons'
 import { IconChecklistOutline } from '../../ui/dsh-icons'
 import { strings } from '../../locales/i18n'
 import { radius, spacing, type as typography, type ThemeColors } from '../../ui/theme'
 import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
+import { Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
+import { StatusMark } from '../../ui/status-mark'
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 
@@ -75,89 +72,15 @@ export interface TaskProgressChecklistProps {
   testID?: string
 }
 
-/**
- * Task status glyph matching DeepSeek Harness StateDot appearance="step":
- * - pending: hollow circle (空心圆)
- * - in_progress: blue circle with animated rotating spinner (蓝色圆圈)
- * - completed: green circular badge with checkmark (完成后显示勾选)
- */
-export const TaskStatusGlyph = memo(function TaskStatusGlyph({
-  status,
-  colors,
-  size = 16,
-}: {
-  status: TodoStatus
-  colors: ThemeColors
-  size?: number
-}) {
-  const spinAnim = useRef(new Animated.Value(0)).current
+const TASK_MARKS = {
+  pending: ['idle', 'glyph-pending'],
+  in_progress: ['busy', 'glyph-in-progress'],
+  completed: ['done', 'glyph-completed'],
+} as const
 
-  useEffect(() => {
-    if (status !== 'in_progress') return
-    const animation = Animated.loop(
-      Animated.timing(spinAnim, {
-        toValue: 1,
-        duration: 1500,
-        easing: Easing.linear,
-        useNativeDriver: Platform.OS !== 'web',
-        isInteraction: false,
-      }),
-    )
-    animation.start()
-    return () => animation.stop()
-  }, [status, spinAnim])
-
-  if (status === 'completed') {
-    return (
-      <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID="glyph-completed">
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="7" fill={colors.success} />
-          <Path
-            d="M4.5 8.2L6.8 10.5L11.5 5.5"
-            stroke={colors.onSuccess ?? colors.white ?? '#FFFFFF'}
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </Svg>
-      </View>
-    )
-  }
-
-  if (status === 'in_progress') {
-    const spin = spinAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0deg', '360deg'],
-    })
-    return (
-      <Animated.View
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: spin }] }}
-        testID="glyph-in-progress"
-      >
-        <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-          <Circle cx="8" cy="8" r="6" stroke={colors.primary} strokeWidth={1.8} opacity={0.25} />
-          <Circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke={colors.primary}
-            strokeWidth={1.8}
-            strokeDasharray="10 30"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </Animated.View>
-    )
-  }
-
-  // pending: hollow circle
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} testID="glyph-pending">
-      <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-        <Circle cx="8" cy="8" r="6" stroke={colors.muted} strokeWidth={1.5} fill="none" />
-      </Svg>
-    </View>
-  )
+export const TaskStatusGlyph = memo(function TaskStatusGlyph({ status, colors, size }: { status: TodoStatus; colors: ThemeColors; size?: number }) {
+  const [state, testID] = TASK_MARKS[status]
+  return <StatusMark state={state} colors={colors} size={size} testID={testID} />
 })
 
 /**
@@ -319,7 +242,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.xs,
     },
     divider: {
-      height: StyleSheet.hairlineWidth,
+      height: UNIT,
       backgroundColor: colors.separator,
       marginHorizontal: spacing.sm,
       marginBottom: spacing.xs,

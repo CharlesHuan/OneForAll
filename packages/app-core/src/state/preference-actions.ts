@@ -98,9 +98,7 @@ export function createPreferenceActions({ set, get, runtime }: SessionAccess): P
       await saveThemePreference(themePreference)
       const evaTheme: EvaThemePreference = themePreference === 'light'
         ? 'evaUnit00Light'
-        : themePreference === 'dark'
-          ? (get().evaTheme === 'evaUnit02Red' ? 'evaUnit02Red' : 'evaUnit01')
-          : 'system'
+        : themePreference === 'dark' ? 'evaUnit01' : 'system'
       if (typeof saveEvaTheme === 'function') await saveEvaTheme(evaTheme)
       set({ themePreference, evaTheme })
     },

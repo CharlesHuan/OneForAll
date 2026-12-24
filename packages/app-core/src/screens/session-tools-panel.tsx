@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
-import { Folder, GitCompareArrows, Terminal } from 'lucide-react-native'
+import { Modal, StyleSheet, Text } from 'react-native'
+import { Folder, GitCompareArrows, Terminal } from '../ui/icons'
 import { strings as t } from '../locales/i18n'
 import { KeyboardInset } from '../ui/keyboard-inset'
 import { radius, spacing, type } from '../ui/theme'
@@ -8,6 +8,8 @@ import { useTheme } from '../ui/theme-context'
 import { TerminalPanel } from './terminal-panel'
 import { WorkspaceChangesPanel } from './workspace-changes-panel'
 import { WorkspaceFilesPanel } from './workspace-files-panel'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export type SessionToolsMode = 'files' | 'changes' | 'terminal'
 
@@ -128,8 +130,8 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   tabBarWrap: {
     paddingHorizontal: spacing.md,
-    paddingBottom: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: spacing.xs,
+    borderBottomWidth: UNIT,
   },
   tabTrack: {
     flexDirection: 'row',
@@ -149,7 +151,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xs,
   },
   tabItemSelected: {
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
   },
   tabPressed: {
     opacity: 0.72,

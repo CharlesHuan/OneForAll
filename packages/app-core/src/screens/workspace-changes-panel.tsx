@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { FlatList, ScrollView, StyleSheet, Text } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -14,7 +14,7 @@ import {
   RefreshCw,
   TextWrap,
   X,
-} from 'lucide-react-native'
+} from '../ui/icons'
 import type {
   WorkspaceGitDiffResult,
   WorkspaceGitFileEntry,
@@ -36,12 +36,14 @@ import { strings as t, getActiveLanguage } from '../locales/i18n'
 import { reviewEvidence } from '../lib/handoff-context'
 import { useAppStore } from '../state/store'
 import { fetchWorkspaceGitDiff, fetchWorkspaceGitStatus } from '../services/workspace-git'
-import { BlurHeaderFrame, Button, IconButton, TopBar } from '../ui/components'
+import { HeaderFrame, Button, IconButton, TopBar } from '../ui/components'
 import { monoFontFamily } from '../ui/platform-style'
 import { useResponsiveLayout } from '../ui/responsive'
 import { floatingShadow, radius, spacing, type, type ThemeColors } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { sessionToolsError } from './session-tools-error'
+import { ActivityIndicator, Pressable, TextInput, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export interface WorkspaceChangesPanelProps {
   sessionId: string
@@ -477,7 +479,7 @@ export function WorkspaceChangesPanel({
   const diffDeletions = diffResult?.deletions ?? selectedFile?.deletions
 
   return (
-    <BlurHeaderFrame
+    <HeaderFrame
       inset
       header={
         <View>
@@ -505,7 +507,7 @@ export function WorkspaceChangesPanel({
               <View style={[styles.summaryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <View style={styles.summaryTopRow}>
                   <View style={styles.branchRow}>
-                    <GitBranch size={15} color={colors.primary} />
+                    <GitBranch size={15} color={colors.ink} />
                     <Text style={[styles.branchText, { color: colors.ink }]} numberOfLines={1} ellipsizeMode="tail">
                       {status.branch ?? status.headShortSha ?? 'HEAD'}
                     </Text>
@@ -523,7 +525,7 @@ export function WorkspaceChangesPanel({
               <View style={styles.scopeBar}>
                 {(['worktree', 'session', 'reply'] as const).map((kind, index) => (
                   <Pressable key={kind} accessibilityRole="button" accessibilityState={{selected: review === kind}}
-                    onPress={() => setReview(kind)} style={[styles.scopePill, {backgroundColor: review === kind ? colors.primarySoft : colors.surfaceStrong}]}>
+                    onPress={() => setReview(kind)} style={[styles.scopePill, review === kind ? { backgroundColor: colors.primarySoft, borderColor: colors.brandLine } : { backgroundColor: colors.surfaceStrong, borderColor: 'transparent' }]}>
                     <Text style={[styles.scopePillText, {color: review === kind ? colors.primary : colors.muted}]}>
                       {(zh ? ['工作区', '本次会话', '最近一轮'] : ['Workspace', 'Session', 'Last turn'])[index]}
                     </Text>
@@ -548,7 +550,7 @@ export function WorkspaceChangesPanel({
                       style={({ pressed }) => [
                         styles.scopePill,
                         active
-                          ? { backgroundColor: colors.primarySoft, borderColor: colors.primary }
+                          ? { backgroundColor: colors.primarySoft, borderColor: colors.brandLine }
                           : { backgroundColor: colors.surfaceStrong, borderColor: 'transparent' },
                         pressed && styles.pressed,
                       ]}
@@ -569,7 +571,7 @@ export function WorkspaceChangesPanel({
 
               {status.truncated && (
                 <View style={[styles.banner, { backgroundColor: colors.warningSoft }]}>
-                  <Text style={[styles.bannerText, { color: colors.warning }]}>{t.tools.changesTruncated}</Text>
+                  <Text style={[styles.bannerText, { color: colors.ink }]}>{t.tools.changesTruncated}</Text>
                 </View>
               )}
             </View>
@@ -682,7 +684,7 @@ export function WorkspaceChangesPanel({
                   onPress={() => onQuoteToComposer(formatDiffReference(selectedFile.path))}
                   style={({ pressed }) => [
                     styles.toolbarPill,
-                    { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+                    { backgroundColor: colors.primarySoft, borderColor: colors.brandLine },
                     pressed && styles.pressed,
                   ]}
                 >
@@ -725,7 +727,7 @@ export function WorkspaceChangesPanel({
             >
               {diffResult.truncated && (
                 <View style={[styles.banner, { backgroundColor: colors.warningSoft }]}>
-                  <Text style={[styles.bannerText, { color: colors.warning }]}>{t.tools.changesDiffTruncated}</Text>
+                  <Text style={[styles.bannerText, { color: colors.ink }]}>{t.tools.changesDiffTruncated}</Text>
                 </View>
               )}
 
@@ -787,7 +789,7 @@ export function WorkspaceChangesPanel({
                               onPress={() => onQuoteToComposer(formatDiffReference(selectedFile.path, hunkRange))}
                               style={({ pressed }) => [
                                 styles.hunkQuoteButton,
-                                { backgroundColor: colors.primary },
+                                { backgroundColor: colors.brand },
                                 pressed && styles.pressed,
                               ]}
                             >
@@ -865,7 +867,7 @@ export function WorkspaceChangesPanel({
                   onPress={quoteSelection}
                   style={({ pressed }) => [
                     styles.selectionQuoteButton,
-                    { backgroundColor: colors.primary },
+                    { backgroundColor: colors.brand },
                     pressed && styles.pressed,
                   ]}
                 >
@@ -879,7 +881,7 @@ export function WorkspaceChangesPanel({
           )}
         </View>
       )}
-    </BlurHeaderFrame>
+    </HeaderFrame>
   )
 }
 
@@ -890,11 +892,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.sm,
     paddingBottom: spacing.sm,
     gap: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: UNIT,
   },
   summaryCard: {
     borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     padding: spacing.sm,
     gap: spacing.xxs,
   },
@@ -967,12 +969,12 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: UNIT,
   },
   statusBadge: {
     width: 24,
     height: 24,
-    borderRadius: 6,
+    borderRadius: 3,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -998,7 +1000,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   stagedTag: {
-    borderRadius: 4,
+    borderRadius: 1,
     paddingHorizontal: 5,
     paddingVertical: 1,
     flexShrink: 0,
@@ -1032,7 +1034,7 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   binTag: {
-    borderRadius: 4,
+    borderRadius: 1,
     paddingHorizontal: 6,
     paddingVertical: 2,
   },
@@ -1078,7 +1080,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
     gap: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: UNIT,
   },
   diffToolbarTop: {
     flexDirection: 'row',
@@ -1110,7 +1112,7 @@ const styles = StyleSheet.create({
     height: 30,
     paddingHorizontal: 10,
     borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1129,7 +1131,7 @@ const styles = StyleSheet.create({
   },
   hunkCard: {
     borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     overflow: 'hidden',
   },
   hunkHeader: {
@@ -1139,7 +1141,7 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: UNIT,
   },
   hunkHeaderMeta: {
     flex: 1,
@@ -1238,7 +1240,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: UNIT,
     paddingHorizontal: spacing.md,
     paddingTop: spacing.xs,
     gap: spacing.xs,

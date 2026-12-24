@@ -80,11 +80,18 @@ function Get-KitHash([string]$File) {
 }
 function New-ApplicationIcon([string]$Destination) {
     # Windows Vista+ accepts PNG frames in ICO. Scale each one directly from
-    # the transparent master, including the common fractional DPI sizes.
+    # the transparent master, including the common fractional DPI sizes. The
+    # hamster is drawn on 32 x 32 cells: frames that hold whole cells stay sharp.
+    # The smallest frames have drawings of their own, or nobody could read OFA.
     $sizes = @(16,20,24,28,32,40,48,56,64,80,96,128,256)
-    $image = [Drawing.Image]::FromFile((Join-Path $root 'docs\oneforall.png'))
+    $image = [Drawing.Image]::FromFile((Join-Path $root 'tools\windows_client\icon.png'))
+    $small = @{}
     try {
         if ($image.Width -ne $image.Height) { throw 'The application artwork must be square.' }
+        foreach ($size in 16,20,24) {
+            $small[$size] = [Drawing.Image]::FromFile((Join-Path $root "tools\windows_client\icon-$size.png"))
+            if ($small[$size].Width -ne $size -or $small[$size].Height -ne $size) { throw "The $size px icon has another size." }
+        }
         $writer = [IO.BinaryWriter]::new([IO.File]::Open($Destination, [IO.FileMode]::CreateNew))
         try {
             $writer.Write([uint16]0)
@@ -98,8 +105,8 @@ function New-ApplicationIcon([string]$Destination) {
                 try {
                     $graphics.CompositingMode = [Drawing.Drawing2D.CompositingMode]::SourceCopy
                     $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $graphics.DrawImage($image, [Drawing.Rectangle]::new(0,0,$size,$size))
+                    $graphics.InterpolationMode = if ($size % 32 -and !$small[$size]) { 'HighQualityBicubic' } else { 'NearestNeighbor' }
+                    $graphics.DrawImage($(if ($small[$size]) { $small[$size] } else { $image }), [Drawing.Rectangle]::new(0,0,$size,$size))
                     $frame.Save($png, [Drawing.Imaging.ImageFormat]::Png)
                     # ICONDIRENTRY uses zero for a 256px dimension.
                     $writer.Write([byte]($size % 256))
@@ -117,7 +124,7 @@ function New-ApplicationIcon([string]$Destination) {
                 } finally { $png.Dispose(); $graphics.Dispose(); $frame.Dispose() }
             }
         } finally { $writer.Dispose() }
-    } finally { $image.Dispose() }
+    } finally { foreach ($picture in @($image) + $small.Values) { $picture.Dispose() } }
 }
 function New-KitArchive([string]$Path, [string[]]$Files) {
     $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
@@ -182,7 +189,8 @@ try {
     $shared = 'RuntimeSettings.cs','VersionStore.cs','NodeRuntime.cs','ServiceIpc.cs','HubSyncClient.cs','GitRelease.cs' |
         ForEach-Object { Join-Path $serviceDir $_ }
     $src = Get-ChildItem -LiteralPath $clientDir -File -Filter '*.cs' | Sort-Object Name
-    & $compiler @refs /target:winexe "/out:$client" "/win32icon:$icon" "/resource:$icon,EvaHubConnect.OFA.ico" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $src.FullName $shared
+    $sheet = Join-Path $root 'apps\hub\eva_hub\web\hamster.png'
+    & $compiler @refs /target:winexe "/out:$client" "/win32icon:$icon" "/resource:$icon,EvaHubConnect.OFA.ico" "/resource:$sheet,EvaHubConnect.hamster.png" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll $src.FullName $shared
     if ($LASTEXITCODE -ne 0) { throw 'Tray compilation failed.' }
     $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($client))
     $version = $asm.GetType('EvaHubConnect.HubCore',$true).GetField('ClientVersion').GetRawConstantValue()
@@ -228,7 +236,8 @@ try {
     Publish-KitFile 'remote_manifest.json' 'remote'
     [IO.File]::Copy((Join-Path $root 'LICENSE'), (Join-Path $stage 'LICENSE.txt'))
     [IO.File]::AppendAllText((Join-Path $stage 'LICENSE.txt'), [Environment]::NewLine +
-        'BouncyCastle.Cryptography 2.6.2' + [Environment]::NewLine + [IO.File]::ReadAllText($notice), $utf8)
+        'BouncyCastle.Cryptography 2.6.2' + [Environment]::NewLine + [IO.File]::ReadAllText($notice) + [Environment]::NewLine +
+        [IO.File]::ReadAllText((Join-Path $root 'licenses\Pixelarticons.txt')), $utf8)
     Publish-KitFile 'LICENSE.txt'
     Publish-KitFile 'EVA-Hub-Connect.exe'
     Publish-KitFile 'client_manifest.json'

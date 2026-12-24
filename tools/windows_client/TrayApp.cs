@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -36,16 +35,14 @@ namespace EvaHubConnect
         internal MainForm Window { get { return window; } }
         internal bool TrayVisible { get { return icon.Visible; } }
 
-        internal static Color StateColor(string state)
+        internal static string StateTone(string state)
         {
             switch (state)
             {
-                case "online": case "busy": return Color.FromArgb(22,163,74);
-                case "connecting": case "degraded": case "updating": case "waiting_for_idle":
-                    return Color.FromArgb(245,158,11);
-                case "offline": case "error": return Color.FromArgb(220,38,38);
-                case "disabled": case "not_installed": case "stopped":
-                default: return Color.FromArgb(128,138,154);
+                case "online": case "busy": return "ok";
+                case "connecting": case "degraded": case "updating": case "waiting_for_idle": return "info";
+                case "offline": case "error": return "bad";
+                default: return "idle";
             }
         }
 
@@ -93,16 +90,25 @@ namespace EvaHubConnect
         internal static readonly Icon ApplicationIcon = new Icon(typeof(TrayApp), "OFA.ico");
 
         [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);
+        internal static Bitmap Glyph(string state)
+        {
+            string tone = StateTone(state);
+            var bmp = new Bitmap(32,32);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                // The 16 pixel program icon, twice as large. The light covers an ear, the letters stay readable.
+                if (!Pixel.Draw(g, Pixel.Sign, 0, 0, 2)) g.DrawIcon(ApplicationIcon, new Rectangle(0, 0, 32, 32));
+                // The task bar can be dark or light, whatever the window is.
+                Pixel.Box(g, new Rectangle(20, 0, 12, 12), 2, 1, Color.FromArgb(31, 31, 31), tone == "ok" ? Color.FromArgb(76, 195, 90)
+                    : tone == "info" ? Color.FromArgb(98, 181, 255) : tone == "bad" ? Color.FromArgb(240, 82, 74) : Color.FromArgb(178, 178, 180));
+            }
+            return bmp;
+        }
+
         internal static Icon MakeIcon(string state)
         {
-            using (var bmp = new Bitmap(32,32))
-            using (var g = Graphics.FromImage(bmp))
-            using (var lamp = new SolidBrush(StateColor(state)))
+            using (var bmp = Glyph(state))
             {
-                g.DrawIcon(ApplicationIcon, new Rectangle(0, 0, 32, 32));
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(Brushes.White, 23,22,9,9);
-                g.FillEllipse(lamp, 24,23,7,7);
                 IntPtr h = bmp.GetHicon();
                 try { using (var src = Icon.FromHandle(h)) return (Icon)src.Clone(); }
                 finally { DestroyIcon(h); }
@@ -140,6 +146,7 @@ namespace EvaHubConnect
                     // an installed client's pending update or backup.
                     if (String.Equals(Application.ExecutablePath, HubCore.InstalledExePath,
                         StringComparison.OrdinalIgnoreCase)) HubCore.CleanupOldUpdateFiles();
+                    Appearance.Load();
                     using(var tray = new TrayApp(handles,false))
                     {
                         if (!hidden)
@@ -163,7 +170,7 @@ namespace EvaHubConnect
             client = service ?? new RemoteServiceClient();
             glyph = MakeIcon(glyphState);
             menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
-            show = Add("打开 EVA Hub", delegate { ShowWindow(-1); });
+            show = Add("打开 OneForAll", delegate { ShowWindow(-1); });
             show.Font = new Font(menu.Font, FontStyle.Bold);
             Add("收起到托盘", delegate { HideWindow(); }).Name = "hide";
             menu.Items.Add(new ToolStripSeparator());
@@ -176,11 +183,12 @@ namespace EvaHubConnect
             menu.Items.Add(new ToolStripSeparator());
             Add("退出界面（后台远控保持运行）", delegate { QuitUi(); });
             menu.Opening += delegate {
+                PixelMenu.Dress(menu);
                 menu.Items["hide"].Enabled = window != null && window.Visible;
                 SetControls();
                 RefreshStatus();
             };
-            icon = new NotifyIcon { Icon = glyph, Text = "EVA Hub", ContextMenuStrip = menu };
+            icon = new NotifyIcon { Icon = glyph, Text = "OneForAll", ContextMenuStrip = menu };
             icon.MouseClick += (s,e) => OnIconClick(e.Button);
             icon.BalloonTipClicked += delegate { ShowWindow(-1); };
             icon.Visible = true;
@@ -244,7 +252,7 @@ namespace EvaHubConnect
             startTray.Enabled = !offline && idle && (!remote.Installed || remote.Reachable);
             startTray.Checked = !offline && remote != null && AutoStart() && (!remote.Installed || remote.AutoStart);
             startTray.ToolTipText = remote != null && remote.Installed
-                ? "同时设置托盘和远控后台启动。手动停止的远控将保持停止。" : "登录时显示 EVA Hub 托盘。";
+                ? "同时设置托盘和远控后台启动。手动停止的远控将保持停止。" : "登录时显示托盘图标。";
         }
 
         async void ChangeRemote(Action command)
@@ -254,7 +262,7 @@ namespace EvaHubConnect
             generation++;
             if (window != null) window.TrayChanging = true;
             try { await Task.Run(command); }
-            catch (Exception ex) { MessageBox.Show("远控操作失败。" + ex.Message, "EVA Hub"); }
+            catch (Exception ex) { MessageBox.Show("远控操作失败。" + ex.Message, "OneForAll"); }
             finally
             {
                 changing = false;
@@ -277,7 +285,7 @@ namespace EvaHubConnect
                 string label = "手机远控 · " + Describe(value);
                 status.Text = label.Replace("&", "&&");
                 mode.Text = "运行模式：" + ModeText(value);
-                string tip = "EVA Hub  |  " + label;
+                string tip = "OneForAll  |  " + label;
                 icon.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip;
                 if (glyphState != value.DisplayState)
                 {
@@ -345,7 +353,7 @@ namespace EvaHubConnect
             if(!notified && !offline)
             {
                 notified=true;
-                icon.ShowBalloonTip(2200,"EVA Hub 已收进托盘","单击图标恢复窗口。手机远控独立运行，不受关窗影响。",ToolTipIcon.Info);
+                icon.ShowBalloonTip(2200,"OneForAll 已收进托盘","单击图标恢复窗口。手机远控独立运行，不受关窗影响。",ToolTipIcon.Info);
             }
         }
 
@@ -353,7 +361,7 @@ namespace EvaHubConnect
         {
             if(changing || (window!=null && window.WorkInProgress))
             {
-                MessageBox.Show("正在处理接入、传输或更新。请先收起窗口，完成后再退出界面。","EVA Hub");
+                MessageBox.Show("正在处理接入、传输或更新。请先收起窗口，完成后再退出界面。","OneForAll");
                 return;
             }
             exiting=true;

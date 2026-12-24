@@ -77,10 +77,10 @@ namespace EvaHubConnect
             };
 
             text("这些手机用正确的账号和密码登录过，正在等待这台电脑批准。", false);
-            var list = new ListView {
-                Name = "waitingPhones", View = View.Details, Size = new Size(width, S(132)), FullRowSelect = true,
-                MultiSelect = false, HideSelection = false, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
-                BorderStyle = BorderStyle.FixedSingle, Font = UiFont("Microsoft YaHei UI", 9f), Margin = SP(0, 2, 0, 8)
+            var list = new PixelList {
+                Name = "waitingPhones", Cell = _cell, Size = new Size(width, S(132)),
+                MultiSelect = false, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                Font = UiFont("Microsoft YaHei UI", 9f), Margin = SP(0, 2, 0, 8)
             };
             list.Columns.Add("手机名称", S(130));
             list.Columns.Add("系统", S(65));
@@ -91,18 +91,18 @@ namespace EvaHubConnect
                 list.Items.Add(new ListViewItem(new[] { phone.Name, phone.Platform, phone.Realm, phone.Relay, phone.LastTried.ToString("yyyy-MM-dd HH:mm") }) {
                     Tag = phone, ToolTipText = phone.Name + "\n注册域 " + phone.Realm + "\n" + phone.Relay
                 });
-            stack.Controls.Add(list);
+            stack.Controls.Add(Field(list, "等待批准的手机"));
 
             text("所选手机的安全密钥", true);
             var key = new TextBox {
-                Name = "phoneKey", ReadOnly = true, Width = width, BorderStyle = BorderStyle.FixedSingle, BackColor = BgColor,
-                ForeColor = InkCol, Font = UiFont("Consolas", 12f), Margin = SP(0, 2, 0, 6)
+                Name = "phoneKey", ReadOnly = true, Width = width, BackColor = Pixel.Code, ForeColor = InkCol,
+                Font = UiFont("Consolas", 12f), Margin = SP(0, 2, 0, 6)
             };
-            stack.Controls.Add(key);
+            stack.Controls.Add(Field(key, "所选手机的安全密钥"));
             text("在手机上打开「设置 → 网络详情」，点开「安全密钥」，与上面的密钥完整核对。\n手机名称由对方填写，不能当作依据。同一部手机可能在多个注册域等待，每次只批准选中的那一行。", false);
-            text("有不认识的手机，说明有人知道远控密码。请不要批准，并尽快修改密码。", false).ForeColor = WarnCol;
-            var confirmed = new CheckBox {
-                Name = "keyMatches", AutoSize = true, Text = "我已完整核对，手机上显示的安全密钥与上面一致",
+            text("有不认识的手机，说明有人知道远控密码。请不要批准，并尽快修改密码。", false).ForeColor = DangerCol;
+            var confirmed = new PixelCheck {
+                Name = "keyMatches", Cell = _cell, AutoSize = true, Text = "我已完整核对，手机上显示的安全密钥与上面一致",
                 Font = UiFont("Microsoft YaHei UI", 9f, FontStyle.Bold), Margin = SP(0, 6, 0, 6)
             };
             stack.Controls.Add(confirmed);
@@ -141,10 +141,7 @@ namespace EvaHubConnect
                 list.Select();
             }, true);
             accept.Name = "approvePhone";
-            Action update = () => {
-                accept.Enabled = confirmed.Checked && list.SelectedItems.Count == 1;
-                accept.BackColor = accept.FlatAppearance.BorderColor = accept.Enabled ? PrimaryCol : Color.FromArgb(222, 232, 246);
-            };
+            Action update = () => accept.Enabled = confirmed.Checked && list.SelectedItems.Count == 1;
             update();
             var close = RemoteAction(row, "关闭", delegate { dialog.Close(); });
             close.Margin = SP(0, 5, 0, 2);
@@ -153,6 +150,7 @@ namespace EvaHubConnect
             confirmed.CheckedChanged += delegate { update(); };
             list.SelectedIndexChanged += delegate { select(); };
             dialog.Shown += delegate { list.Items[0].Selected = true; list.Select(); };
+            Pixel.Dress(dialog);
             return dialog;
         }
     }

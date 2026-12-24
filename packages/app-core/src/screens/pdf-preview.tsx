@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text, View, type ViewToken } from 'react-native'
-import { PanelLeft } from 'lucide-react-native'
+import { FlatList, Image, StyleSheet, Text, type ViewToken } from 'react-native'
+import { PanelLeft } from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
 import { pdfHtml } from '../generated/pdf-html'
@@ -8,9 +8,11 @@ import { strings as t } from '../locales/i18n'
 import { MAX_PDF_PREVIEW_BYTES } from '../services/workspace-file-preview'
 import { Button } from '../ui/components'
 import { continuousRadius } from '../ui/platform-style'
-import { floatingShadow, hexToRgba, spacing, type } from '../ui/theme'
+import { floatingShadow, hexToRgba, radius, spacing, type } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { isValidThumbnailDataUrl, PDF_THUMBNAIL_MAX_CACHE, ThumbnailLruCache } from './pdf-viewer-model'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const SOURCE = { html: pdfHtml, baseUrl: 'about:blank' }
 const MAX_BASE64_CHARS = Math.ceil(MAX_PDF_PREVIEW_BYTES / 3) * 4
@@ -377,7 +379,7 @@ export function PdfPreview({
                       style={[
                         styles.thumbCard,
                         {
-                          borderColor: selected ? colors.primary : colors.border,
+                          borderColor: selected ? colors.brandLine : colors.border,
                           borderWidth: selected ? 2 : 1,
                         },
                       ]}
@@ -459,8 +461,8 @@ const styles = StyleSheet.create({
     zIndex: 25,
     height: 36,
     paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 3,
+    borderWidth: UNIT,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -485,8 +487,8 @@ const styles = StyleSheet.create({
     left: RAIL_LEFT,
     width: RAIL_WIDTH,
     zIndex: 24,
-    borderWidth: StyleSheet.hairlineWidth,
-    ...continuousRadius(20),
+    borderWidth: UNIT,
+    ...continuousRadius(radius.lg),
     overflow: 'hidden',
   },
   railContent: {
@@ -501,7 +503,7 @@ const styles = StyleSheet.create({
   thumbCard: {
     width: 66,
     height: 96,
-    borderRadius: 8,
+    borderRadius: 3,
     overflow: 'hidden',
     backgroundColor: '#FFFFFF',
   },
@@ -531,7 +533,7 @@ const styles = StyleSheet.create({
   thumbBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 3,
   },
   thumbBadgeText: {
     color: '#FFFFFF',

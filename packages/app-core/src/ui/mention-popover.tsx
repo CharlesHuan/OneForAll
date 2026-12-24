@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { ComponentType, ReactNode } from 'react'
-import { BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
+import { BackHandler, Keyboard, ScrollView, StyleSheet, Text, useWindowDimensions } from 'react-native'
 import { androidRipple, continuousRadius, elevationStyle } from './platform-style'
 import { radius, spacing, type } from './theme'
 import { useTheme, type ThemeColors } from './theme-context'
 import { useThemedStyles } from './use-themed-styles'
+import { Pressable, View } from './pixel'
+import { UNIT } from './pixel-grid'
 
 export * from './mention-helpers'
 
@@ -106,7 +108,7 @@ export function MentionPopover({ groups, onDismiss, emptyText, active = true }: 
                       style={({ pressed }) => [styles.row, item.highlighted === true && styles.rowActive, pressed && styles.rowActive]}
                     >
                       <View style={styles.iconWrap}>
-                        <Icon size={16} color={colors.primary} />
+                        <Icon size={16} color={colors.ink} />
                       </View>
                       <View style={styles.rowCopy}>
                         <View style={styles.rowLine}>
@@ -136,7 +138,7 @@ function createStyles(colors: ThemeColors) {
       marginBottom: spacing.xs,
       maxHeight: 260,
       ...continuousRadius(radius.lg),
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       backgroundColor: colors.surface,
       overflow: 'hidden',

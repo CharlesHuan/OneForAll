@@ -52,11 +52,11 @@ describe('markdown math delimiters and TeX preprocessing', () => {
 })
 
 describe('file glyphs and markdown file links', () => {
-  it('correctly classifies image files with official DSH theme and link glyph', () => {
+  it('correctly classifies image files with their colour and link glyph', () => {
     expect(classifyDshFileType('1000000161.png')).toBe('image')
     expect(classifyDshLinkPath('1000000161.png')).toBe('image')
     const theme = getDshCategoryTheme('image')
-    expect(theme.color).toBe('rgb(139, 118, 246)')
+    expect(theme.color).toBe('rgb(13, 148, 136)')
   })
 
   it('correctly classifies code files with official DSH code category', () => {

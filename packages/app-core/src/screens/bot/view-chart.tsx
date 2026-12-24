@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import * as Clipboard from 'expo-clipboard'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { ScrollView, Text } from 'react-native'
 import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg'
 import { strings as s } from '../../locales/i18n'
 import { objects, text, type BotObject } from '../../services/bot-catalog'
@@ -9,6 +9,7 @@ import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { asText, resolve, type Scope } from '../../vendor/ds-bot/views.js'
 import { createBotStyles } from './styles'
+import { Pressable, View } from '../../ui/pixel'
 
 /** Geometry from validated numbers only. Exact values remain available as a table. */
 export function BotChart({ node, scope }: { node: BotObject; scope: Scope }) {
@@ -27,7 +28,7 @@ export function BotChart({ node, scope }: { node: BotObject; scope: Scope }) {
       }),
     }
   })
-  const palette = [colors.primary, colors.accent, colors.success, colors.warning]
+  const palette = [colors.primary, colors.success, colors.muted, colors.danger]
   const unit = text(node.unit)
   const caption = text(node.caption)
   const kind = text(node.kind) || 'bar'
@@ -82,7 +83,7 @@ export function BotChart({ node, scope }: { node: BotObject; scope: Scope }) {
             style={{
               paddingHorizontal: 8,
               paddingVertical: 4,
-              borderRadius: 12,
+              borderRadius: 3,
               backgroundColor: selectedIndex === idx ? colors.primarySoft : colors.surfaceStrong,
             }}
           >

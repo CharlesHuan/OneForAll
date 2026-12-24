@@ -1,10 +1,9 @@
-import { ArrowUp, CircleStop, X } from 'lucide-react-native'
+import { ArrowUp, CircleStop, CollapseCorner, X } from '../../ui/icons'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Animated, Easing, StyleSheet, Text, TextInput } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession } from '../../types'
-import { CollapseCornerIcon } from '../../ui/composer-expand-icons'
 import { triggerLightHaptic } from '../../ui/haptics'
 import { splitDraftSegments } from '../../ui/mention-popover'
 import { formatQuoteDraftSnippet } from '../../ui/quote-helpers'
@@ -16,6 +15,7 @@ import { easingCurve } from '../../ui/motion'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { type ComposerInputBridge } from './composer'
 import { createStyles } from './styles'
+import { ActivityIndicator, MovingView, Pressable, View } from '../../ui/pixel'
 
 type BackendChatTextKeys = Record<
   'generating' | 'messageLabel' | 'placeholder' | 'policyHint',
@@ -142,7 +142,7 @@ function ExpandedComposerContent({
           style={StyleSheet.absoluteFill}
         />
       </Animated.View>
-      <Animated.View
+      <MovingView
         style={[styles.expandedComposerCard, {
           marginTop: insets.top + spacing.md,
           paddingBottom: Math.max(spacing.sm, insets.bottom),
@@ -165,7 +165,7 @@ function ExpandedComposerContent({
             hitSlop={8}
             style={({ pressed }) => [styles.expandedCollapseButton, pressed && styles.plusPressed]}
           >
-            <CollapseCornerIcon size={18} color={colors.ink} />
+            <CollapseCorner size={18} color={colors.ink} />
           </Pressable>
         </View>
 
@@ -232,9 +232,9 @@ function ExpandedComposerContent({
               style={({ pressed }) => [styles.stopButton, pressed && !stopping && styles.stopPressed, stopping && styles.sendDisabled]}
             >
               {stopping ? (
-                <ActivityIndicator size="small" color={colors.onInverse} />
+                <ActivityIndicator size="small" color={colors.danger} />
               ) : (
-                <CircleStop size={20} color={colors.onInverse} />
+                <CircleStop size={20} color={colors.danger} />
               )}
             </Pressable>
           ) : (
@@ -250,14 +250,14 @@ function ExpandedComposerContent({
               style={({ pressed }) => [styles.sendButton, pressed && styles.sendPressed, !sending && sendDisabled && styles.sendDisabled]}
             >
               {sending ? (
-                <ActivityIndicator size="small" color={colors.onInverse ?? colors.white} />
+                <ActivityIndicator size="small" color={colors.onPrimary ?? colors.white} />
               ) : (
-                <ArrowUp size={20} color={sendDisabled ? colors.subtle : (colors.onInverse ?? colors.white)} strokeWidth={2.4} />
+                <ArrowUp size={20} color={sendDisabled ? colors.subtle : (colors.onPrimary ?? colors.white)} strokeWidth={2.4} />
               )}
             </Pressable>
           )}
         </View>
-      </Animated.View>
+      </MovingView>
     </View>
   )
 }

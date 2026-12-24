@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as DocumentPicker from 'expo-document-picker'
 import { File as LocalFile } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
-import { AccessibilityInfo, ActivityIndicator, FlatList, Keyboard, Pressable, ScrollView, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
-import { Image as ImageIcon, MessageCircle, Paperclip, Users, X } from 'lucide-react-native'
+import { AccessibilityInfo, FlatList, Keyboard, ScrollView, Text, TextInput, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { Image as ImageIcon, MessageCircle, Paperclip, Users, X } from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import { BUILT_IN_PROMPTS, type CustomPrompt } from '../../services/storage'
 import { botMessageRequest, formatBotSubmission, isBotObject, object, objects, pausedWorksList, pendingBotRequests, text, type BotEntry, type BotRoom, type BotState, type BotRemoteClient, type BotObject, type BotOperation } from '../../services/bot-catalog'
@@ -68,6 +68,7 @@ import { BotMessageActionsContext } from '../message-actions'
 import { SessionToolsPanel } from '../session-tools-panel'
 
 import { browseScope, browseKey, updateBrowseEntry, useBrowseMemory, saveGroupRound } from '../../services/browse-memory'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
 
 const EMPTY: ChatItem[] = []
 type BotChatRow =
@@ -1113,7 +1114,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
               justifyContent: 'center',
               paddingVertical: 6,
               paddingHorizontal: 12,
-              borderRadius: 14,
+              borderRadius: 3,
               backgroundColor: colors.primarySoft,
             },
             pressed && { opacity: 0.72 },
@@ -1251,7 +1252,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
               gap: 6,
               paddingHorizontal: 10,
               paddingVertical: 5,
-              borderRadius: 14,
+              borderRadius: 3,
               backgroundColor: colors.surfaceStrong,
             },
             pressed && { opacity: 0.72 },
@@ -1278,7 +1279,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
         {(stagedImages.length > 0 || stagedFiles.length > 0) && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row', gap: 6, paddingBottom: 6 }}>
             {stagedImages.map(img => (
-              <View key={img.id} style={[styles.row, { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14, backgroundColor: colors.surfaceStrong }]}>
+              <View key={img.id} style={[styles.row, { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 3, backgroundColor: colors.surfaceStrong }]}>
                 <ImageIcon size={13} color={colors.primary} />
                 <Text numberOfLines={1} style={[styles.muted, { maxWidth: 140 }]}>{img.name || s.chat.unnamedImage}</Text>
                 <Pressable hitSlop={6} onPress={() => setStagedImages(cur => cur.filter(item => item.id !== img.id))}>
@@ -1287,7 +1288,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
               </View>
             ))}
             {stagedFiles.map(file => (
-              <View key={file.id} style={[styles.row, { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14, backgroundColor: colors.surfaceStrong }]}>
+              <View key={file.id} style={[styles.row, { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 3, backgroundColor: colors.surfaceStrong }]}>
                 <Paperclip size={13} color={colors.primary} />
                 <Text numberOfLines={1} style={[styles.muted, { maxWidth: 140 }]}>{file.name}</Text>
                 <Pressable hitSlop={6} onPress={() => setStagedFiles(cur => cur.filter(item => item.id !== file.id))}>

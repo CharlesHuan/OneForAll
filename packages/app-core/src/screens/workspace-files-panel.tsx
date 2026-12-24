@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, ToastAndroid, View } from 'react-native'
+import { FlatList, Platform, ScrollView, StyleSheet, Text, ToastAndroid } from 'react-native'
 import * as DocumentPicker from 'expo-document-picker'
 import { File as LocalFile } from 'expo-file-system'
 import { randomUUID } from 'expo-crypto'
-import { File, Folder, RefreshCw, Upload } from 'lucide-react-native'
+import { File, Folder, RefreshCw, Upload } from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings as t } from '../locales/i18n'
 import type { WorkspaceDirectory } from '../services/session-tools'
 import { requireConnectionRpc, requireSessionTools } from '../state/store'
 import { Alert } from '../ui/alert'
-import { BlurHeaderFrame, Button, IconButton, TopBar } from '../ui/components'
+import { HeaderFrame, Button, IconButton, TopBar } from '../ui/components'
 import { elevationStyle } from '../ui/platform-style'
 import { radius, spacing, type } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
@@ -22,6 +22,8 @@ import {
 import { sessionToolsError } from './session-tools-error'
 import { WorkspaceDownloadBar } from './workspace-download'
 import { WorkspaceFileViewer } from './workspace-file-viewer'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const NOTICE_DISMISS_MS = 2500
 
@@ -231,7 +233,7 @@ export function WorkspaceFilesPanel({
   }
 
   return (
-    <BlurHeaderFrame
+    <HeaderFrame
       inset
       header={
         <View>
@@ -303,7 +305,7 @@ export function WorkspaceFilesPanel({
                 }
               }}
             >
-              {item.type === 'directory' ? <Folder color={colors.primary} size={22} /> : <File color={colors.muted} size={22} />}
+              {item.type === 'directory' ? <Folder color={colors.ink} size={22} /> : <File color={colors.muted} size={22} />}
               <Text style={[styles.path, { color: colors.ink }]}>{item.name}</Text>
             </Pressable>
           )}
@@ -322,7 +324,7 @@ export function WorkspaceFilesPanel({
           <Text style={[styles.toastText, { color: colors.onInverse }]}>{notice}</Text>
         </View>
       )}
-    </BlurHeaderFrame>
+    </HeaderFrame>
   )
 }
 
@@ -332,7 +334,7 @@ const styles = StyleSheet.create({
   pathLabel: { ...type.body },
   listContent: { paddingBottom: spacing.lg },
   path: { ...type.body, flex: 1 },
-  row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth },
+  row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderBottomWidth: UNIT },
   notice: { padding: spacing.md, gap: spacing.md },
   toastPill: { position: 'absolute', alignSelf: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill },
   toastText: { ...type.small, fontWeight: '500' },

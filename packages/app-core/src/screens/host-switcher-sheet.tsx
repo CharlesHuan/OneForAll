@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Check, RefreshCw, SlidersHorizontal, X } from 'lucide-react-native'
+import { ScrollView, StyleSheet, Text } from 'react-native'
+import { Check, RefreshCw, SlidersHorizontal, X } from '../ui/icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAppStore } from '../state/store'
 import { remoteHostVisibilityStrings, strings } from '../locales/i18n'
@@ -15,6 +15,7 @@ import { radius, spacing, type, type ThemeColors } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { SheetModal } from '../ui/sheet'
+import { ActivityIndicator, View } from '../ui/pixel'
 
 const EMPTY_HIDDEN_HOSTS: readonly string[] = []
 
@@ -77,7 +78,9 @@ export function HostSwitcherSheet({ visible, onClose, onSelectDevice, onManageHo
       backdropStyle={styles.backdrop}
       sheetStyle={[
         styles.sheet,
-        sheetAsDialog ? { paddingTop: spacing.lg, paddingBottom: spacing.lg } : undefined,
+        sheetAsDialog
+          ? { paddingTop: spacing.lg, paddingBottom: spacing.lg }
+          : { paddingLeft: insets.left, paddingRight: insets.right },
       ]}
     >
           <View style={styles.sheetHeader}>
@@ -193,7 +196,7 @@ function hostStatus(device: RemoteDevice, isCurrent: boolean, phase: ConnectionP
   const connected = isCurrent && phase === 'connected'
   const connecting = isCurrent && (phase === 'connecting' || phase === 'reconnecting')
   if (connected) return { dot: colors.onlineDot, label: s.status.online }
-  if (connecting) return { dot: colors.warning, label: s.status.waiting }
+  if (connecting) return { dot: colors.primary, label: s.status.waiting }
   if (device.online) return { dot: colors.onlineDot, label: s.status.online }
   return { dot: colors.disabled, label: s.status.offline }
 }
@@ -219,7 +222,7 @@ function createStyles(colors: ThemeColors) {
     hint: { ...type.caption, color: colors.muted, paddingHorizontal: spacing.md },
     trailingGroup: { alignItems: 'flex-end', maxWidth: '48%' },
     statusLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    statusDot: { width: 6, height: 6, borderRadius: 3 },
+    statusDot: { width: 6, height: 6, borderRadius: 1 },
     statusText: { ...type.caption, color: colors.muted, flexShrink: 1 },
     version: { ...type.small, fontSize: 13, lineHeight: 18, color: colors.muted, textAlign: 'right', fontVariant: ['tabular-nums'] },
     checkSlot: { width: 20, alignItems: 'center', justifyContent: 'center' },

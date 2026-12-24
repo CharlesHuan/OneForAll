@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as ImagePicker from 'expo-image-picker'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ScrollView, StyleSheet, Text } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Alert } from '../../ui/alert'
 import { strings as s } from '../../locales/i18n'
 import { BOT_STAGED_IMAGE_TYPES } from '../../services/bot-media'
 import { canDeleteBot, object, objects, text, type BotEntry, type BotRoom, type BotState, type BotOperation, type BotObject, type BotRemoteClient } from '../../services/bot-catalog'
-import { ChevronDown, ChevronUp, Plus, RotateCcw, Trash2, X } from 'lucide-react-native'
+import { ChevronDown, ChevronUp, Plus, RotateCcw, Trash2, X } from '../../ui/icons'
 import { Button, IconButton } from '../../ui/components'
 import { radius, spacing, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
@@ -26,6 +26,7 @@ import {
 import { BotChoice } from './controls'
 import { BotFolderPickerModal, folderBasename } from './shared-panels'
 import { createBotStyles } from './styles'
+import { Pressable, TextInput, View } from '../../ui/pixel'
 
 export type BotPerform = (operation: BotOperation, payload?: BotObject) => Promise<{ ok: boolean; value?: unknown }>
 
@@ -672,7 +673,7 @@ const createEditorStyles = (colors: ThemeColors) =>
     resetBtn: {
       width: 24,
       height: 24,
-      borderRadius: 12,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.surface,
@@ -684,7 +685,7 @@ const createEditorStyles = (colors: ThemeColors) =>
       right: 16,
       top: 13,
       height: 3,
-      borderRadius: 2,
+      borderRadius: 1,
       backgroundColor: colors.separator,
     },
     effortStopsRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
@@ -692,18 +693,18 @@ const createEditorStyles = (colors: ThemeColors) =>
     effortDot: {
       width: 12,
       height: 12,
-      borderRadius: 6,
+      borderRadius: 3,
       backgroundColor: colors.surface,
       borderWidth: 2,
       borderColor: colors.separator,
     },
-    effortDotFilled: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+    effortDotFilled: { borderColor: colors.brandLine, backgroundColor: colors.primarySoft },
     effortKnob: {
       width: 16,
       height: 16,
-      borderRadius: 8,
+      borderRadius: 3,
       marginTop: -2,
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
       borderColor: colors.surface,
       borderWidth: 2,
     },
@@ -721,7 +722,7 @@ const createEditorStyles = (colors: ThemeColors) =>
     avatarShapeTile: {
       width: 40,
       height: 40,
-      borderRadius: 12,
+      borderRadius: 3,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.surface,
@@ -729,13 +730,13 @@ const createEditorStyles = (colors: ThemeColors) =>
       borderColor: 'transparent',
     },
     avatarTileSelected: {
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
       backgroundColor: colors.primarySoft,
     },
     colorSwatch: {
       width: 26,
       height: 26,
-      borderRadius: 13,
+      borderRadius: 3,
       borderWidth: 2,
       borderColor: 'transparent',
     },

@@ -17,9 +17,9 @@
 
 <br />
 
-<a href="docs/chats.png"><img src="docs/chats.png" width="1000" alt="EVA Hub 共享对话，按设备和项目浏览，在右侧阅读《给文档站加上快捷搜索》的完整讨论"></a>
+<a href="docs/chats.png"><img src="docs/chats.png" width="1000" alt="OneForAll 网页后台的共享对话，按设备和项目浏览，在右侧阅读《给文档站加上快捷搜索》的完整讨论"></a>
 
-<sub>三台电脑，五个项目，十二条对话。选中一条，读原文，复制接手指令。图为 EVA Hub 实际界面，使用演示数据。</sub>
+<sub>三台电脑，五个项目，十二条对话。选中一条，读原文，复制接手指令。图为网页后台实际界面，使用演示数据。</sub>
 
 </div>
 
@@ -27,7 +27,7 @@
 
 昨晚你和 Codex 商量好了搜索框怎么改。今天换了台电脑，只记得当时聊过“按 Esc 回到原来的位置”。
 
-用 **OneForAll** 把选中的 AI 对话存到自己的服务器。搜“阅读位置”，就能翻到上图里的讨论。想换个 Agent 继续做，复制接手指令就行。即使原平台账号无法登录，已经上传的正文仍能从自己的 **EVA Hub** 里打开。
+用 **OneForAll** 把选中的 AI 对话存到自己的服务器。搜“阅读位置”，就能翻到上图里的讨论。想换个 Agent 继续做，复制接手指令就行。即使原平台账号无法登录，已经上传的正文仍能从自己的网页后台里打开。
 
 - **存对话**　从 Windows 上传 Codex、Claude Code、Antigravity 等工具的本地记录，按设备、项目或关键词找回。
 - **接着做**　让另一台电脑上的 Agent 通过 MCP 读取进度。手机也能连回在线电脑，继续对话、查看工作区和处理审批。
@@ -73,16 +73,16 @@ Agent 可以用 `context_get` 找到相关摘要和最近消息，再用 `chat_g
 
 <p align="center">
   <a href="docs/windows.png"><img src="docs/windows.png" width="68%" alt="Windows 客户端的 Agent 接入、对话上传与远控入口"></a>
-  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="Android 上的 OFA 仓鼠、服务器与线路和内置 ZeroTier 设置"></a>
+  <a href="docs/android.png"><img src="docs/android.png" width="28%" alt="Android 首次配置页上的像素仓鼠、服务器与线路和内置 ZeroTier 设置"></a>
 </p>
 
-<p align="center"><sub>左图为 Windows 客户端 2.5.8 的离线预览，右图为 Android 0.6.9-clean.7 正式包在模拟器上的首次配置页。</sub></p>
+<p align="center"><sub>左图为 Windows 客户端 2.5.10 的离线预览，右图为 Android 首次配置页的浏览器预览。<br />网页后台和两端都有深色、浅色两种外观，默认跟随系统，也可以手动切换。</sub></p>
 
 ### 让每台设备只拿到需要的权限
 
 例如，给工作站开放对话上传和远控，给只用来查资料的电脑开放对话读取。密码库的目录检索、实时读取、写入更新可以单独授权。设备停用后，可在同一页暂停或撤销访问。
 
-<p align="center"><a href="docs/hub.png"><img src="docs/hub.png" width="840" alt="EVA Hub 设备网络页，分别管理记忆、共享对话、密码库和远程控制权限"></a></p>
+<p align="center"><a href="docs/hub.png"><img src="docs/hub.png" width="840" alt="网页后台的设备网络页，分别管理记忆、共享对话、密码库和远程控制权限"></a></p>
 <p align="center"><sub>设备网络页实拍。设备、在线状态与调用次数均为演示数据。</sub></p>
 
 ## 常见问题
@@ -130,7 +130,7 @@ sudo bash scripts/install.sh upgrade
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 管理后台、统一 MCP 与中继 | [EVA Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
+| 管理后台、统一 MCP 与中继 | [Hub](apps/hub) · [Relay](apps/relay) · [Docker Compose](deploy) |
 | 电脑端权限、工作区与文件传输 | [Windows 客户端](tools/windows_client) · [Host](apps/host/README.md#local-policy) |
 | 手机端构建与连接 | [Android](apps/android) · [共享模块](packages) · [构建指南](docs/DEPLOY.md#android-build) |
 | 自建发布源、签名与发布前检查 | [GitHub / Gitee / Gitea](docs/DEPLOY.md#publish-clients) · [源码导出](docs/DEPLOY.md#export) |
@@ -149,3 +149,5 @@ python -B scripts/verify.py
 手机端的行级审查和任务收件箱复用了 [DSH Remote](https://github.com/liguobao/ds-harness-remote/tree/6824dfd150424836baed18084ff431b996478987/packages/app-core) 的实现。会话编辑记录与 Git 文件的路径匹配改编自 [Happier](https://github.com/happier-dev/happier/blob/aff2074abfd0087ed3a3da953ccee0d265a194fc/packages/protocol/src/sessionChanges/reconcileWithScmSnapshot.ts)，保留其 [MIT 许可](licenses/Happier.txt)。
 
 OneForAll 沿用 [DSH Remote](https://github.com/liguobao/ds-harness-remote) 的 [MIT 许可](LICENSE)。保留 [Host 上游声明](apps/host/LICENSE-remote)、[DS-Bot 许可](packages/app-core/src/vendor/ds-bot/LICENSE) 和 [NOTICE](packages/app-core/src/vendor/ds-bot/NOTICE)。第三方组件遵循各自许可，详见 [ZeroTier 插件说明](apps/android/plugins/eva-zerotier/README.md) 和 [第三方许可](licenses/)。
+
+界面里的线条图标大多来自 [Pixelarticons](https://github.com/halfmage/pixelarticons)（[MIT 许可](licenses/Pixelarticons.txt)），标题字体是[方舟像素字体](https://github.com/TakWolf/ark-pixel-font)（[OFL 1.1](licenses/Ark-Pixel-Font.txt)）。

@@ -1,9 +1,10 @@
-import { ArrowRightLeft } from 'lucide-react-native'
-import { StyleSheet, Text, View } from 'react-native'
+import { ArrowRightLeft } from '../../ui/icons'
+import { StyleSheet, Text } from 'react-native'
 import { strings } from '../../locales/i18n'
 import { radius, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
+import { View } from '../../ui/pixel'
 
 export function HandoffOriginBadge({
   sourceLabel,

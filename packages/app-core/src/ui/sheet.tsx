@@ -25,8 +25,11 @@ import {
   type Rect,
   type SheetPhase,
 } from './motion'
+import { PixelFrame } from './pixel'
+import { UNIT } from './pixel-grid'
 import { DIALOG_SHEET_MAX_WIDTH, useResponsiveLayout } from './responsive'
-import { radius, spacing, type ThemeColors } from './theme'
+import { spacing, type ThemeColors } from './theme'
+import { useTheme } from './theme-context'
 import { useReduceMotion } from './use-reduce-motion'
 import { useThemedStyles } from './use-themed-styles'
 
@@ -103,6 +106,7 @@ export function SheetModal({
   /** Render the top grabber bar with drag-to-dismiss gesture on bottom sheets. */
   showHandle?: boolean
 }) {
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const insets = useSafeAreaInsets()
   const { sheetMaxHeight, sheetAsDialog } = useResponsiveLayout()
@@ -355,9 +359,6 @@ export function SheetModal({
                 width: '100%' as const,
                 maxWidth: DIALOG_SHEET_MAX_WIDTH,
                 maxHeight: resolvedMaxHeight,
-                borderRadius: radius.xl,
-                borderTopLeftRadius: radius.xl,
-                borderTopRightRadius: radius.xl,
                 paddingTop: spacing.lg,
                 paddingBottom: spacing.lg,
                 transform: [{ scale: dialogScale }],
@@ -371,8 +372,11 @@ export function SheetModal({
                 transform: [{ translateY: sheetTranslateY }],
               },
           ...(asDialog ? [] : [sheetStyle]),
+          // The frame draws ground and corners, whatever the caller styled for them.
+          styles.frameless,
         ]}
       >
+        <PixelFrame fill={colors.surface} line={colors.frame} steps={2} ends={asDialog ? 'both' : 'top'} />
         {!asDialog && showHandle && (
           <View style={styles.handleHitArea} {...panResponder.panHandlers} accessible={false}>
             <View style={styles.handleBar} />
@@ -415,22 +419,18 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   sheet: {
     zIndex: 1,
     elevation: 1,
-    backgroundColor: colors.surface ?? colors.background,
-    borderTopLeftRadius: radius.xxl,
-    borderTopRightRadius: radius.xxl,
-    ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : {}),
+    shadowColor: 'transparent',
     padding: spacing.lg,
     paddingBottom: spacing.xxl,
   },
   dialogSheet: {
     zIndex: 1,
     elevation: 1,
-    backgroundColor: colors.surface ?? colors.background,
-    borderRadius: radius.xl,
-    ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : {}),
+    shadowColor: 'transparent',
     padding: spacing.lg,
     paddingBottom: spacing.lg,
   },
+  frameless: { backgroundColor: 'transparent', borderWidth: 0, borderRadius: 0, borderTopLeftRadius: 0, borderTopRightRadius: 0 },
   handleHitArea: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -438,10 +438,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingBottom: 6,
   },
   handleBar: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.subtle ?? '#7C8492',
-    opacity: 0.45,
+    width: UNIT * 18,
+    height: UNIT * 2,
+    backgroundColor: colors.frame,
   },
 })

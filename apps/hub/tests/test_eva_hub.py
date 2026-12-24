@@ -22,7 +22,7 @@ from eva_hub.config import HubConfig
 from eva_hub.crypto import VaultCipher, hash_admin_code, sha256_hex, verify_admin_code
 from eva_hub.db import Database
 from eva_hub.devices import DeviceManager, list_audit
-from eva_hub.server import WEB_DIR, EvaHubServer
+from eva_hub.server import STATIC_FILES, WEB_DIR, EvaHubServer
 from eva_hub.vault import VaultManager
 
 
@@ -973,7 +973,9 @@ class TestEndToEndHTTPSServer(unittest.TestCase):
         page = (WEB_DIR / "index.html").read_text("utf-8")
         files = re.findall(r'<(?:script|link)\b[^>]* (?:src|href)="([^"]+)"', page)
         self.assertIn("/app.js", files)
-        for path in files:
+        files += re.findall(r'url\("(/[^"]+)"\)', (WEB_DIR / "style.css").read_text("utf-8"))
+        self.assertIn("/hamster.png", files)
+        for path in [*files, *STATIC_FILES]:
             self.assertEqual(_http_call(self.web_base + path, method="GET")[0], 200, path)
 
         code, _, headers = _http_call(self.web_base + "/api/bootstrap/setup", body={"code": "AdminPass#2026"},

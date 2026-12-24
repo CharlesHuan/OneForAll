@@ -1,22 +1,22 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  View,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
 } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useTheme } from './theme-context'
-import { COLOR_PALETTES, hexToRgba, resolveChatMetrics } from './theme'
+import { SEARCH_HIT } from './eva-theme'
+import { hexToRgba, resolveChatMetrics } from './theme'
 import { monoFontFamily } from './platform-style'
 import { formatCodeLanguageLabel, highlightCode, partitionHighlightedCodeTokens, syntaxPaletteForTheme, type SyntaxPalette, type SyntaxToken, type SyntaxTokenKind } from './syntax-highlight'
 import { IconCopyOutline, IconCheckOutline } from './dsh-icons'
 import { findMatchRanges, type TextMatchRange } from '../screens/chat/chat-search'
+import { Pressable, View } from './pixel'
 
 export interface CodeBlockSearchHighlight {
   query: string
@@ -118,10 +118,8 @@ function renderHighlightedLineTokens(
       token.kind === 'plain' ? token.text : <Text key={i} style={tokenStyles[token.kind]}>{token.text}</Text>,
     )
   }
-  const amber = COLOR_PALETTES.amber.scale
-  const activeBg = amber[400]
-  const activeFg = COLOR_PALETTES.graphite.scale[900]
-  const inactiveBg = scheme === 'dark' ? hexToRgba(amber[400], 0.34) : hexToRgba(amber[200], 0.62)
+  const { backgroundColor: activeBg, color: activeFg } = SEARCH_HIT.current
+  const inactiveBg = scheme === 'dark' ? hexToRgba('#62B5FF', 0.34) : SEARCH_HIT.other.backgroundColor
   const out: React.ReactNode[] = []
   let pos = 0
   let rangeIdx = 0
@@ -347,7 +345,7 @@ export const CodeBlockView = memo(function CodeBlockView({ code, language, style
 
 const styles = StyleSheet.create({
   container: {
-    borderRadius: 16,
+    borderRadius: 3,
     borderWidth: 1,
     overflow: 'hidden',
     alignSelf: 'stretch',
@@ -367,7 +365,7 @@ const styles = StyleSheet.create({
   actionButton: {
     width: 28,
     height: 28,
-    borderRadius: 6,
+    borderRadius: 3,
     alignItems: 'center',
     justifyContent: 'center',
   },

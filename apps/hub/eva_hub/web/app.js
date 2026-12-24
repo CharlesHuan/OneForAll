@@ -26,7 +26,7 @@ const SCOPE_DEFS = [
   ['vault_catalog', '密码库目录检索', '按中文名/别名搜索条目（不含密码）'],
   ['vault_read', '密码库实时读取', '可直读普通条目。按项目授权的条目另需一次性读取许可。'],
   ['vault_write', '密码库写入更新', '新增/更新服务器加密凭据（保留历史）'],
-  ['remote_control', '远程控制授权 (EVA Remote)', '允许设备接收远程控制配置，远程使用 Codex / Antigravity'],
+  ['remote_control', '远程控制授权', '允许设备接收远程控制配置，远程使用 Codex / Antigravity'],
 ];
 const SCOPE_SHORT = {
   memory: '读记忆', memory_write: '写记忆', chat_read: '读对话', chat_write: '传对话',
@@ -35,8 +35,8 @@ const SCOPE_SHORT = {
 const SOURCE_NAMES = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude Code', dsh: 'DSH', other: '其他' };
 const POLICY_META = {
   device_read: { label: '授权设备可直读', cls: 'ok' },
-  scoped: { label: '按项目临时授权', cls: 'warn' },
-  proxy_only: { label: '仅管理员可解密', cls: 'warn' },
+  scoped: { label: '按项目临时授权', cls: '' },
+  proxy_only: { label: '仅管理员可解密', cls: '' },
   catalog_only: { label: '仅历史目录', cls: 'muted' },
 };
 const COMP_META = {
@@ -109,6 +109,21 @@ let state = {
 
 const topDialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
 
+/** An empty list says what to do next, beside a small hamster. */
+function emptyBox(text, mark = 'sleep') {
+  const box = el('div', 'empty-box');
+  const ham = el('i', 'ham sm');
+  ham.dataset.mark = mark;
+  ham.setAttribute('aria-hidden', 'true');
+  box.append(ham, el('p', '', text));
+  return box;
+}
+const icon = name => {
+  const node = el('i', 'ico ico-' + name);
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+};
+
 function showToast(msg, bad = false) {
   const t = $('toast');
   // An open dialog covers the rest of the page, so the message has to be inside it.
@@ -144,7 +159,7 @@ async function api(path, body = {}, opts = {}) {
         body: opts.method === 'GET' ? undefined : JSON.stringify(body),
       });
     } catch {
-      throw new Error(ctrl.signal.aborted ? 'EVA Hub 没有及时响应，请稍后重试。' : '连不上 EVA Hub，请检查网络后重试。');
+      throw new Error(ctrl.signal.aborted ? '服务器没有及时响应，请稍后重试。' : '连不上服务器，请检查网络后重试。');
     }
     if (resp.status === 401 && !opts.allow401) {
       const err = new Error('登录已过期，请重新登录。');
@@ -331,7 +346,7 @@ function enterWorkspace() {
 /* ==================== Bootstrap & Auth ==================== */
 async function bootstrap() {
   $('loading-box').hidden = false;
-  $('loading-text').textContent = '正在连接 EVA Hub…';
+  $('loading-text').textContent = '正在连接服务器…';
   $('btn-reconnect').hidden = true;
   try {
     const info = await api('/api/bootstrap/state', {}, { method: 'GET', allow401: true });
@@ -344,7 +359,7 @@ async function bootstrap() {
     if (!info.authenticated) return enterAuthScreen('login');
     enterWorkspace();
   } catch {
-    $('loading-text').textContent = '无法连接 EVA Hub，请确认 ZeroTier / 局域网连接后重试。';
+    $('loading-text').textContent = '连不上服务器。请检查网络或 ZeroTier 后重试。';
     $('btn-reconnect').hidden = false;
   }
 }
@@ -361,7 +376,7 @@ $('setup-form').addEventListener('submit', async e => {
   try {
     await api('/api/bootstrap/setup', { code: c1 }, { allow401: true });
     $('setup-code').value = $('setup-code2').value = '';
-    showToast('EVA Hub 初始化完成');
+    showToast('初始化完成');
     enterWorkspace();
   } catch (err) {
     $('setup-error').textContent = err.message;
@@ -387,6 +402,9 @@ $('login-form').addEventListener('submit', async e => {
   }
 });
 
+// Without theme.js the page stays light and there is nothing to switch.
+if (typeof hubTheme === 'undefined') $('btn-theme').hidden = true;
+else $('btn-theme').onclick = () => showToast(hubTheme.next());
 $('btn-logout').onclick = async () => {
   try {
     await api('/api/logout', {}, { allow401: true });
@@ -449,19 +467,28 @@ function memoryStatus(bridge) {
   return '记忆暂不可用 · 接手时读取对话';
 }
 
+/** Shows the numbers of a page as boxes on the shelf beside the hamster. */
+function renderBoxes(id, entries) {
+  $(id).replaceChildren(...entries.map(([label, value, note]) => {
+    const box = el('div', 'kpi');
+    box.append(el('strong', typeof value === 'number' ? 'num' : '', String(value)), el('span', '', label), el('small', '', note));
+    return box;
+  }));
+}
+
 function renderKpis(ov) {
-  const kpi = (label, val, sub) => {
-    const c = el('div', 'kpi');
-    c.append(el('span', '', label), el('strong', '', String(val)), el('small', '', sub));
-    return c;
-  };
-  const memState = memoryStatus(ov.memory_bridge);
-  $('kpi-row').replaceChildren(
-    kpi('已接入设备', ov.devices.approved + ov.devices.paused, `在线 ${ov.devices.online} · 已暂停 ${ov.devices.paused} · 待审批 ${ov.devices.pending}`),
-    kpi('共享对话总数', ov.chats.all || 0, `有正文 ${ov.chats.full || 0} · 索引摘要 ${ov.chats.summary || 0}`),
-    kpi('密码库条目', ov.vault.active_entries || 0, `含密文 ${ov.vault.with_secret || 0} · 直读 ${ov.vault.policies?.device_read || 0} · 仅管理员 ${ov.vault.policies?.proxy_only || 0}`),
-    kpi('统一 MCP 网关', '运行中', memState)
-  );
+  const { pending, paused, online } = ov.devices;
+  const joined = ov.devices.approved + paused;
+  $('devices-say').textContent = pending ? `${pending} 台设备在等你批准。先核对设备编号，再点「批准接入」。` :
+    joined ? `${online} 台设备在线，没有等待批准的申请。每台设备的权限可以单独设置，也可以随时暂停。` :
+      '还没有设备。点「客户端下载」，在电脑上装好客户端并提交申请。';
+  $('devices-ham').dataset.mark = pending ? 'alert' : 'laptop';
+  renderBoxes('kpi-row', [
+    ['已接入设备', joined, `在线 ${online} · 已暂停 ${paused} · 待审批 ${pending}`],
+    ['共享对话', ov.chats.all || 0, `有正文 ${ov.chats.full || 0} · 索引摘要 ${ov.chats.summary || 0}`],
+    ['密码库凭据', ov.vault.active_entries || 0, `含密文 ${ov.vault.with_secret || 0} · 设备可读 ${ov.vault.policies?.device_read || 0}`],
+    ['统一 MCP', '运行中', memoryStatus(ov.memory_bridge).split(' · ')[0]],
+  ]);
 }
 
 /* ==================== TAB 1: ZeroTier Devices ==================== */
@@ -554,7 +581,7 @@ function buildDeviceCard(d) {
   titleRow.append(dot, el('h3', '', d.display_name));
   if (d.alias && d.alias !== d.name) titleRow.append(el('span', 'pill muted', d.name));
   const [stText, stClass] = d.status === 'approved' && ONLINE_META[d.online_state] ||
-    [STATUS_NAMES[d.status] || d.status, d.status === 'approved' ? 'ok' : d.status === 'paused' || d.status === 'pending' ? 'warn' : 'muted'];
+    [STATUS_NAMES[d.status] || d.status, { approved: 'ok', pending: 'todo', paused: '' }[d.status] ?? 'muted'];
   const stPill = el('span', 'pill ' + stClass, stText);
   titleRow.append(stPill);
   left.append(titleRow);
@@ -604,7 +631,7 @@ function buildDeviceCard(d) {
   if (isNew) scopeTags.append(el('span', 'muted-inline', '勾选后点「批准接入」'));
   else if (granted.length) scopeTags.append(...granted.map(name => el('span', 'agent-tag', SCOPE_SHORT[name])));
   else scopeTags.append(el('span', 'muted-inline', '未开启任何权限'));
-  const unsaved = el('span', 'pill warn', '有未保存的修改');
+  const unsaved = el('span', 'pill todo', '有未保存的修改');
   scopeSummary.append(el('strong', '', isNew ? '选择权限' : '权限与备注'), scopeTags, unsaved);
   const scopeBox = el('div', 'scope-grid');
   scopeWrap.append(scopeSummary, scopeBox);
@@ -646,7 +673,7 @@ function buildDeviceCard(d) {
     btns.append(denyBtn);
   } else {
     if (d.status === 'approved') {
-      const pauseBtn = el('button', 'warn-btn', '暂停访问');
+      const pauseBtn = el('button', '', '暂停访问');
       pauseBtn.onclick = () => askConfirm('临时暂停此设备？', `暂停后 ${d.display_name} 将立即无法通过 MCP 读密码或对话；保留设备身份，随时可一键恢复。`, false, () => decideDevice(d, 'pause'));
       btns.append(pauseBtn);
     } else if (d.status === 'paused') {
@@ -696,8 +723,8 @@ function filterDeviceCards() {
     if (ok) visible++;
   }
   $('devices-empty').hidden = visible > 0;
-  $('devices-empty').textContent = q ? '没有匹配的设备，换个关键词试试。' :
-    '还没有接入设备。点上方「客户端下载」给新电脑安装客户端，或点「后台直签 Token」手动添加。';
+  $('devices-empty').replaceChildren(q ? emptyBox('没有匹配的设备，换个关键词试试。', 'find') :
+    emptyBox('还没有接入设备。点上方「客户端下载」给新电脑安装客户端，或点「后台直签 Token」手动添加。'));
 }
 $('device-search').oninput = filterDeviceCards;
 
@@ -720,12 +747,13 @@ async function loadDevices(force = false) {
     const history = list.filter(d => !['pending', 'approved', 'paused'].includes(d.status));
 
     $('cnt-pending').textContent = String(pending.length);
+    $('cnt-pending').className = pending.length ? 'pill todo' : 'pill muted';
     $('cnt-active').textContent = String(active.length);
     $('cnt-history').textContent = String(history.length);
 
     keepFocus($('view-devices'), () => {
       if (pending.length) $('list-pending').replaceChildren(...pending.map(buildDeviceCard));
-      else $('list-pending').replaceChildren(el('div', 'empty-box', '暂无待审批设备。新电脑运行接入脚本后将自动出现在这里。'));
+      else $('list-pending').replaceChildren(el('div', 'empty-box', '暂无待审批设备。新电脑提交申请后会出现在这里。'));
 
       $('list-active').replaceChildren(...active.map(buildDeviceCard));
       filterDeviceCards();
@@ -844,11 +872,11 @@ $('prov-result-area').addEventListener('copy', ({ target }) => {
   if (token && target.value?.slice(target.selectionStart, target.selectionEnd).includes(token)) state.tokenSaved = true;
 });
 
-/* ==================== EVA Remote ==================== */
+/* ==================== Remote control ==================== */
 const REMOTE_STATES = {
   disabled: ['已禁用', 'muted'], not_installed: ['未安装', 'muted'],
-  connecting: ['连接中', ''], online: ['在线', 'ok'], degraded: ['连接降级', 'warn'],
-  offline: ['离线', 'muted'], busy: ['忙碌', 'warn'], updating: ['更新中', ''], error: ['异常', 'danger'],
+  connecting: ['连接中', ''], online: ['在线', 'ok'], degraded: ['连接降级', ''],
+  offline: ['离线', 'muted'], busy: ['忙碌', ''], updating: ['更新中', ''], error: ['异常', 'danger'],
 };
 const REMOTE_MODES = {
   none: '无服务', windows_service: 'Windows 服务', user_daemon: '用户守护进程', legacy_harness: '旧版 Harness',
@@ -859,7 +887,7 @@ function remoteStatus(d, brief = false) {
   const [label, color] = REMOTE_STATES[r.state] || REMOTE_STATES.disabled;
   const box = el('div', 'remote-status');
   const head = el('div', 'dev-title-row');
-  head.append(el('strong', '', 'EVA Remote'), el('span', 'pill ' + color, label));
+  head.append(el('strong', '', '手机远控'), el('span', 'pill ' + color, label));
   if (r.installed || r.last_heartbeat) head.append(el('span', '', REMOTE_MODES[r.service_mode] || '无服务'));
   if (r.last_heartbeat) head.append(el('span', 'muted-inline', '最近心跳 ' + fmtTime(r.last_heartbeat)));
   box.append(head);
@@ -975,7 +1003,7 @@ function remoteDevice(d, relay, origins) {
       actions.append(provision);
     }
   } else {
-    actions.append(el('span', 'pill warn', '设备已暂停'));
+    actions.append(el('span', 'pill', '设备已暂停'));
   }
   top.append(title, actions);
   card.append(top, remoteStatus(d));
@@ -1016,7 +1044,7 @@ function relayDeviceRow(device) {
   return row;
 }
 
-function renderRelay(relay, routes) {
+function renderRelay(relay, routes, managed) {
   $('remote-relay').hidden = !relay;
   if (!relay) return;
   const { running, realm_id, public_url, account, devices } = relay;
@@ -1034,13 +1062,14 @@ function renderRelay(relay, routes) {
   $('relay-table').hidden = !devices.length;
   $('relay-empty').hidden = !!devices.length;
   $('relay-devices').replaceChildren(...devices.map(relayDeviceRow));
-  $('relay-hint').textContent = !running ? '配置 EVA_HUB_RELAY_PORT 后重启 EVA Hub 即可启用内置中继。' :
+  $('relay-hint').textContent = !running ? '配置 EVA_HUB_RELAY_PORT 后重启服务即可启用内置中继。' :
     !account ? '请先设置手机登录账号，随后可为已批准的设备自动授权。' :
-    !relay.hasRoute ? '请添加或启用此注册域的线路，以便设备领取授权。' :
+    !relay.hasRoute ? (managed ? '请在服务器的 EVA_HUB_ROUTES_FILE 里添加或启用此注册域的线路，再重启服务，设备才能领取授权。' :
+      '请添加或启用此注册域的线路，以便设备领取授权。') :
     '已批准且开启远程控制的设备会在拉取配置时自动注册，无需手动输入注册码。';
   const existing = routes.find(r => r.realm_id === realm_id && r.endpoint === public_url);
   const routeButton = $('btn-relay-route');
-  routeButton.hidden = !running || relay.hasRoute;
+  routeButton.hidden = managed || !running || relay.hasRoute;
   routeButton.textContent = existing ? '启用内置线路' : '添加内置线路';
   routeButton.onclick = () => openRoute(existing ? { ...existing, enabled: true } :
     { name: '内置中继', kind: 'relay', realm_id, endpoint: public_url });
@@ -1296,7 +1325,7 @@ function nodeUpdatePanel(node) {
   return panel;
 }
 
-function nodeRow(node) {
+function nodeRow(node, managed) {
   const row = el('div', 'remote-route');
   row.dataset.key = 'node:' + node.realm_id;
   const info = el('div');
@@ -1338,7 +1367,7 @@ function nodeRow(node) {
         });
     }
   });
-  actions.append(add, sync, renew, remove);
+  actions.append(...(managed ? [] : [add]), sync, renew, remove);
   info.append(el('p', 'sub', node.synced_at ? '上次同步 ' + fmtTime(node.synced_at) : '等待首次同步'));
   row.append(info, nodeUpdatePanel(node), actions);
   return row;
@@ -1355,6 +1384,19 @@ async function loadRemote() {
     showError(err, '读取远程状态失败：');
   }
 }
+/** The next step until a phone reaches a computer. Routes from a file and paused devices have no buttons on this page. */
+function remoteSummary(routes, active, enabled, online, managed) {
+  if (!routes.some(r => r.enabled)) {
+    if (managed) return '还没有启用的线路。请在服务器的 EVA_HUB_ROUTES_FILE 里添加或启用，再重启服务。';
+    return routes.length ? '线路都已停用。在下方的线路里点「启用」，手机才能找到电脑。' :
+      '还没有启用的线路。先点「+ 新增线路」，手机才能找到电脑。';
+  }
+  if (online.length) return `${online.length} 台电脑在线，可以用手机连接。`;
+  if (enabled.length) return '已开启远控的电脑都不在线。';
+  if (active.some(d => d.status === 'approved')) return '还没有电脑开启远控。在下方的设备里点「开启远程控制」。';
+  return active.length ? '设备都已暂停。先到「设备网络」恢复设备。' : '还没有接入的设备。先到「设备网络」批准设备申请。';
+}
+
 function renderRemote({ devices, routes, relay, nodes = [], routes_managed: managed }) {
   const active = devices.filter(d => d.status === 'approved' || d.status === 'paused');
   const enabled = active.filter(d => d.status === 'approved' && d.scopes.remote_control);
@@ -1362,20 +1404,26 @@ function renderRemote({ devices, routes, relay, nodes = [], routes_managed: mana
   const installed = active.filter(d => d.remote?.installed);
   const live = routes.filter(r => r.enabled);
   if (relay) relay.hasRoute = live.some(r => r.realm_id === relay.realm_id);
-  renderRelay(relay, routes);
+  renderRelay(relay, routes, managed);
   $('node-panel').hidden = managed && !nodes.length;
   $('node-add').hidden = managed;
   for (const id of nodeJobs.keys()) {
     if (!nodes.some(n => n.realm_id === id)) nodeJobs.delete(id);
   }
-  $('node-list').replaceChildren(...nodes.map(nodeRow));
+  $('node-list').replaceChildren(...nodes.map(node => nodeRow(node, managed)));
   $('btn-new-route').hidden = managed;
-  if (managed) $('btn-relay-route').hidden = true;
   $('route-realm').defaultValue = relay?.realm_id || 'remote';
-  $('remote-summary').textContent = `已开启 ${enabled.length} 台 · 已安装 ${installed.length} 台 · 在线 ${online.length} 台 · 已启用线路 ${live.length} 条`;
+  $('remote-summary').textContent = remoteSummary(routes, active, enabled, online, managed);
+  $('remote-ham').dataset.mark = !live.length || !enabled.length ? 'alert' : online.length ? 'phone' : 'sleep';
+  renderBoxes('remote-boxes', [
+    ['已开启远控', enabled.length, `共 ${active.length} 台设备`],
+    ['已装远控引擎', installed.length, '在电脑客户端里安装'],
+    ['在线', online.length, '可以用手机连接'],
+    ['启用的线路', live.length, `共 ${routes.length} 条`],
+  ]);
   $('remote-realms').replaceChildren(...[...new Set(live.map(r => r.realm_id))].map(realm => new Option(realm, realm)));
   if ($('dlg-remote-provision').open) checkProvisionRealm();
-  const empty = managed ? '请在外部配置文件中添加线路后重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
+  const empty = managed ? '尚未配置线路。请在服务器的 EVA_HUB_ROUTES_FILE 里添加，再重启服务。' : '尚未配置线路。点击「新增线路」添加 Remote 服务地址。';
   $('remote-routes').replaceChildren(...(routes.length ? routes.map(route => routeRow(route, managed)) :
     [el('div', 'empty-box', empty)]));
   const origins = live.filter(r => r.realm_id === relay?.realm_id);
@@ -1470,34 +1518,6 @@ let chatSearchTimer = null;
 let chatLoadSeq = 0;
 let chatOpenSeq = 0;
 const FOLDER_PREVIEW_LIMIT = 8;
-const TRASH_SVG_PATHS = [
-  'M4.5 6h11',
-  'M8 6V4.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V6',
-  'M6 6l.7 9.6a1.4 1.4 0 0 0 1.4 1.4h3.8a1.4 1.4 0 0 0 1.4-1.4L14 6',
-  'M8.5 9.2v4.3',
-  'M11.5 9.2v4.3',
-];
-
-function makeSvg(paths, size = 15, cls = '') {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 20 20');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.7');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  if (cls) svg.setAttribute('class', cls);
-  for (const d of paths) {
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    svg.append(p);
-  }
-  return svg;
-}
 
 function compactRelativeTime(ts) {
   if (!Number.isFinite(ts)) return '';
@@ -1672,7 +1692,7 @@ function renderCodexDeviceBar(devices, stats) {
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(f.device === val));
     if (!isAll) {
-      btn.append(makeSvg(['M3 5h14v9H3z', 'M7 17h6', 'M10 14v3'], 14));
+      btn.append(icon('laptop'));
     }
     btn.append(el('span', '', label), el('span', 'tab-cnt', String(cnt)));
     btn.onclick = () => {
@@ -1722,10 +1742,8 @@ function renderCodexFolderTree(folders, total) {
 
   const tree = $('codex-folder-tree');
   if (!folders.length) {
-    tree.replaceChildren(el('div', 'empty-box',
-      hasFilter
-        ? '当前筛选或搜索条件下没有匹配的文件夹和对话。'
-        : '该设备暂无已同步对话。在对应电脑用统一 MCP 调用 chat_push_summary / chat_push_messages 或运行 eva_sync_chats.py 即可自动归入对应文件夹。'));
+    tree.replaceChildren(hasFilter ? emptyBox('没有匹配的文件夹和对话。', 'find') :
+      emptyBox('这台设备还没有同步过对话。在电脑客户端打开「本地对话 · 上传」，勾选后点「一键上传选中对话」。'));
     return;
   }
 
@@ -1739,8 +1757,7 @@ function renderCodexFolderTree(folders, total) {
     head.type = 'button';
     head.setAttribute('aria-expanded', String(open));
     head.append(
-      makeSvg(['M7.5 5.5 12.5 10l-5 4.5'], 13, 'folder-chev'),
-      makeSvg(['M2.5 6a1.5 1.5 0 0 1 1.5-1.5h3.8l1.6 1.8H16A1.5 1.5 0 0 1 17.5 7.8v6.7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5V6Z'], 15, 'folder-ico'),
+      el('i', 'folder-chev'), icon('folder'),
       el('span', 'folder-name', folder.name),
       el('span', 'folder-cnt', String(folder.total))
     );
@@ -1752,7 +1769,7 @@ function renderCodexFolderTree(folders, total) {
     folderDel.type = 'button';
     folderDel.title = `删除分组「${folder.name}」（共 ${folder.total} 条对话）`;
     folderDel.setAttribute('aria-label', folderDel.title);
-    folderDel.append(makeSvg(TRASH_SVG_PATHS, 14));
+    folderDel.append(icon('trash'));
     folderDel.onclick = () => confirmDeleteFolder(folder);
     headRow.append(head, folderDel);
     wrap.append(headRow);
@@ -1792,7 +1809,7 @@ function renderCodexFolderTree(folders, total) {
         delBtn.type = 'button';
         delBtn.title = `删除对话《${item.title}》`;
         delBtn.setAttribute('aria-label', delBtn.title);
-        delBtn.append(makeSvg(TRASH_SVG_PATHS, 13));
+        delBtn.append(icon('trash'));
         delBtn.onclick = () => confirmDeleteChat(item.chat_key, item.title);
 
         itemWrap.append(row, delBtn);
@@ -1872,7 +1889,7 @@ async function readChat(chatKey, startSeq = 1) {
     const cm = COMP_META[detail.completeness] || COMP_META.index_only;
     const badges = $('reader-badges');
     const pending = detail.completeness === 'full' && !detail.snapshot_verified;
-    const badge = el('span', 'pill ' + (pending ? 'warn' : cm.cls),
+    const badge = el('span', 'pill ' + (pending ? '' : cm.cls),
       detail.completeness === 'full'
         ? (pending ? '待校验' : '已校验') + ' · ' + detail.message_count + ' 条'
         : cm.label);
@@ -1881,7 +1898,7 @@ async function readChat(chatKey, startSeq = 1) {
       badge,
       el('span', 'pill muted', SOURCE_NAMES[detail.source] || detail.source)
     );
-    if (detail.archived) badges.append(el('span', 'pill warn', '已归档'));
+    if (detail.archived) badges.append(el('span', 'pill muted', '已归档'));
     if (detail.project_id) badges.append(el('span', 'pill muted', detail.project_id));
 
     $('reader-title').textContent = detail.title;
@@ -2158,7 +2175,7 @@ function describeActiveChatFilters() {
 function confirmDeleteChat(chatKey, title) {
   askConfirm(
     '删除此共享对话？',
-    `将从 EVA Hub 云端永久删除《${title || chatKey}》及其已上传的消息正文（不影响原电脑本地记录）。`,
+    `将从云端永久删除《${title || chatKey}》及其已上传的消息正文（不影响原电脑本地记录）。`,
     true,
     async () => {
       await api('/api/admin/chats/action', { action: 'delete', chat_key: chatKey, title: title || '' });
@@ -2178,7 +2195,7 @@ function confirmDeleteFolder(folder) {
   const keysInView = (folder.items || []).map(it => it.chat_key);
   askConfirm(
     `删除分组「${folder.name}」？`,
-    `将从 EVA Hub 云端永久删除 ${devScope}分组「${folder.name}」中的 ${folder.total} 条共享对话${filterHint}，不会影响各电脑本地原始文件。`,
+    `将从云端永久删除 ${devScope}分组「${folder.name}」中的 ${folder.total} 条共享对话${filterHint}，不会影响各电脑本地原始文件。`,
     true,
     async () => {
       let res;
@@ -2286,7 +2303,7 @@ $('btn-sync-drawer').onclick = () => {
         el('strong', '', `${s.device_label} · ${SOURCE_NAMES[s.source] || s.source}`),
         el('small', 'sub', `共 ${s.total_chats || 0} 条${modeHint} · 最近同步 ${fmtTime(s.synced_at)}`)
       );
-      const cls = s.status === 'ok' ? 'ok' : ['partial', 'never', 'error'].includes(s.status) ? 'warn' : 'muted';
+      const cls = { ok: 'ok', error: 'danger', partial: 'todo', never: 'todo' }[s.status] ?? 'muted';
       row.append(left, el('span', `pill ${cls}`, SYNC_STATUS_LABELS[s.status] || s.status));
       return row;
     }));
@@ -2350,19 +2367,18 @@ async function loadVault(more = false) {
       }, state.vaultItems, more),
     ]);
     if (seq !== vaultLoadSeq) return;
-    const mk = (l, v, s) => { const c = el('div', 'kpi'); c.append(el('span', '', l), el('strong', '', String(v)), el('small', '', s)); return c; };
-    $('vault-stats-bar').replaceChildren(
-      mk('有效凭据', stats.active_entries || 0, `已加密存储密文 ${stats.with_secret || 0} 条`),
-      mk('授权设备可直读', stats.policies?.device_read || 0, `每设备限流 ${stats.read_limit_per_min}/分钟`),
-      mk('仅管理员可解密', stats.policies?.proxy_only || 0, '授权设备无法读取明文'),
-      mk('仅历史目录', stats.policies?.catalog_only || 0, '仅供检索参考')
-    );
+    renderBoxes('vault-stats-bar', [
+      ['有效凭据', stats.active_entries || 0, `已加密存储 ${stats.with_secret || 0} 条`],
+      ['设备可直读', stats.policies?.device_read || 0, `每台每分钟最多 ${stats.read_limit_per_min} 次`],
+      ['仅管理员', stats.policies?.proxy_only || 0, '设备无法读取明文'],
+      ['仅历史目录', stats.policies?.catalog_only || 0, '仅供检索参考'],
+    ]);
 
     const items = state.vaultItems = res.items;
     showMore($('vault-more'), items.length, res.total, () => loadVault(true));
     const list = $('vault-list');
     if (!items.length) {
-      list.replaceChildren(el('div', 'empty-box', '暂无匹配的凭据条目。可点击右上角「+ 新建凭据」或「导入旧目录 JSON」。'));
+      list.replaceChildren(emptyBox('没有匹配的凭据。换个条件，或点「+ 新建凭据」。', 'find'));
     } else {
       list.replaceChildren(...items.map(it => {
         const b = el('button', 'vault-row' + (it.id === state.vaultSelectedId ? ' selected' : ''));
@@ -2375,8 +2391,7 @@ async function loadVault(more = false) {
         sub.append(el('span', '', it.category));
         if (it.project) sub.append(el('span', '', '· ' + it.project));
         if (it.username) sub.append(el('span', 'mono', '· ' + it.username));
-        if (it.has_secret) sub.append(el('span', 'pill ok', '已存密文'));
-        else sub.append(el('span', 'pill muted', '仅目录'));
+        sub.append(el('span', '', it.has_secret ? '· 已存密文' : '· 仅目录'));
         b.append(head, sub);
         b.onclick = () => openVaultDetail(it.id);
         return b;
@@ -2559,7 +2574,7 @@ async function readVaultDetail(entryId) {
       spHead.append(revealBtn);
       spBody.append(el('small', 'sub', '点击「解密查看」将在本次管理会话中临时解密，并自动记录至安全审计日志。'));
     } else {
-      spBody.append(el('small', 'sub', '点击右上角「编辑」可为此条目补充加密密码或 API Token。'));
+      spBody.append(el('small', 'sub', '点「编辑」可以为此条目补充加密密码或 API Token。'));
     }
     secretPanel.append(spHead, spBody);
 
@@ -2999,7 +3014,7 @@ function showHubStatus(info) {
   $('hub-update-apply').disabled = false;
   if (running) {
     if (!waiting && !trusting) rememberHubUpdate(job.id);
-    hubNotice(trusting ? '正在验证' : '正在更新', step + '… 关闭窗口不会中断操作。', 'warn');
+    hubNotice(trusting ? '正在验证' : '正在更新', step + '… 关闭窗口不会中断操作。', '');
   } else if (info.checking) {
     hubNotice('正在检查', '正在从 Git 获取并验证后台版本信息…');
   } else if (!info.enabled) {
@@ -3008,11 +3023,11 @@ function showHubStatus(info) {
     } else if (info.setup === 'missing') {
       hubNotice('待配置', '更新器已安装。先配置 GitHub、Gitee 或 Gitea 发布源，再核对并信任签名。');
     } else if (info.setup === 'unsigned') {
-      hubNotice('需签名', '当前配置没有验签公钥。请导入带签名验证信息的发布配置。', 'warn');
+      hubNotice('需签名', '当前配置没有验签公钥。请导入带签名验证信息的发布配置。', 'todo');
     } else if (info.setup === 'confirm') {
-      if (hubTrust.hidden) hubNotice('信息不完整', '请检查发布源后重新打开系统更新。', 'warn');
+      if (hubTrust.hidden) hubNotice('信息不完整', '请检查发布源后重新打开系统更新。', 'todo');
       else hubNotice('待确认', '请确认系统更新的可信来源。确认后仍需手动检查和安装更新。');
-    } else hubNotice('尚未启用', '需要先在服务器上启用独立更新程序。', 'warn');
+    } else hubNotice('尚未启用', '需要先在服务器上启用独立更新程序。', 'todo');
   } else if (info.issue) {
     hubNotice('检查失败', info.issue === 'verification' ? '发布清单缺失或签名不通过，请核对发布源。' :
       '未能读取发布信息，请检查网络和 Git 仓库后重试。', 'danger');
@@ -3021,7 +3036,7 @@ function showHubStatus(info) {
   } else if (info.latest) {
     hubNotice('已是最新', '当前版本无需升级。', 'ok');
   } else if (job.state === 'rolled_back') {
-    hubNotice('已回滚', step + '时更新失败，已恢复上一个版本。', 'warn');
+    hubNotice('已回滚', step + '时更新失败，已恢复上一个版本。', 'danger');
   } else if (job.state === 'failed') {
     hubNotice('更新失败', job.stage === 'rollback' ? '自动回滚失败，请在宿主机上检查服务和备份。' :
       job.stage === 'fetching' ? '未能获取匹配的源码。请核对版本标签、网络和宿主机 root 的 Git 只读权限。' :
@@ -3029,7 +3044,7 @@ function showHubStatus(info) {
   } else if (job.state === 'succeeded' && job.stage === 'trusted') {
     hubNotice('已信任', '系统更新已启用。点击「检查更新」查看可用版本。', 'ok');
   } else if (job.state === 'succeeded' && job.version === info.current) {
-    hubNotice('更新成功', 'EVA Hub v' + info.current + ' 已通过健康检查。', 'ok');
+    hubNotice('更新成功', 'v' + info.current + ' 已通过健康检查。', 'ok');
   } else {
     hubNotice('就绪', '点击「检查更新」查看可用的后台版本。');
   }
@@ -3073,11 +3088,11 @@ async function loadHubUpdate(action = '', selection = {}) {
       return;
     }
     if (!action && pendingHubUpdate() && !err.status) {
-      hubNotice('等待服务恢复', '正在重新连接 Hub，恢复后将刷新页面…', 'warn');
+      hubNotice('等待服务恢复', '正在重新连接 Hub，恢复后将刷新页面…', '');
       poll = true;
     } else {
       hubNotice('操作未确认', action === '/trust' ? '请重新打开系统更新，核对当前发布源和验证结果。' :
-        err.status === 400 ? err.message : '请重新打开系统更新，查看最新状态。', 'warn');
+        err.status === 400 ? err.message : '请重新打开系统更新，查看最新状态。', 'todo');
       $('hub-update-check').disabled = false;
       $('hub-update-apply').hidden = true;
     }
@@ -3087,7 +3102,7 @@ async function loadHubUpdate(action = '', selection = {}) {
     else {
       rememberHubUpdate('');
       hubTrustId = '';
-      hubNotice('等待超时', '请稍后重新打开系统更新查看结果，操作不会重复执行。', 'warn');
+      hubNotice('等待超时', '请稍后重新打开系统更新查看结果，操作不会重复执行。', 'todo');
     }
   }
 }
@@ -3116,7 +3131,7 @@ $('hub-update-check').onclick = () => loadHubUpdate('/check');
 $('hub-update-apply').onclick = () => {
   const selection = hubSelection;
   if (!selection) return;
-  askConfirm('更新至 EVA Hub v' + selection.version + '？',
+  askConfirm('更新至 v' + selection.version + '？',
     '即将备份并切换服务器容器。请先结束远控任务。切换时连接会中断，完成后请重新登录。',
     false, () => loadHubUpdate('/apply', selection));
 };
@@ -3355,7 +3370,7 @@ function renderDownloads(result, refreshed) {
     case 'ready':
       if (releaseCache.client && releaseCache.android) {
         downloadMessage(saved ? '已保存发布源并刷新双端安装包。' : refreshed ? '已从 Git 刷新安装包。' : '以下安装包来自 Hub 缓存。', 'ok');
-      } else downloadMessage('部分安装包暂不可用，请刷新或检查发布源。', 'warn');
+      } else downloadMessage('部分安装包暂不可用，请刷新或检查发布源。', 'error');
       break;
     case 'syncing':
       downloadMessage(result.configuring ? '正在验证新发布源和双端安装包，验证成功后自动保存。' + retained :
@@ -3371,7 +3386,7 @@ function renderDownloads(result, refreshed) {
       break;
     }
     case 'disabled':
-      downloadMessage('服务器已停用发布源。' + retained, 'warn');
+      downloadMessage('服务器已停用发布源。' + retained);
       break;
     case 'invalid':
       downloadMessage((editable ? '发布源配置无效，点击「从 Git 刷新」重新配置。' :
@@ -3379,7 +3394,7 @@ function renderDownloads(result, refreshed) {
       break;
     case 'unconfigured':
       downloadMessage((editable ? '点击「从 Git 刷新」配置 GitHub、Gitee 或 Gitea 发布源，获取双端安装包。' :
-        '发布源由服务器管理，请检查容器中的 /config/updates.json。') + retained, 'warn');
+        '发布源由服务器管理，请检查容器中的 /config/updates.json。') + retained);
       break;
   }
 }
@@ -3415,7 +3430,7 @@ async function loadDownloads(refresh = false, deadline = Date.now() + 90000, wat
       } else if (!result.editable || result.state === 'disabled') {
         hubConfigure.hidden = true;
         hubTrust.disabled = hubTrust.hidden;
-        hubNotice('外部管理', '发布源由服务器管理。请核对挂载的 updates.json，并使用带签名验证的配置。', 'warn');
+        hubNotice('外部管理', '发布源由服务器管理。请核对挂载的 updates.json，并使用带签名验证的配置。', 'todo');
       } else {
         hubConfigure.disabled = false;
         hubTrust.disabled = hubTrust.hidden;
@@ -3441,7 +3456,7 @@ async function loadDownloads(refresh = false, deadline = Date.now() + 90000, wat
     }
   }
   if (system) {
-    hubNotice('状态待确认', '暂未确认发布源的验证结果，可稍后重新读取状态。', 'warn');
+    hubNotice('状态待确认', '暂未确认发布源的验证结果，可稍后重新读取状态。', 'todo');
     hubConfigure.disabled = false;
     hubConfigure.textContent = '重新读取状态';
     hubConfigure.onclick = () => {
@@ -3565,12 +3580,12 @@ function guideValue(title, value) {
 }
 
 function setupLines(info) {
-  const warning = message => el('p', 'guide-warning', message);
-  if (info.error) return [warning(info.error)];
+  const note = message => el('p', 'guide-note', message), problem = message => el('p', 'guide-note bad', message);
+  if (info.error) return [problem(info.error)];
   const rows = [];
   if (info.hosts) {
     if (info.settings) {
-      rows.push(warning('Hub 使用自定义端口。首次运行前，将下方 JSON 保存至 %USERPROFILE%\\.eva-hub\\endpoints.json。已有设备配置请保留。'),
+      rows.push(note('Hub 使用自定义端口。首次运行前，将下方 JSON 保存至 %USERPROFILE%\\.eva-hub\\endpoints.json。已有设备配置请保留。'),
         guideValue('首次接入配置', info.settings));
     }
     rows.push(guideValue('首选主机', info.hosts[0]));
@@ -3579,8 +3594,8 @@ function setupLines(info) {
   } else {
     rows.push(guideValue('Remote 主地址', info.url));
     for (const url of info.backups) rows.push(guideValue('Remote 备用地址', url));
-    if (info.plain) rows.push(warning('该线路会明文传输登录信息。仅限可信隔离网络，建议改用 HTTPS。'));
-    if (info.needsAccount) rows.push(warning('尚未设置手机登录账号，请先在「远程管理」中创建。'));
+    if (info.plain) rows.push(problem('该线路会明文传输登录信息。仅限可信隔离网络，建议改用 HTTPS。'));
+    if (info.needsAccount) rows.push(note('尚未设置手机登录账号，请先在「远程管理」中创建。'));
   }
   return rows;
 }
@@ -3640,7 +3655,7 @@ const AUDIT_ACTIONS = {
     node_pair: '配对节点', node_sync: '同步节点授权', node_remove: '移除节点', node_forget: '忘记节点', node_check: '检查节点更新',
     node_upgrade: '升级节点',
   },
-  release: { configure_source: '配置客户端发布源', trust_hub_source: '信任系统更新来源', update_hub: '更新 EVA Hub' },
+  release: { configure_source: '配置客户端发布源', trust_hub_source: '信任系统更新来源', update_hub: '更新服务器' },
 };
 const AUDIT_STATUS = {
   ok: '成功', denied: '已拒绝', rate_limited: '已限流', error: '出错', failed: '失败', not_found: '未找到',

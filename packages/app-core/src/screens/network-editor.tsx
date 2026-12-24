@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Alert, KeyboardAvoidingView, Modal, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Check, ChevronDown, ChevronUp, X } from 'lucide-react-native'
+import { Alert, KeyboardAvoidingView, Modal, NativeModules, ScrollView, Text } from 'react-native'
+import { Check, ChevronDown, ChevronUp, X } from '../ui/icons'
 import { getActiveLanguage, strings } from '../locales/i18n'
 import { useAppStore } from '../state/store'
 import { normalizeServerUrl } from '../lib/server-url'
@@ -12,6 +12,8 @@ import { Toggle } from '../ui/toggle'
 import { useTheme } from '../ui/theme-context'
 import { radius, spacing, type } from '../ui/theme'
 import { useResponsiveLayout } from '../ui/responsive'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const MAX_MOONS = 4
 
@@ -21,8 +23,8 @@ export function networkText() {
     up: '优先', down: '后移', server: '服务器地址', alias: '同域地址', sharedWith: '共享登录 · ',
     direct: '允许 WebRTC 直连', overlayRoute: 'IPv4 走内置 ZeroTier',
     pathHint: '按顺序尝试，关闭自动切换时仅使用主地址。同域地址共享登录，新增后需重新授权。独立服务器需分别登录。默认仅中继，直连会向对端提供网络地址。',
-    guide: '先连接你的 EVA Hub，再登录账号', title: '服务器与线路', prompt: '请先配置 Remote 地址', manual: '点此手动填写地址',
-    scan: '扫码更省事。在另一台设备上打开 EVA Hub 后台的「远程管理」，找到电脑，点「手机扫码连接」，再用这部手机的系统相机扫码，核对后地址会自动填好。',
+    guide: '先填写服务器地址，再登录账号', title: '服务器与线路', prompt: '请先配置 Remote 地址', manual: '点此手动填写地址',
+    scan: '扫码更省事。在另一台设备上打开 OneForAll 网页后台的「远程管理」，找到电脑，点「手机扫码连接」，再用这部手机的系统相机扫码，核对后地址会自动填好。',
     baseUrl: 'Remote 主地址', lanUrl: '局域网地址', backupUrl: '备用 Remote',
     auto: '自动切换线路', options: '可选线路', test: '测试连接', testing: '测试中…', ok: '连接成功',
     unreachable: '连接或校验失败，请检查地址、网络和证书。', clear: '清空', save: '保存', network: '选填，用 ZeroTier 组网时再设置',
@@ -49,8 +51,8 @@ export function networkText() {
     up: 'Move up', down: 'Move down', server: 'Server URL', alias: 'Alias', sharedWith: 'Shares sign-in with ',
     direct: 'Allow direct WebRTC', overlayRoute: 'Route IPv4 over built-in ZeroTier',
     pathHint: 'Automatic switching follows this order. Turning it off uses only the primary URL. Adding an alias requires signing in again. Independent servers need separate sign-in. Direct WebRTC shares network addresses with the peer and is off by default.',
-    guide: 'Connect to your EVA Hub, then sign in', title: 'Servers and routes', prompt: 'Set up Remote', manual: 'Tap to enter the address',
-    scan: 'Scanning is easier. On another device, open 「远程管理」 (remote management) in the EVA Hub console, find your computer, choose 「手机扫码连接」 (scan to connect), and scan the code with the camera app of this phone. It fills in the address.',
+    guide: 'Enter the server address, then sign in', title: 'Servers and routes', prompt: 'Set up Remote', manual: 'Tap to enter the address',
+    scan: 'Scanning is easier. On another device, open 「远程管理」 (remote management) in the OneForAll web console, find your computer, choose 「手机扫码连接」 (scan to connect), and scan the code with the camera app of this phone. It fills in the address.',
     baseUrl: 'Remote URL', lanUrl: 'LAN alias', backupUrl: 'Backup Remote',
     auto: 'Automatic switching', options: 'Optional routes', test: 'Test', testing: 'Testing…', ok: 'Verified',
     unreachable: 'Check the URL, network and certificate.', clear: 'Clear', save: 'Save', network: 'Optional, only for ZeroTier networks',
@@ -83,7 +85,7 @@ function Editor({ title, busy, close, children, footer }: {
   return <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => { if (!busy) close() }}>
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'center', padding: spacing.md, backgroundColor: colors.modalBackdrop }}>
       <View accessibilityViewIsModal style={{ width: '100%', maxWidth: 540, maxHeight: sheetMaxHeight, flexShrink: 1,
-        alignSelf: 'center', backgroundColor: colors.surface, padding: spacing.lg, borderRadius: radius.lg, gap: spacing.sm }}>
+        alignSelf: 'center', backgroundColor: colors.surface, borderWidth: UNIT, borderColor: colors.frame, padding: spacing.lg, borderRadius: radius.lg, gap: spacing.sm }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: spacing.xs }}>
           <Text accessibilityRole="header" style={{ ...type.heading, color: colors.ink, flex: 1 }}>{title}</Text>
           <IconButton icon={X} label={strings.common.close} disabled={busy} onPress={close} />
@@ -100,7 +102,7 @@ function Editor({ title, busy, close, children, footer }: {
         <View style={{
           gap: spacing.sm,
           paddingTop: spacing.sm,
-          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopWidth: UNIT,
           borderTopColor: colors.border,
         }}>
           {footer}
@@ -245,7 +247,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
         const key = 'path-' + index
         const title = (index + 1) + ' · ' + (path.anchor ? main ? t.baseUrl : t.backupUrl : t.alias)
         const anchor = paths.find(entry => entry.realm === path.realm && entry.anchor)
-        return <View key={key} style={{ borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
+        return <View key={key} style={{ borderColor: colors.border, borderWidth: UNIT,
           padding: spacing.md, borderRadius: radius.md, gap: spacing.sm }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <Text style={{ color: colors.ink, fontWeight: '600', flex: 1 }}>{title}</Text>

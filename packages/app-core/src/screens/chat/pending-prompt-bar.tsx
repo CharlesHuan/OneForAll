@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { Alert, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
+import { Alert, AppState, ScrollView, Text, TextInput } from 'react-native'
 import { changePending, maxPendingChars, nextPrompt, pendingLimit, type PendingPrompt } from '../../lib/pending-prompts'
 import { getActiveLanguage, strings } from '../../locales/i18n'
 import { browseKey, browseScope, flushBrowseMemory, updateBrowseEntry, useBrowseMemory } from '../../services/browse-memory'
@@ -7,6 +7,7 @@ import { pendingPrompts } from '../../services/pending-prompts'
 import { createNativeRpcId } from '../../services/rpc-id'
 import { getConnectionGeneration, useAppStore } from '../../state/store'
 import { useTheme } from '../../ui/theme-context'
+import { Pressable, View } from '../../ui/pixel'
 
 type Props = {
   scope: string; sessionId: string; draft: string; setDraft(value: string): void; submit(): void
@@ -96,7 +97,7 @@ export function PendingPromptBar({ scope, sessionId, draft, setDraft, submit, re
   if (!rows.length && !staging) return null
   const labels = zh ? { next: '下一轮', saved: '暂存', unknown: '结果待核实', sending: '提交中' }
     : { next: 'Next turn', saved: 'Save', unknown: 'Unconfirmed', sending: 'Sending' }
-  return <View style={{ marginHorizontal: 12, backgroundColor: colors.surface, borderRadius: 12 }}>
+  return <View style={{ marginHorizontal: 12, backgroundColor: colors.surface, borderRadius: 3 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
       {rows.length > 0 && action(`${uncertain.length ? '⚠ ' : ''}${zh ? '待处理' : 'Pending'} (${rows.length}) ${expanded ? '⌃' : '⌄'}`, () => setExpanded(!expanded))}
       {staging && running && steer && action(zh ? '立即补充' : 'Steer now', submit, !canSend)}

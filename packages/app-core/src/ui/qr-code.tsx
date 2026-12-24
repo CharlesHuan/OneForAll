@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { View } from 'react-native'
+import { View } from './pixel'
 import Svg, { Path, Rect } from 'react-native-svg'
 import qrcode from 'qrcode-generator'
 
@@ -38,7 +38,7 @@ export function QrCode({ value, size, label, color = '#000000', backgroundColor 
       accessible
       accessibilityRole="image"
       accessibilityLabel={label}
-      style={{ width: size, height: size, borderRadius: 12, overflow: 'hidden' }}
+      style={{ width: size, height: size, borderRadius: 3, overflow: 'hidden' }}
     >
       <Svg width={size} height={size} viewBox={`0 0 ${modules} ${modules}`}>
         <Rect width={modules} height={modules} fill={backgroundColor} />

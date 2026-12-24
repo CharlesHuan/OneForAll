@@ -1,4 +1,5 @@
 import type { AgentAcpClient } from '@dsh-remote/client-core'
+import { strings } from '../locales/i18n'
 
 export interface AntigravityUsageBucket {
   id: string
@@ -111,39 +112,35 @@ export async function loadAntigravityUsage(
   return parseAntigravityUsageResponse(raw)
 }
 
-function findPrimaryBucket(usage: AntigravityUsageData | undefined, preferredId: string, windowType: string): AntigravityUsageBucket | undefined {
-  if (!usage || usage.groups.length === 0) return undefined
-  for (const group of usage.groups) {
-    const exact = group.buckets.find(b => b.id === preferredId)
-    if (exact) return exact
-  }
-  const geminiGroup = usage.groups.find(g => /gemini/i.test(g.name)) ?? usage.groups[0]
-  const inPrimary = geminiGroup?.buckets.find(b => b.window === windowType)
-  if (inPrimary) return inPrimary
-  for (const group of usage.groups) {
-    const anyMatch = group.buckets.find(b => b.window === windowType)
-    if (anyMatch) return anyMatch
-  }
-  return undefined
+/**
+ * Antigravity limits the models of Google and those of others separately, for example "Gemini Models" and
+ * "Claude and GPT models". The first word of a model id names its group. Without a model it is the group of Gemini.
+ */
+export function selectAntigravityGroup(usage?: AntigravityUsageData, model = 'gemini'): AntigravityUsageGroup | undefined {
+  const maker = /^[a-z]+/.exec(model.toLowerCase())?.[0]
+  return usage?.groups.find(group => maker !== undefined && group.name.toLowerCase().split(/[^a-z]+/).includes(maker))
 }
 
-export function selectAntigravityPrimaryWeeklyPercent(usage?: AntigravityUsageData): number | undefined {
-  const bucket = findPrimaryBucket(usage, 'gemini-weekly', 'weekly') ?? usage?.groups[0]?.buckets[0]
-  return bucket?.remainingPercent
+function remainingOf(group: AntigravityUsageGroup | undefined, window: string): number | undefined {
+  return group?.buckets.find(bucket => bucket.window === window || bucket.id.endsWith(`-${window}`))?.remainingPercent
 }
 
-export function selectAntigravityPrimary5hPercent(usage?: AntigravityUsageData): number | undefined {
-  return findPrimaryBucket(usage, 'gemini-5h', '5h')?.remainingPercent
+export function selectAntigravityPrimaryWeeklyPercent(usage?: AntigravityUsageData, model?: string): number | undefined {
+  return remainingOf(selectAntigravityGroup(usage, model), 'weekly')
+}
+
+export function selectAntigravityPrimary5hPercent(usage?: AntigravityUsageData, model?: string): number | undefined {
+  return remainingOf(selectAntigravityGroup(usage, model), '5h')
 }
 
 export function formatAntigravityGroupTitle(name: string): string {
-  if (/^gemini\s+models$/i.test(name.trim())) return 'Gemini 模型组'
-  if (/^claude\s+and\s+gpt\s+models$/i.test(name.trim())) return 'Claude / GPT 模型组'
+  if (/^gemini\s+models$/i.test(name.trim())) return strings.quota.geminiModels
+  if (/^claude\s+and\s+gpt\s+models$/i.test(name.trim())) return strings.quota.claudeGptModels
   return name
 }
 
 export function formatAntigravityBucketTitle(bucket: AntigravityUsageBucket): string {
-  if (bucket.window === 'weekly') return '周限额 (7 天)'
-  if (bucket.window === '5h') return '5 小时限额'
+  if (bucket.window === 'weekly') return strings.quota.sevenDays
+  if (bucket.window === '5h') return strings.quota.fiveHours
   return bucket.name
 }

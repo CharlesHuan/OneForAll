@@ -1,17 +1,19 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { ChevronRight, Eye, EyeOff, History } from 'lucide-react-native'
+import { StyleSheet, Text } from 'react-native'
+import { ChevronRight, Eye, EyeOff, History } from '../ui/icons'
 import { useAppStore } from '../state/store'
 import { remoteHostVisibilityStrings, strings } from '../locales/i18n'
 import type { Messages } from '../locales/types'
 import type { ConnectionPhase, RemoteDevice } from '../types'
 import { deviceVersionSubtitle, platformIcon } from '../lib/device-display'
 import { hideOfflineHost, hostListScope, isHostHidden, unhideOfflineHost, useBrowseMemory } from '../services/browse-memory'
-import { BlurHeaderFrame, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
+import { HeaderFrame, GroupCard, GroupRow, IconButton, Screen, SectionTitle, TopBar } from '../ui/components'
 import { Toggle } from '../ui/toggle'
 import { useResponsiveLayout } from '../ui/responsive'
 import { spacing, type, type ThemeColors } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 const EMPTY_HIDDEN_HOSTS: readonly string[] = []
 
@@ -134,7 +136,7 @@ export function RemoteHostsScreen({
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame
+      <HeaderFrame
         header={
           <TopBar
             title={strings.remoteHosts.title}
@@ -184,7 +186,7 @@ export function RemoteHostsScreen({
                     accessibilityLabel={strings.remoteHosts.autoConnectTitle}
                     value={autoConnectHost}
                     onValueChange={onToggleAutoConnectHost}
-                    trackColor={{ false: colors.disabled, true: colors.primary }}
+                    trackColor={{ false: colors.disabled, true: colors.brand }}
                     thumbColor={colors.white}
                   />
                 }
@@ -192,7 +194,7 @@ export function RemoteHostsScreen({
             </GroupCard>
           </View>
         </Screen>
-      </BlurHeaderFrame>
+      </HeaderFrame>
     </View>
   )
 }
@@ -206,7 +208,7 @@ function hostStatus(device: RemoteDevice, isCurrent: boolean, phase: ConnectionP
   const connected = isCurrent && phase === 'connected'
   const connecting = isCurrent && (phase === 'connecting' || phase === 'reconnecting')
   if (connected) return { dot: colors.onlineDot, label: s.status.online }
-  if (connecting) return { dot: colors.warning, label: s.status.waiting }
+  if (connecting) return { dot: colors.primary, label: s.status.waiting }
   if (device.online) return { dot: colors.onlineDot, label: s.status.online }
   return { dot: colors.disabled, label: s.status.offline }
 }
@@ -216,7 +218,7 @@ function createStyles(colors: ThemeColors) {
     flex: { flex: 1, backgroundColor: colors.background },
     contentColumn: { width: '100%', alignSelf: 'center' },
     singleHostNote: { ...type.caption, color: colors.muted, marginTop: spacing.xs, paddingHorizontal: spacing.md },
-    rowSeparator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginLeft: spacing.md + 28 + spacing.sm },
+    rowSeparator: { height: UNIT, backgroundColor: colors.border, marginLeft: spacing.md + 28 + spacing.sm },
     hostRow: { flexDirection: 'row', alignItems: 'center', paddingRight: spacing.xs },
     hostMain: {
       flex: 1,
@@ -235,7 +237,7 @@ function createStyles(colors: ThemeColors) {
     hostDetail: { ...type.small, color: colors.muted },
     hostActions: { flexDirection: 'row', alignItems: 'center' },
     statusInline: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    statusDot: { width: 7, height: 7, borderRadius: 4 },
+    statusDot: { width: 7, height: 7, borderRadius: 1 },
     statusText: { ...type.caption, color: colors.muted },
     emptyBlock: { paddingVertical: spacing.lg, paddingHorizontal: spacing.md, gap: spacing.xs },
     emptyTitle: { ...type.bodyStrong, color: colors.ink, textAlign: 'center' },

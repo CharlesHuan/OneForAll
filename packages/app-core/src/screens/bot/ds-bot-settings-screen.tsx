@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  View,
 } from 'react-native'
 import { Alert } from '../../ui/alert'
 import {
@@ -31,8 +28,8 @@ import {
   Trash2,
   Users,
   X,
-  type LucideIcon,
-} from 'lucide-react-native'
+  type PixelIcon,
+} from '../../ui/icons'
 import { strings as s } from '../../locales/i18n'
 import {
   canDeleteBot,
@@ -54,7 +51,7 @@ import {
 import { requireBotClient, useAppStore } from '../../state/store'
 import { useBotTeamStore } from '../../state/bot-store'
 import {
-  BlurHeaderFrame,
+  HeaderFrame,
   GroupCard,
   GroupRow,
   IconButton,
@@ -98,6 +95,8 @@ import {
   folderBasename,
   formatCompactTokens,
 } from './shared-panels'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export type DsBotSettingsTab =
   | 'general'
@@ -118,7 +117,7 @@ interface TabItem {
   id: DsBotSettingsTab
   label: string
   detail: string
-  icon: LucideIcon
+  icon: PixelIcon
 }
 
 const KNOWN_LOCAL_AGENTS = [
@@ -454,7 +453,7 @@ export function DsBotSettingsModal({
 
   const activeTabItem = subpage ? tabs.find(t => t.id === subpage) ?? null : null
   const visibleError = actionError ?? error
-  const switchColors = { trackColor: { false: colors.disabled, true: colors.primary }, thumbColor: colors.white } as const
+  const switchColors = { trackColor: { false: colors.disabled, true: colors.brand }, thumbColor: colors.white } as const
 
   const handleBack = () => {
     if (subpage !== null) {
@@ -564,7 +563,7 @@ export function DsBotSettingsModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={handleBack} statusBarTranslucent>
       <View style={styles.root}>
-        <BlurHeaderFrame
+        <HeaderFrame
           header={
             <TopBar
               title={activeTabItem ? activeTabItem.label : s.bots.dsBotSettingsTitle}
@@ -1264,7 +1263,7 @@ export function DsBotSettingsModal({
               )}
             </View>
           </Screen>
-        </BlurHeaderFrame>
+        </HeaderFrame>
 
         {/* Main Bot Picker Modal */}
         {mainBotPickerOpen && (
@@ -1489,7 +1488,7 @@ const createStyles = (colors: ThemeColors) =>
       marginTop: 2,
     },
     topHairline: {
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     inlinePills: {
@@ -1504,7 +1503,7 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.grouped,
     },
     smallPillActive: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
     },
     smallPillText: {
       fontSize: 12.5,
@@ -1523,7 +1522,7 @@ const createStyles = (colors: ThemeColors) =>
       paddingVertical: 6,
       borderRadius: radius.lg,
       backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     inlineCreateBtnText: {
@@ -1553,7 +1552,7 @@ const createStyles = (colors: ThemeColors) =>
       marginLeft: spacing.xs,
     },
     rowActionDivider: {
-      width: StyleSheet.hairlineWidth,
+      width: UNIT,
       height: 22,
       backgroundColor: colors.separator,
     },
@@ -1570,7 +1569,7 @@ const createStyles = (colors: ThemeColors) =>
     tagChip: {
       paddingHorizontal: 9,
       paddingVertical: 4,
-      borderRadius: 8,
+      borderRadius: 3,
       backgroundColor: colors.grouped,
     },
     tagChipText: {

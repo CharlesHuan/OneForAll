@@ -1,8 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text } from 'react-native'
 import { strings } from '../locales/i18n'
 import type { ThemeColors } from '../ui/theme'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { Pressable, View } from '../ui/pixel'
 
 /**
  * Contains a render crash to one row instead of the whole screen.
@@ -106,7 +107,7 @@ function createStyles(colors: ThemeColors) {
     detail: { fontSize: 12, color: colors.muted },
     hint: { fontSize: 12, color: colors.muted },
     actions: { flexDirection: 'row', gap: 12, marginTop: 4 },
-    button: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 8, backgroundColor: colors.primary },
+    button: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 3, backgroundColor: colors.brand },
     buttonText: { color: colors.onPrimary ?? colors.white, fontSize: 13, fontWeight: '600' },
   })
 }

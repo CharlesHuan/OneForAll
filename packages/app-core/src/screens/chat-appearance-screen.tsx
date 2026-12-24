@@ -1,19 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Check, Code2, Cpu, Gauge, MessageSquare, RotateCcw, Smartphone, Type as TypeIcon, Wallet, X } from 'lucide-react-native'
+import { BackHandler, ScrollView, StyleSheet, Text } from 'react-native'
+import { Check, Code2, MessageSquare, RotateCcw, Type as TypeIcon, X } from '../ui/icons'
 import { strings as zhCN } from '../locales/i18n'
-import { formatSyncPercent } from '../services/quota-format'
-import { DEFAULT_DEEPSEEK_BALANCE_URL, useEvaSyncQuotaStore } from '../state/eva-sync-quota'
 import { useAppStore } from '../state/store'
-import { BlurHeaderFrame, Button, GroupCard, GroupRow, IconButton, TopBar } from '../ui/components'
-import { EvaThemeUnitCard } from '../ui/eva-chrome'
-import { AntigravityQuota } from './chat/antigravity-quota'
-import {
-  DEFAULT_EVA_THEME,
-  EVA_THEME_ORDER,
-  EVA_UNIT_IDENTITIES,
-  getEvaThemeSlice,
-} from '../ui/eva-theme'
+import { HeaderFrame, GroupCard, GroupRow, IconButton, TopBar } from '../ui/components'
+import { DARK_COLORS, DEFAULT_EVA_THEME, EVA_THEME_ORDER, LIGHT_COLORS, type EvaThemePreference } from '../ui/eva-theme'
 import { NativeMarkdown } from '../ui/markdown'
 import { continuousRadius, tabularNumsStyle } from '../ui/platform-style'
 import { useResponsiveLayout } from '../ui/responsive'
@@ -34,8 +25,34 @@ import {
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Pressable, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
-type AppearancePickerKey = 'bubble' | 'codeTheme' | 'typography' | 'deepseekBalance' | 'antigravityQuota'
+type AppearancePickerKey = 'bubble' | 'codeTheme' | 'typography'
+
+const THEME_LOOKS: Readonly<Record<EvaThemePreference, readonly ThemeColors[]>> = {
+  system: [DARK_COLORS, LIGHT_COLORS],
+  evaUnit01: [DARK_COLORS],
+  evaUnit00Light: [LIGHT_COLORS],
+}
+
+/** A screen in miniature: bar, card with two lines, main button. "Follow the system" shows a half of each look. */
+function ThemePreview({ looks }: { looks: readonly ThemeColors[] }) {
+  return (
+    <View style={{ flexDirection: 'row' }}>
+      {looks.map((look, index) => (
+        <View key={index} style={{ flex: 1, paddingBottom: UNIT * 4, backgroundColor: look.background }}>
+          <View style={{ height: UNIT * 5, backgroundColor: look.bar, borderBottomWidth: UNIT, borderBottomColor: look.border }} />
+          <View style={{ margin: UNIT * 3, marginBottom: UNIT * 2, padding: UNIT * 2, gap: UNIT * 2, backgroundColor: look.card, borderWidth: UNIT, borderColor: look.border }}>
+            <View style={{ height: UNIT, width: '85%', backgroundColor: look.ink }} />
+            <View style={{ height: UNIT, width: '55%', backgroundColor: look.subtle }} />
+          </View>
+          <View style={{ height: UNIT * 4, marginHorizontal: UNIT * 3, backgroundColor: look.brand }} />
+        </View>
+      ))}
+    </View>
+  )
+}
 
 const TYPOGRAPHY_SPECIMEN_FONT_SIZE: Readonly<Record<ChatFontScale, number>> = {
   sm: 14,
@@ -52,60 +69,19 @@ const TYPOGRAPHY_SPECIMEN_BAR_GAP: Readonly<Record<ChatFontScale, number>> = {
 }
 
 export function ChatAppearanceScreen({ active = true, onBack }: { active?: boolean; onBack: () => void }) {
-  const theme = useTheme()
-  const { colors, appearance } = theme
-  const { evaColors } = getEvaThemeSlice(theme)
+  const { colors, appearance } = useTheme()
   const evaTheme = useAppStore(state => state.evaTheme)
   const setEvaTheme = useAppStore(state => state.setEvaTheme)
   const setChatAppearance = useAppStore(state => state.setChatAppearance)
   const resetChatAppearance = useAppStore(state => state.resetChatAppearance)
-  const connected = useAppStore(state => state.connection.phase === 'connected')
-  const codexAvailable = useAppStore(state => state.codexAvailable)
-  const antigravityAvailable = useAppStore(state => state.antigravityAvailable)
-  const deviceId = useAppStore(state => state.selectedDevice?.deviceId)
-
-  const codexWeeklyPercent = useEvaSyncQuotaStore(state => state.codexWeeklyPercent)
-  const codexLoading = useEvaSyncQuotaStore(state => state.codexLoading)
-  const antigravityWeeklyPercent = useEvaSyncQuotaStore(state => state.antigravityWeeklyPercent)
-  const antigravity5hPercent = useEvaSyncQuotaStore(state => state.antigravity5hPercent)
-  const antigravityHostKey = useEvaSyncQuotaStore(state => state.antigravityHostKey)
-  const antigravityLoading = useEvaSyncQuotaStore(state => state.antigravityLoading)
-  const antigravityError = useEvaSyncQuotaStore(state => state.antigravityError)
-  const deepseekConfig = useEvaSyncQuotaStore(state => state.deepseekConfig)
-  const deepseekBalance = useEvaSyncQuotaStore(state => state.deepseekBalance)
-  const deepseekCurrency = useEvaSyncQuotaStore(state => state.deepseekCurrency)
-  const deepseekPercent = useEvaSyncQuotaStore(state => state.deepseekPercent)
-  const deepseekLoading = useEvaSyncQuotaStore(state => state.deepseekLoading)
-  const deepseekError = useEvaSyncQuotaStore(state => state.deepseekError)
-
   const styles = useThemedStyles(createStyles)
   const insets = useSafeAreaInsets()
   const { contentMaxWidth, landscape, compactHeight, sheetMaxHeight } = useResponsiveLayout()
   const [activePicker, setActivePicker] = useState<AppearancePickerKey | undefined>(undefined)
-  const [deepseekKeyDraft, setDeepseekKeyDraft] = useState('')
-  const [deepseekUrlDraft, setDeepseekUrlDraft] = useState(DEFAULT_DEEPSEEK_BALANCE_URL)
-  const [savingDeepseek, setSavingDeepseek] = useState(false)
-  const [balanceError, setBalanceError] = useState<string>()
-  useEffect(() => {
-    if (activePicker !== 'deepseekBalance' || !active) {
-      setDeepseekKeyDraft('')
-      setBalanceError(undefined)
-    }
-  }, [activePicker, active])
   const [scrolled, setScrolled] = useState(false)
   const scrolledRef = useRef(false)
   const backStateRef = useRef({ active, activePicker, onBack })
   backStateRef.current = { active, activePicker, onBack }
-
-  useEffect(() => {
-    void useEvaSyncQuotaStore.getState().ensureDeepSeekConfigLoaded()
-    if (connected && codexAvailable) {
-      void useEvaSyncQuotaStore.getState().refreshCodexQuota(deviceId ?? 'default', false)
-    }
-    if (connected && antigravityAvailable) {
-      void useEvaSyncQuotaStore.getState().refreshAntigravityQuota(deviceId ?? 'default', false)
-    }
-  }, [connected, codexAvailable, antigravityAvailable, deviceId])
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -164,63 +140,6 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
   const activeTypographyLabel = typographyOptions.find(o => o.value === appearance.fontScale)?.label ?? zhCN.settings.fontSizeMd
   const activeTypographySummary = `${activeTypographyLabel} · ${metrics.bodyFontSize} pt`
 
-  const codexSyncValue = codexWeeklyPercent !== undefined
-    ? `SYNC ${formatSyncPercent(codexWeeklyPercent)}`
-    : (connected && codexAvailable ? 'SYNC --' : '未连接')
-
-  const activeHostKey = deviceId ?? 'default'
-  const hasActiveAgyQuota = connected && antigravityAvailable && antigravityHostKey === activeHostKey
-  const antigravitySyncValue = hasActiveAgyQuota && antigravityWeeklyPercent !== undefined
-    ? `SYNC ${formatSyncPercent(antigravityWeeklyPercent)}`
-    : (connected && antigravityAvailable ? 'SYNC --' : '未连接')
-  const antigravitySummaryDetail = hasActiveAgyQuota && antigravityWeeklyPercent !== undefined
-    ? `Gemini 5h ${antigravity5hPercent !== undefined ? `${antigravity5hPercent}%` : '--'} · 周 ${antigravityWeeklyPercent}% · 点击查看分组详情`
-    : connected && antigravityAvailable
-      ? (antigravityError ? `读取失败，${antigravityError}` : '点击读取 Gemini / Claude·GPT 5h 与周限额')
-      : '切到 Antigravity 主机后自动读取'
-
-  const deepseekSummaryDetail = deepseekBalance !== undefined && deepseekPercent !== undefined
-    ? `${deepseekCurrency === 'USD' ? '$' : '¥'}${deepseekBalance.toFixed(2)} ÷ 100 → SYNC ${formatSyncPercent(deepseekPercent)}`
-    : deepseekConfig !== undefined
-      ? (deepseekError ? `读取失败，${deepseekError}` : '已配置，点击刷新或修改')
-      : '未配置，点击填写 API Key'
-
-  const openDeepseekPicker = () => {
-    setDeepseekKeyDraft('')
-    setDeepseekUrlDraft(deepseekConfig?.endpointUrl ?? DEFAULT_DEEPSEEK_BALANCE_URL)
-    setActivePicker('deepseekBalance')
-  }
-
-  const saveDeepseekPicker = async () => {
-    if (savingDeepseek) return
-    setSavingDeepseek(true)
-    try {
-      setBalanceError(undefined)
-      await useEvaSyncQuotaStore.getState().updateDeepSeekConfig(deepseekKeyDraft, deepseekUrlDraft)
-      setDeepseekKeyDraft('')
-      if (!useEvaSyncQuotaStore.getState().deepseekError) setActivePicker(undefined)
-    } catch {
-      setBalanceError('请检查 HTTPS 地址和本机安全存储。首次配置或更换地址时需要填写 API Key。')
-    } finally {
-      setSavingDeepseek(false)
-    }
-  }
-
-  const clearDeepseekPicker = async () => {
-    if (savingDeepseek) return
-    setSavingDeepseek(true)
-    try {
-      await useEvaSyncQuotaStore.getState().removeDeepSeekConfig()
-      setDeepseekKeyDraft('')
-      setDeepseekUrlDraft(DEFAULT_DEEPSEEK_BALANCE_URL)
-      setActivePicker(undefined)
-    } catch {
-      setBalanceError('未能清除，请检查手机安全存储。')
-    } finally {
-      setSavingDeepseek(false)
-    }
-  }
-
   const update = (patch: Partial<ChatAppearance>) => {
     void setChatAppearance(patch)
   }
@@ -230,10 +149,7 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
   const pickerTitle =
     activePicker === 'bubble' ? zhCN.settings.bubbleStyle
       : activePicker === 'codeTheme' ? zhCN.settings.codeTheme
-        : activePicker === 'typography' ? zhCN.settings.typographyPreset
-          : activePicker === 'deepseekBalance' ? 'DeepSeek 余额同步'
-            : activePicker === 'antigravityQuota' ? 'Antigravity 模型额度'
-            : ''
+        : activePicker === 'typography' ? zhCN.settings.typographyPreset : ''
 
   const pickerListOptions: readonly { value: string; label: string; chosen: boolean; onSelect: () => void }[] =
     activePicker === 'bubble'
@@ -260,7 +176,7 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame
+      <HeaderFrame
         inset
         header={(
           <TopBar
@@ -334,69 +250,29 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
           showsVerticalScrollIndicator={false}
         >
           <View style={[styles.column, landscape && { maxWidth: contentMaxWidth }]}>
-            <Text style={styles.sectionLabelFirst}>EVA 三机体 × 适格者主题</Text>
-            <GroupCard>
-              <View style={styles.evaUnitStack} accessibilityRole="radiogroup">
-                {EVA_THEME_ORDER.map(variant => (
-                  <EvaThemeUnitCard
-                    key={variant}
-                    identity={EVA_UNIT_IDENTITIES[variant]}
-                    selected={evaTheme === variant}
-                    theme={evaColors}
-                    onSelect={() => void setEvaTheme(variant)}
-                  />
-                ))}
-              </View>
-              <GroupRow
-                icon={Smartphone}
-                label={zhCN.settings.themeSystem}
-                detail="日间自动切换零号机 · 夜间切换初号机"
-                selected={evaTheme === 'system'}
-                chevron={false}
-                accessory={evaTheme === 'system' ? <Check size={18} color={colors.primary} strokeWidth={2.4} /> : undefined}
-                onPress={() => void setEvaTheme('system')}
-              />
-            </GroupCard>
-
-            <Text style={styles.sectionLabel}>SYNC 实时额度联动</Text>
-            <GroupCard>
-              <GroupRow
-                first
-                icon={Gauge}
-                label="Codex 周限额同步"
-                detail="自动读取 7 天限额剩余百分比"
-                value={codexLoading ? undefined : codexSyncValue}
-                accessory={codexLoading ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
-                chevron={false}
-                onPress={() => {
-                  if (connected && codexAvailable) {
-                    void useEvaSyncQuotaStore.getState().refreshCodexQuota(deviceId ?? 'default', true)
-                  }
-                }}
-              />
-              <GroupRow
-                icon={Cpu}
-                label="Antigravity 额度同步"
-                detail={antigravitySummaryDetail}
-                value={antigravityLoading ? undefined : antigravitySyncValue}
-                accessory={antigravityLoading ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
-                chevron={connected && antigravityAvailable}
-                onPress={() => {
-                  if (connected && antigravityAvailable) {
-                    setActivePicker('antigravityQuota')
-                  }
-                }}
-              />
-              <GroupRow
-                icon={Wallet}
-                label="DeepSeek 余额"
-                detail={deepseekSummaryDetail}
-                value={deepseekLoading ? undefined : (deepseekPercent !== undefined ? `SYNC ${formatSyncPercent(deepseekPercent)}` : undefined)}
-                accessory={deepseekLoading ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
-                chevron
-                onPress={openDeepseekPicker}
-              />
-            </GroupCard>
+            <Text style={styles.sectionLabelFirst}>{zhCN.settings.themeAndColor}</Text>
+            <View style={styles.themeRow} accessibilityRole="radiogroup">
+              {EVA_THEME_ORDER.map(value => {
+                const label = value === 'system' ? zhCN.settings.themeSystem : value === 'evaUnit01' ? zhCN.settings.themeDark : zhCN.settings.themeLight
+                const chosen = evaTheme === value
+                return (
+                  <Pressable
+                    key={value}
+                    accessibilityRole="radio"
+                    accessibilityLabel={label}
+                    accessibilityState={{ checked: chosen }}
+                    onPress={() => void setEvaTheme(value)}
+                    style={[styles.themeCard, chosen && styles.themeCardChosen]}
+                  >
+                    <ThemePreview looks={THEME_LOOKS[value]} />
+                    <View style={styles.themeLabel}>
+                      {chosen && <Check size={14} color={colors.primary} />}
+                      <Text style={[styles.themeLabelText, chosen && styles.themeLabelTextChosen]} numberOfLines={1}>{label}</Text>
+                    </View>
+                  </Pressable>
+                )
+              })}
+            </View>
 
             <Text style={styles.sectionLabel}>{zhCN.settings.chat}</Text>
             <GroupCard>
@@ -430,7 +306,7 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
             </GroupCard>
           </View>
         </ScrollView>
-      </BlurHeaderFrame>
+      </HeaderFrame>
 
       <SheetModal
         visible={activePicker !== undefined}
@@ -442,63 +318,7 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
           <IconButton label={zhCN.common.close} icon={X} onPress={closePicker} />
         </View>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.pickerList}>
-          {activePicker === 'antigravityQuota'
-            ? <AntigravityQuota key={activeHostKey} />
-            : activePicker === 'deepseekBalance'
-            ? (
-              <View style={styles.balanceSheet}>
-                <Text style={styles.balanceHint}>
-                  密钥只存放在本机安全存储。查询时会发送给下方 HTTPS 地址，请仅填写可信的服务地址。
-                </Text>
-                <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>API Key（Bearer）</Text>
-                  <TextInput
-                    value={deepseekKeyDraft}
-                    onChangeText={setDeepseekKeyDraft}
-                    placeholder={deepseekConfig ? '留空使用已保存的密钥' : '请输入 API Key'}
-                    autoComplete="off"
-                    importantForAutofill="no"
-                    placeholderTextColor={colors.subtle}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={styles.textInput}
-                  />
-                </View>
-                <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>余额查询接口（HTTPS）</Text>
-                  <TextInput
-                    value={deepseekUrlDraft}
-                    onChangeText={setDeepseekUrlDraft}
-                    placeholder={DEFAULT_DEEPSEEK_BALANCE_URL}
-                    placeholderTextColor={colors.subtle}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={styles.textInput}
-                  />
-                </View>
-                {balanceError && <Text style={styles.balanceError}>{balanceError}</Text>}
-                {!balanceError && deepseekError !== undefined && (
-                  <Text style={styles.balanceError}>{`上次查询失败，${deepseekError}`}</Text>
-                )}
-                <View style={styles.balanceActions}>
-                  <Button
-                    label={savingDeepseek ? '保存并查询中…' : '保存并刷新余额'}
-                    loading={savingDeepseek}
-                    onPress={() => void saveDeepseekPicker()}
-                  />
-                  {deepseekConfig !== undefined && (
-                    <Button
-                      label="清除配置"
-                      variant="secondary"
-                      disabled={savingDeepseek}
-                      onPress={() => void clearDeepseekPicker()}
-                    />
-                  )}
-                </View>
-              </View>
-            )
-            : activePicker === 'typography'
+          {activePicker === 'typography'
               ? (
                 <View style={styles.paletteGrid} accessibilityRole="radiogroup" accessibilityLabel={zhCN.settings.typographyPreset}>
                   {typographyOptions.map(option => {
@@ -581,9 +401,9 @@ function createStyles(colors: ThemeColors) {
     stickyPreviewArea: {
       backgroundColor: colors.background,
       paddingHorizontal: spacing.lg,
-      paddingTop: 2,
+      paddingTop: spacing.md,
       paddingBottom: 10,
-      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: UNIT,
       borderBottomColor: 'transparent',
     },
     stickyPreviewAreaScrolled: {
@@ -592,7 +412,7 @@ function createStyles(colors: ThemeColors) {
     previewCanvas: {
       ...continuousRadius(radius.xl),
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       overflow: 'hidden',
     },
@@ -611,18 +431,18 @@ function createStyles(colors: ThemeColors) {
       maxWidth: '88%',
     },
     previewUserBubble: {
-      borderTopRightRadius: 6,
+      borderTopRightRadius: 3,
     },
     previewBubbleSoft: {
       backgroundColor: colors.userBubble ?? colors.surfaceStrong,
     },
     previewBubbleTinted: {
       backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
     },
     previewBubbleSolid: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
     },
     previewBubbleMinimal: {
       backgroundColor: 'transparent',
@@ -652,44 +472,19 @@ function createStyles(colors: ThemeColors) {
       marginBottom: spacing.xs,
       paddingLeft: spacing.md,
     },
-    evaUnitStack: {
-      padding: spacing.sm,
-      gap: spacing.xs,
-    },
-    balanceSheet: {
-      gap: spacing.md,
-    },
-    balanceHint: {
-      ...type.small,
-      color: colors.muted,
-      lineHeight: 19,
-    },
-    inputGroup: {
-      gap: 6,
-    },
-    inputLabel: {
-      ...type.caption,
-      fontWeight: '600',
-      color: colors.muted,
-    },
-    textInput: {
-      height: 44,
-      paddingHorizontal: spacing.md,
+    themeRow: { flexDirection: 'row', gap: spacing.xs },
+    themeCard: {
+      flex: 1,
+      padding: UNIT * 2,
       borderRadius: radius.md,
-      borderWidth: 1,
+      borderWidth: UNIT,
       borderColor: colors.border,
-      backgroundColor: colors.surfaceStrong,
-      color: colors.ink,
-      fontSize: 14,
+      backgroundColor: colors.card,
     },
-    balanceError: {
-      ...type.caption,
-      color: colors.danger,
-    },
-    balanceActions: {
-      gap: spacing.sm,
-      marginTop: spacing.xs,
-    },
+    themeCardChosen: { borderColor: colors.brandLine },
+    themeLabel: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+    themeLabelText: { ...type.smallStrong, fontSize: 13.5, color: colors.muted, flexShrink: 1 },
+    themeLabelTextChosen: { color: colors.ink },
     typographyCardSpecimen: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -698,11 +493,11 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 9,
       borderRadius: radius.sm,
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
     },
     typographyCardSpecimenSelected: {
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
     },
     typographyCardAa: {
       fontWeight: '700',
@@ -718,7 +513,7 @@ function createStyles(colors: ThemeColors) {
     },
     typographyCardBar: {
       height: 2.5,
-      borderRadius: 2,
+      borderRadius: 1,
     },
     typographyCardMeta: {
       ...type.caption,
@@ -747,7 +542,7 @@ function createStyles(colors: ThemeColors) {
       gap: 7,
     },
     paletteCardSelected: {
-      borderColor: colors.primary,
+      borderColor: colors.brandLine,
       backgroundColor: colors.primarySoft,
     },
     paletteCardPressed: {

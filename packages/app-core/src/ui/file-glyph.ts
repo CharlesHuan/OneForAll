@@ -265,7 +265,7 @@ export function classifyDshWebBrand(rawUrl: string): DshLinkIconKind | undefined
 export function getDshCategoryTheme(category: DshFileCategory): DshCategoryTheme {
   switch (category) {
     case 'image':
-      return { category: 'image', color: 'rgb(139, 118, 246)', bgTint: 'rgba(139, 118, 246, 0.12)', label: 'Image' }
+      return { category: 'image', color: 'rgb(13, 148, 136)', bgTint: 'rgba(13, 148, 136, 0.12)', label: 'Image' }
     case 'code':
       return { category: 'code', color: 'rgb(24, 96, 236)', bgTint: 'rgba(24, 96, 236, 0.12)', label: 'Code' }
     case 'markdown':
@@ -275,10 +275,10 @@ export function getDshCategoryTheme(category: DshFileCategory): DshCategoryTheme
     case 'pdf':
       return { category: 'pdf', color: 'rgb(239, 68, 68)', bgTint: 'rgba(239, 68, 68, 0.12)', label: 'PDF' }
     case 'ppt':
-      return { category: 'ppt', color: 'rgb(245, 158, 11)', bgTint: 'rgba(245, 158, 11, 0.12)', label: 'Presentation' }
+      return { category: 'ppt', color: 'rgb(210, 71, 38)', bgTint: 'rgba(210, 71, 38, 0.12)', label: 'Presentation' }
     case 'word':
       return { category: 'word', color: 'rgb(59, 130, 246)', bgTint: 'rgba(59, 130, 246, 0.12)', label: 'Document' }
     default:
-      return { category: 'other', color: 'rgb(148, 163, 184)', bgTint: 'rgba(148, 163, 184, 0.12)', label: 'File' }
+      return { category: 'other', color: 'rgb(128, 128, 130)', bgTint: 'rgba(128, 128, 130, 0.12)', label: 'File' }
   }
 }

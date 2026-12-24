@@ -90,10 +90,12 @@ def verify_apk(filename, abi):
         if len(names) != len(apk.namelist()):raise ValueError('duplicate APK entry')
         abis = {p.split('/')[1] for p in names if p.startswith('lib/')}
         required = {'assets/index.android.bundle', 'assets/licenses/DSH-Remote-MIT.txt', 'assets/licenses/Happier.txt',
+                    'assets/licenses/Pixelarticons.txt',
                     'assets/licenses/libzt.txt', 'assets/licenses/ZeroTierOne.txt',
                     f'lib/{abi}/libeva_zt.so', f'lib/{abi}/libappmodules.so', 'AndroidManifest.xml'}
         if abis != {abi} or not required <= names:raise ValueError('wrong ABI or missing runtime/license')
-        for asset, source in [('DSH-Remote-MIT.txt', 'LICENSE'), ('Happier.txt', 'licenses/Happier.txt')]:
+        for asset, source in [('DSH-Remote-MIT.txt', 'LICENSE'), ('Happier.txt', 'licenses/Happier.txt'),
+                              ('Pixelarticons.txt', 'licenses/Pixelarticons.txt')]:
             if apk.read('assets/licenses/' + asset).splitlines() != (ROOT / source).read_bytes().splitlines():
                 raise ValueError('Bundled license differs from source: ' + asset)
         for name in sorted(names):

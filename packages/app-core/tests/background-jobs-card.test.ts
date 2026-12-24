@@ -50,7 +50,7 @@ vi.mock('react-native-svg', () => {
   }
 })
 
-vi.mock('lucide-react-native', () => {
+vi.mock('../src/ui/icons', () => {
   const React = require('react')
   return {
     ChevronDown: (props: any) => React.createElement('ChevronDown', props),
@@ -179,36 +179,16 @@ describe('BackgroundJobsCard and utilities', () => {
   })
 
   describe('JobStatusGlyph', () => {
-    it('renders green checkmark for completed status', () => {
-      const glyph = renderGlyph({ status: 'completed', colors: MOCK_THEME_COLORS })
-      expect(glyph.props.testID).toBe('job-glyph-completed')
-      expect(glyph.props.children.props.children[0].props.fill).toBe(MOCK_THEME_COLORS.success)
-    })
-
-    it('renders animated blue spinner for running status', () => {
-      const glyph = renderGlyph({ status: 'running', colors: MOCK_THEME_COLORS })
-      expect(glyph.props.testID).toBe('job-glyph-running')
-      const svg = glyph.props.children
-      expect(svg.props.children[0].props.stroke).toBe(MOCK_THEME_COLORS.primary)
-    })
-
-    it('renders animated warning spinner for stopping status', () => {
-      const glyph = renderGlyph({ status: 'stopping', colors: MOCK_THEME_COLORS })
-      expect(glyph.props.testID).toBe('job-glyph-stopping')
-      const svg = glyph.props.children
-      expect(svg.props.children[0].props.stroke).toBe(MOCK_THEME_COLORS.warning)
-    })
-
-    it('renders muted stop glyph for killed status', () => {
-      const glyph = renderGlyph({ status: 'killed', colors: MOCK_THEME_COLORS })
-      expect(glyph.props.testID).toBe('job-glyph-killed')
-      expect(glyph.props.children.props.children[0].props.fill).toBe(MOCK_THEME_COLORS.muted)
-    })
-
-    it('renders red badge for failed status', () => {
-      const glyph = renderGlyph({ status: 'failed', colors: MOCK_THEME_COLORS })
-      expect(glyph.props.testID).toBe('job-glyph-failed')
-      expect(glyph.props.children.props.children[0].props.fill).toBe(MOCK_THEME_COLORS.danger)
+    it.each([
+      ['completed', 'done'],
+      ['running', 'busy'],
+      ['stopping', 'waiting'],
+      ['killed', 'stopped'],
+      ['failed', 'failed'],
+    ])('shows a %s job as %s', (status, state) => {
+      const glyph = renderGlyph({ status, colors: MOCK_THEME_COLORS })
+      expect(glyph.props.testID).toBe(`job-glyph-${status}`)
+      expect(glyph.props.state).toBe(state)
     })
   })
 

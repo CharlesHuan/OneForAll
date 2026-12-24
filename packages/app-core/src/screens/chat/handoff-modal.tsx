@@ -1,12 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AccessibilityInfo,
-  ActivityIndicator,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -23,7 +20,7 @@ import {
   MoreHorizontal,
   Plus,
   X,
-} from 'lucide-react-native'
+} from '../../ui/icons'
 import { useGatedStore } from '../../lib/gated-store'
 import {
   buildHandoffPacket,
@@ -53,6 +50,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { resolveSessionDisplayTitle } from '../session-title'
 import { usePickerListMaxHeight } from './modal'
 import { sessionTitle } from './presentation'
+import { ActivityIndicator, Pressable, View } from '../../ui/pixel'
+import { UNIT } from '../../ui/pixel-grid'
 
 export { harnessDisplayName }
 
@@ -1200,7 +1199,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   previewContainer: {
     ...continuousRadius(radius.xl),
     backgroundColor: colors.card,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: UNIT,
     borderColor: colors.separator,
     padding: spacing.md,
   },
@@ -1214,7 +1213,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     minHeight: 50,
     paddingHorizontal: spacing.xl,
     ...continuousRadius(radius.md),
-    backgroundColor: colors.primary,
+    backgroundColor: colors.brand,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1224,7 +1223,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     opacity: 0.52,
   },
   submitButtonPressed: {
-    backgroundColor: colors.primaryPressed,
+    backgroundColor: colors.brandPressed,
   },
   submitButtonText: {
     ...type.bodyStrong,

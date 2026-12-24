@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { applyLanguagePreference } from '../src/locales/i18n'
 import {
   formatAntigravityBucketTitle,
   formatAntigravityGroupTitle,
@@ -8,6 +9,8 @@ import {
 } from '../src/services/antigravity-usage'
 
 describe('antigravity-usage service', () => {
+  beforeAll(() => applyLanguagePreference('zh-CN'))
+
   it('parses host dsh/usage response and selects primary Gemini weekly/5h percentages', () => {
     const parsed = parseAntigravityUsageResponse({
       backend: 'antigravity',

@@ -1,18 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ActivityIndicator,
   Image,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
-  View,
 } from 'react-native'
 import { Alert } from '../ui/alert'
 import { Toggle } from '../ui/toggle'
-import { ArrowLeft, Check, ChevronRight, Copy, Download, Puzzle, RefreshCw, Smartphone, X } from 'lucide-react-native'
+import { Check, ChevronRight, Copy, Download, Puzzle, Smartphone, X } from '../ui/icons'
 import { SvgXml } from 'react-native-svg'
 import * as Clipboard from 'expo-clipboard'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -30,10 +26,13 @@ import {
   type SchemaField,
 } from '../services/plugin-inventory'
 import { sessionToolsError } from './session-tools-error'
-import { floatingShadow, radius, spacing, type } from '../ui/theme'
+import { radius, spacing, type } from '../ui/theme'
 import { androidRipple, continuousRadius, monoFontFamily } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
+import { RefreshAction, TopBar } from '../ui/components'
+import { ActivityIndicator, Pressable, TextInput, View } from '../ui/pixel'
+import { UNIT } from '../ui/pixel-grid'
 
 export interface PluginsModalProps {
   visible: boolean
@@ -94,28 +93,14 @@ export function PluginsModal({ visible, onClose }: PluginsModalProps) {
   }
 
   const header = (
-    <View style={styles.header}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={bundle === undefined ? strings.common.close : strings.common.back}
-        onPress={() => bundle === undefined ? onClose() : setSelected(undefined)}
-        hitSlop={8}
-        style={styles.headerBtn}
-      >
-        {bundle === undefined ? <X size={20} color={colors.ink} /> : <ArrowLeft size={20} color={colors.ink} />}
-      </Pressable>
-      <Text style={styles.headerTitle} numberOfLines={1}>{bundle?.title ?? strings.plugins.title}</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={strings.plugins.retry}
-        onPress={() => void reload()}
-        disabled={loading}
-        hitSlop={8}
-        style={styles.headerBtn}
-      >
-        {loading ? <ActivityIndicator size="small" color={colors.muted} /> : <RefreshCw size={18} color={colors.ink} />}
-      </Pressable>
-    </View>
+    <TopBar
+      centered
+      title={bundle?.title ?? strings.plugins.title}
+      backIcon={bundle === undefined ? X : undefined}
+      backLabel={bundle === undefined ? strings.common.close : strings.common.back}
+      onBack={() => bundle === undefined ? onClose() : setSelected(undefined)}
+      action={<RefreshAction refreshing={loading} onPress={() => void reload()} />}
+    />
   )
 
   let body
@@ -193,7 +178,7 @@ export function PluginsModal({ visible, onClose }: PluginsModalProps) {
 
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={() => bundle === undefined ? onClose() : setSelected(undefined)}>
-      <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <View style={[styles.container, { paddingBottom: insets.bottom }]}>
         {header}
         {body}
       </View>
@@ -225,7 +210,7 @@ function PluginIcon({ icon, remote }: { icon?: string; remote: boolean }) {
   let glyph
   if (svg !== undefined && !/<(?:image|foreignObject|use)\b|(?:xlink:)?href\s*=|url\(\s*[^#]/i.test(svg)) glyph = <SvgXml xml={svg} width={26} height={26} />
   else if (icon !== undefined && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(icon)) glyph = <Image source={{ uri: icon }} style={styles.iconImage} />
-  else glyph = remote ? <Smartphone size={20} color={colors.primary} /> : <Puzzle size={20} color={colors.primary} />
+  else glyph = remote ? <Smartphone size={20} color={colors.ink} /> : <Puzzle size={20} color={colors.ink} />
   return <View style={styles.icon}>{glyph}</View>
 }
 
@@ -270,7 +255,7 @@ function BundleCard({ bundle, busy, first, onToggle, onOpen }: {
           )}
           {detail && bundle.remoteFeature !== undefined && (
             <View style={styles.featureBox}>
-              <Smartphone size={14} color={colors.primary} />
+              <Smartphone size={14} color={colors.ink} />
               <Text style={styles.featureText}>{bundle.remoteFeature}</Text>
             </View>
           )}
@@ -289,7 +274,7 @@ function BundleCard({ bundle, busy, first, onToggle, onOpen }: {
             value={bundle.enabled}
             disabled={locked}
             onValueChange={onToggle}
-            trackColor={{ true: colors.primary, false: colors.border }}
+            trackColor={{ true: colors.brand, false: colors.border }}
             thumbColor={colors.white}
           />
         )}
@@ -389,7 +374,7 @@ function RowCard({ row, bundleEnabled, single, busy, writable, onToggle, onSaved
             value={row.enabled}
             disabled={row.readOnly || !bundleEnabled}
             onValueChange={onToggle}
-            trackColor={{ true: colors.primary, false: colors.border }}
+            trackColor={{ true: colors.brand, false: colors.border }}
             thumbColor={colors.white}
           />
         )}
@@ -521,7 +506,7 @@ function SettingsForm({ settings, writable, onSaved }: {
                   value={draft[field.key] === true}
                   disabled={!editable}
                   onValueChange={value => setDraft(current => ({ ...current, [field.key]: value }))}
-                  trackColor={{ true: colors.primary, false: colors.border }}
+                  trackColor={{ true: colors.brand, false: colors.border }}
                   thumbColor={colors.white}
                 />
               )}
@@ -583,15 +568,6 @@ function SettingsForm({ settings, writable, onSaved }: {
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: spacing.md,
-      height: 64,
-      backgroundColor: colors.background,
-    },
-    headerBtn: { width: 44, height: 44, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
-    headerTitle: { ...type.heading, fontSize: 17, lineHeight: 22, fontWeight: '700', letterSpacing: -0.2, flex: 1, color: colors.ink, textAlign: 'center' },
     content: { padding: spacing.md, paddingBottom: spacing.xxl, gap: spacing.sm },
     subtitle: { ...type.small, fontSize: 13, lineHeight: 18, color: colors.muted, marginBottom: spacing.xs, paddingHorizontal: spacing.md },
     sectionTitle: { ...type.small, fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.muted, marginTop: spacing.md, paddingHorizontal: spacing.md },
@@ -600,7 +576,7 @@ function createStyles(colors: ThemeColors) {
     group: {
       backgroundColor: colors.card,
       ...continuousRadius(radius.xl),
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       overflow: 'hidden',
     },
@@ -608,7 +584,7 @@ function createStyles(colors: ThemeColors) {
     itemMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minWidth: 0, paddingRight: spacing.xs },
     itemAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 0 },
     itemChevron: { padding: spacing.xs, alignItems: 'center', justifyContent: 'center' },
-    itemDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator },
+    itemDivider: { borderTopWidth: UNIT, borderTopColor: colors.separator },
     iconImage: { width: 26, height: 26 },
     badgeRemote: { color: colors.success, backgroundColor: colors.successSoft },
     featureBox: {
@@ -621,7 +597,7 @@ function createStyles(colors: ThemeColors) {
       marginTop: spacing.xs,
     },
     featureText: { ...type.small, fontSize: 13, lineHeight: 18, color: colors.ink, flex: 1 },
-    metaWarning: { color: colors.warning },
+    metaWarning: { color: colors.danger },
     fieldLabel: { ...type.smallStrong, fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.ink },
     resetBtn: { alignItems: 'center', paddingVertical: spacing.sm },
     hintCard: { backgroundColor: colors.primarySoft, borderColor: colors.primarySoft },
@@ -632,7 +608,7 @@ function createStyles(colors: ThemeColors) {
       gap: spacing.sm,
       backgroundColor: colors.surface,
       borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.border,
       paddingHorizontal: spacing.sm,
       paddingVertical: 8,
@@ -653,7 +629,7 @@ function createStyles(colors: ThemeColors) {
       backgroundColor: colors.card,
       borderRadius: radius.xl,
       padding: spacing.md,
-      borderWidth: StyleSheet.hairlineWidth,
+      borderWidth: UNIT,
       borderColor: colors.separator,
       gap: spacing.sm,
     },
@@ -688,7 +664,7 @@ function createStyles(colors: ThemeColors) {
     field: {
       gap: spacing.xs,
       paddingVertical: spacing.xs,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: UNIT,
       borderTopColor: colors.separator,
     },
     fieldHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
@@ -708,7 +684,7 @@ function createStyles(colors: ThemeColors) {
     inputMultiline: { minHeight: 80, textAlignVertical: 'top' },
     inputInvalid: { borderColor: colors.danger },
     saveBtn: {
-      backgroundColor: colors.primary,
+      backgroundColor: colors.brand,
       borderRadius: radius.pill,
       paddingVertical: spacing.sm + 2,
       alignItems: 'center',

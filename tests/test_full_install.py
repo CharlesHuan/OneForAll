@@ -56,7 +56,8 @@ class FullInstall(unittest.TestCase):
                    "lib/arm64-v8a/libeva_zt.so": arm64, "lib/arm64-v8a/libappmodules.so": arm64,
                    "assets/licenses/libzt.txt": b"fixture", "assets/licenses/ZeroTierOne.txt": b"fixture",
                    "assets/licenses/DSH-Remote-MIT.txt": (ROOT / "LICENSE").read_bytes(),
-                   "assets/licenses/Happier.txt": (ROOT / "licenses/Happier.txt").read_bytes()}
+                   "assets/licenses/Happier.txt": (ROOT / "licenses/Happier.txt").read_bytes(),
+                   "assets/licenses/Pixelarticons.txt": (ROOT / "licenses/Pixelarticons.txt").read_bytes()}
 
         def check(files):
             data = io.BytesIO()
@@ -67,7 +68,8 @@ class FullInstall(unittest.TestCase):
                 verify(data, "arm64-v8a")
 
         check(entries)
-        for name in ("assets/licenses/DSH-Remote-MIT.txt", "assets/licenses/Happier.txt"):
+        for name in ("assets/licenses/DSH-Remote-MIT.txt", "assets/licenses/Happier.txt",
+                     "assets/licenses/Pixelarticons.txt"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing runtime/license"):
                 check({k: v for k, v in entries.items() if k != name})
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "license differs"):

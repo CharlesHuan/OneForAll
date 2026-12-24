@@ -1,6 +1,7 @@
 """Run the parts of the web console that show foreign text and protect secrets, without a browser."""
+from fnmatch import fnmatchcase
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import unittest
@@ -558,6 +559,39 @@ const api = async (path, {limit}) => ({total: entries.length, items: entries.sli
   assert.ok(box.hidden);
 })().catch(error => { console.error(error); process.exitCode = 1 });
 """)
+
+    def test_the_remote_page_names_only_steps_that_can_be_taken(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        self.run_node(r"""
+const assert = require('node:assert/strict');
+""" + js[js.index("function remoteSummary("):js.index("function renderRemote(")] + r"""
+const on = [{enabled: false}, {enabled: true}], off = [{enabled: false}], approved = [{status: 'paused'}, {status: 'approved'}], paused = [{status: 'paused'}];
+// Routes from a file: there is no button for a new one and none to enable one.
+for (const routes of [[], off]) {
+  assert.match(remoteSummary(routes, approved, [], [], true), /EVA_HUB_ROUTES_FILE/);
+  assert.doesNotMatch(remoteSummary(routes, approved, [], [], true), /「/);
+}
+assert.match(remoteSummary([], approved, [], [], false), /「\+ 新增线路」/);
+assert.match(remoteSummary(off, approved, [], [], false), /「启用」/);
+// Only an approved computer has the button for remote control.
+assert.match(remoteSummary(on, approved, [], [], false), /「开启远程控制」/);
+for (const devices of [paused, []]) assert.match(remoteSummary(on, devices, [], [], false), /「设备网络」/);
+assert.match(remoteSummary(on, approved, approved, [], true), /都不在线/);
+assert.match(remoteSummary(on, approved, approved, [{}, {}], true), /^2 台电脑在线/);
+""")
+
+    def test_the_image_holds_all_files_and_their_licenses(self):
+        hub = WEB.parents[1]
+        rules = (hub / "Dockerfile.dockerignore").read_text("utf-8").split()
+        self.assertEqual(rules.pop(0), "**")
+        for file in (path for path in WEB.rglob("*") if path.is_file()):
+            name = PurePosixPath("hub") / file.relative_to(hub).as_posix()
+            # Docker needs a line for each folder on the way as well. A * ends at the next slash.
+            for part in map(str, (name, *list(name.parents)[:-1])):
+                self.assertTrue(any(fnmatchcase(part, rule[1:].rstrip("/")) and part.count("/") == rule.rstrip("/").count("/")
+                                    for rule in rules), f"{part} is missing in the image")
+        for name in ("Ark-Pixel-Font.txt", "Pixelarticons.txt"):
+            self.assertEqual((WEB / "licenses" / name).read_bytes(), (hub.parents[1] / "licenses" / name).read_bytes())
 
 
 if __name__ == "__main__":

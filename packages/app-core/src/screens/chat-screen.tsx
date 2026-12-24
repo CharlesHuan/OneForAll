@@ -1,10 +1,9 @@
 import { useAttentionStore } from '../state/attention-store'
 import * as Haptics from 'expo-haptics'
-import { ArrowDown, ArrowLeft, ArrowRightLeft, FileText, Film, Menu, MessageSquare, MoreHorizontal, RefreshCw, X } from 'lucide-react-native'
+import { ArrowDown, ArrowLeft, ArrowRightLeft, FileText, Film, Menu, MessageSquare, MoreHorizontal, RefreshCw, X } from '../ui/icons'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
   AccessibilityInfo,
-  ActivityIndicator,
   Animated,
   DeviceEventEmitter,
   Easing,
@@ -15,12 +14,10 @@ import {
   NativeModules,
   PanResponder,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  View
 } from 'react-native'
 import { Alert } from '../ui/alert'
 import { shouldConfirmSwipeRightOpen, shouldStartSwipeRightToOpen } from '../lib/gesture-swipe-rules'
@@ -48,9 +45,8 @@ import type {
 } from '../types'
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
 import { ChatImageProvider } from '../ui/chat-image'
-import { BlurHeaderFrame, IconButton, TopBar } from '../ui/components'
-import { EvaHazardStrip, EvaPilotMicroStrip } from '../ui/eva-chrome'
-import { getEvaThemeSlice } from '../ui/eva-theme'
+import { HeaderFrame, IconButton, TopBar } from '../ui/components'
+import { QuotaMeter } from '../ui/quota-gauge'
 import { useEvaSyncDisplay } from '../state/eva-sync-quota'
 import { KeyboardInset } from '../ui/keyboard-inset'
 import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, openSafeExternalUrl, parseMarkdownBlocks } from '../ui/markdown'
@@ -144,6 +140,7 @@ import { FileViewerModal } from './workspace-file-viewer'
 
 import { browseKey, browseScope, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
 import { formatQuoteText, QuotePreview } from '../ui/quote-preview'
+import { ActivityIndicator, Pressable, View } from '../ui/pixel'
 const EMPTY_QUOTES: string[] = []
 const EMPTY_IMAGES: PromptImage[] = []
 const EMPTY_CHAT_ITEMS: ChatItem[] = []
@@ -1023,10 +1020,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
     if (target !== undefined) scrollToSectionKey(target.sectionKey)
   }
 
-  const theme = useTheme()
-  const { colors } = theme
-  const { evaIdentity, evaColors } = getEvaThemeSlice(theme)
-  const { syncText, syncPercent, refresh: refreshSyncQuota } = useEvaSyncDisplay(session?.backend ?? 'harness')
+  const { colors } = useTheme()
+  const quota = useEvaSyncDisplay(session?.backend ?? 'harness', sessionModels?.current.model ?? null)
   const styles = useThemedStyles(createStyles)
   // Landscape phones are short: keep the composer compact when the IME is up
   // and let the list use a readable centred column on wide windows.
@@ -1261,7 +1256,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
       <ChatImageProvider value={imageLoader}>
         <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
           <View style={styles.splitMain} {...swipeRightTouchProps}>
-            <BlurHeaderFrame header={emptyHeader}>
+            <HeaderFrame header={emptyHeader}>
               {headerHeight => (
                 <View style={[styles.list, readableColumn, styles.emptyList, { paddingTop: headerHeight + spacing.xl }]}>
                   {busy !== undefined ? (
@@ -1273,7 +1268,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
                   )}
                 </View>
               )}
-            </BlurHeaderFrame>
+            </HeaderFrame>
           </View>
         </MarkdownLinkProvider>
       </ChatImageProvider>
@@ -1863,7 +1858,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               : formatFileBytes(file.size)
             return (
               <View key={`${file.id}:${index}`} style={styles.fileCard}>
-                {video ? <Film size={16} color={colors.primary} /> : <FileText size={16} color={colors.primary} />}
+                {video ? <Film size={16} color={colors.ink} /> : <FileText size={16} color={colors.ink} />}
                 <View style={styles.fileCardMeta}>
                   <Text style={styles.fileCardName} numberOfLines={1}>{file.name}</Text>
                   <Text style={styles.fileCardSize}>{sizeLine}</Text>
@@ -1915,23 +1910,33 @@ const ChatConversationPane = memo(function ChatConversationPane({
   ) : undefined
 
   const codexStatus = session.backend === 'codex' ? <CodexAvailabilityStatus
-    color={codexAvailability.state === 'occupied' ? 'red' : codexAvailability.state === 'available' ? 'green' : 'yellow'}
+    color={codexAvailability.state === 'occupied' ? 'red' : codexAvailability.state === 'available' ? 'green' : 'grey'}
     label={codexAvailability.state === 'occupied' ? strings.writerStatus.occupied
       : codexAvailability.state === 'available' ? strings.writerStatus.available
         : connected ? strings.writerStatus.unknown : strings.writerStatus.connecting}
   /> : undefined
-  const header = <>
-      {session.backend === 'codex' && codexAvailability.state === 'occupied' && (
-        <EvaHazardStrip
-          color={evaColors.evaHazardStripe}
-          secondaryColor={evaColors.evaHazardSecondary}
-          height={5}
-        />
+  const headerStatus = codexStatus !== undefined || quota.available ? (
+    <View style={styles.headerStatus}>
+      {codexStatus}
+      {quota.available && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${quota.label} ${quota.syncText}`}
+          accessibilityHint={strings.quota.refresh}
+          onPress={quota.refresh}
+          hitSlop={8}
+        >
+          <QuotaMeter text={quota.syncText} percent={quota.syncPercent} />
+        </Pressable>
       )}
+    </View>
+  ) : undefined
+  const header = <>
       {searchActive ? (
         <ChatSearchBar
           inputRef={searchInputRef}
           query={searchQuery}
+          status={codexStatus}
           hasActiveQuery={normalizedSearchQuery.length > 0}
           matchCount={searchMatchCount}
           activeIndex={clampSearchIndex(activeMatchIndex, searchMatchCount)}
@@ -1942,7 +1947,6 @@ const ChatConversationPane = memo(function ChatConversationPane({
           onClose={closeSearchInChat}
         />
       ) : (
-        <>
           <TopBar
             title={chatSessionTitle}
             titleAccessory={handoffSourceLabel !== undefined
@@ -1953,9 +1957,9 @@ const ChatConversationPane = memo(function ChatConversationPane({
               : undefined}
             subtitle={sessionModels !== undefined ? (currentModelLabel || strings.chat.selectModel) : undefined}
             subtitleLabel={strings.chat.selectModel}
-            statusAccessory={codexStatus}
+            statusAccessory={headerStatus}
             subtitleAccessory={modelSelecting
-              ? <View style={{ width: 13, height: 13, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.65 }] }} /></View>
+              ? <ActivityIndicator size={13} color={colors.muted} />
               : undefined}
             onSubtitlePress={sessionModels !== undefined ? () => { Keyboard.dismiss(); setMentionType(null); setModelPickerOpen(true) } : undefined}
             titleLines={1}
@@ -1991,16 +1995,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               />
             </>}
           />
-          <EvaPilotMicroStrip
-            identity={evaIdentity}
-            syncText={syncText}
-            syncPercent={syncPercent}
-            theme={evaColors}
-            onPress={refreshSyncQuota}
-          />
-        </>
       )}
-      {searchActive && codexStatus !== undefined && <View style={{ alignItems: 'center', paddingBottom: spacing.xs }}>{codexStatus}</View>}
       {!connected && (
         <Pressable style={styles.connectionBanner} accessibilityRole="button"
           accessibilityLabel={connectionRetrying ? strings.chat.reconnecting : strings.chat.offline}
@@ -2037,10 +2032,10 @@ const ChatConversationPane = memo(function ChatConversationPane({
       <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
         {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
-        <BlurHeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
+        <HeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
         {showSyncBanner && (
           <View pointerEvents="none" style={[styles.syncBanner, { position: 'absolute', top: headerHeight, left: 0, right: 0, zIndex: 5 }]} accessibilityRole="summary">
-            <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.7 }] }} />
+            <ActivityIndicator size={14} color={colors.primary} />
             <Text style={styles.connectionBannerText} numberOfLines={1}>
               {strings.chat.syncingHistory}
             </Text>
@@ -2115,7 +2110,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
             </View>
           </View>
         )}
-      </>}</Animated.View></ChatErrorBoundary>}</BlurHeaderFrame>
+      </>}</Animated.View></ChatErrorBoundary>}</HeaderFrame>
       <WorkspaceDownloadBar />
 
 

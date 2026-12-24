@@ -1,4 +1,4 @@
-import { Laptop, Monitor, Server, type LucideIcon } from 'lucide-react-native'
+import { Laptop, Monitor, Server, type PixelIcon } from '../ui/icons'
 import type { Messages } from '../locales/types'
 import type { LoginMethod, RemoteDevice } from '../types'
 
@@ -15,7 +15,7 @@ export function platformName(platform: string): string {
 }
 
 /** Line icon that matches the Host's operating system. */
-export function platformIcon(platform: string): LucideIcon {
+export function platformIcon(platform: string): PixelIcon {
   if (platform === 'win32') return Monitor
   if (platform === 'linux') return Server
   return Laptop

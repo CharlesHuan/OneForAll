@@ -453,7 +453,9 @@ vi.mock('react-native', () => {
   }
 })
 
-vi.mock('lucide-react-native', () => ({
+vi.mock('../src/ui/pixel', async () => (await import('./mock-pixel')).pixelMock)
+vi.mock('../src/ui/icons', async importOriginal => ({
+  ...(await importOriginal<object>()),
   Archive: 'Archive',
   ArchiveRestore: 'ArchiveRestore',
   ArrowRightLeft: 'ArrowRightLeft',
