@@ -344,6 +344,15 @@ class TestVaultAndChatsCore(unittest.TestCase):
         self.assertEqual(r2["created"], 0)
         self.assertEqual(r2["updated"], 2)
 
+    def test_only_the_console_reads_a_list_in_one_piece(self) -> None:
+        for n in range(210):
+            self.vault.upsert_entry({"name": f"entry {n}", "access_policy": "catalog_only"},
+                                    actor_type="admin_web", actor_id="admin", actor_name="admin", is_admin=True)
+        self.assertEqual(len(self.vault.search_entries(limit=310)["items"]), 210)
+        self.assertEqual(len(self.vault.search_entries(limit=310, device_id="dev1")["items"]), 100)
+        log = list_audit(self.db, limit=310)
+        self.assertEqual((len(log["items"]), log["total"]), (210, 210))
+
     def _vault_entry(self, **changes):
         admin = dict(actor_type="admin_web", actor_id="admin", actor_name="admin", is_admin=True)
         full = {"name": "生产数据库", "category": "数据库", "project": "shop", "aliases": ["主库"], "username": "root",

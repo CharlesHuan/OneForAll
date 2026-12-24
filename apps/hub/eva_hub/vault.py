@@ -160,7 +160,10 @@ class VaultManager:
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
-        limit = max(1, min(int(limit), 100))
+        # The console reads its list from the start, however long it has become. Devices get pages.
+        limit = max(1, int(limit))
+        if device_id is not None:
+            limit = min(limit, 100)
         offset = max(0, int(offset))
         query = (query or "").strip()[:120]
         clauses: list[str] = []
