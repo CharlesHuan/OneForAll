@@ -258,7 +258,7 @@ NATIVE_TOOLS: dict[str, tuple[str | None, dict[str, Any]]] = {
         "vault_write",
         _tool_def(
             "vault_upsert",
-            "在服务器共享加密密码库中新增或更新一条凭据（AES-256-GCM 加密存储，自动留存历史版本与审计，不写本地文件）。非管理员不可降低 proxy_only 策略。",
+            "在服务器共享加密密码库中新增或更新一条凭据（AES-256-GCM 加密存储，自动留存历史版本与审计，不写本地文件）。更新时没有提供的字段保持不变，传空字符串可清除该字段。非管理员不可降低 proxy_only 策略。",
             {
                 "id": {"type": "string", "description": "更新已有条目时填写 ID；新建留空"},
                 "expected_version": {"type": "integer", "description": "更新时传入当前版本号以防并发覆盖"},
@@ -274,7 +274,7 @@ NATIVE_TOOLS: dict[str, tuple[str | None, dict[str, Any]]] = {
                 "reason": {"type": "string", "description": "新增或修改原因（写入审计与版本记录）"},
                 "secret": {
                     "type": "object",
-                    "description": "加密保存的秘密字段，支持 password / token / totp_secret / private_note / extra_fields",
+                    "description": "加密保存的秘密字段，支持 password / token / totp_secret / private_note / extra_fields。更新时只改动提供的字段，传空字符串删除单个字段，传空对象清空全部",
                     "properties": {
                         "password": {"type": "string"},
                         "token": {"type": "string"},

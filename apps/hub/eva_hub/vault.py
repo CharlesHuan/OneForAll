@@ -8,6 +8,8 @@ Design invariants:
    sliding-window rate limiting, and writes an immutable audit log.
 3. Non-admin MCP clients cannot downgrade a `proxy_only` entry to `device_read`.
 4. Every update snapshots the prior encrypted version into `vault_versions` for 1-click rollback.
+5. A change that fills in secret fields never opens the stored ones it leaves out to more devices.
+   Scoped entries do not take them along to another project or target either.
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ from .rate_limit import RateLimiter
 
 
 VALID_POLICIES = ("device_read", "proxy_only", "catalog_only", "scoped")
+# From open to hidden. A rollback keeps the stricter of the stored and the current policy.
+_STRICTNESS = ("device_read", "catalog_only", "proxy_only", "scoped")
 VALID_STATES = ("active", "unverified", "historical")
 DEFAULT_CATEGORIES = (
     "服务器与 SSH",
@@ -53,6 +57,22 @@ def _clean_aliases(raw: Any) -> list[str]:
         if s and s not in out:
             out.append(s)
     return out
+
+
+def _readers(policy: str) -> int:
+    """How far a policy lets devices read a secret: not at all, with a grant, or always."""
+    return {"scoped": 1, "device_read": 2}.get(policy, 0)
+
+
+def _merge_secret(stored: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
+    """Change only the supplied secret fields. An empty string removes a field."""
+    merged = {**stored, **supplied}
+    if "extra_fields" in supplied:
+        extra = {**(stored.get("extra_fields") or {}), **supplied["extra_fields"]}
+        merged["extra_fields"] = {k: v for k, v in extra.items() if v != ""}
+        if len(merged["extra_fields"]) > 30:
+            raise ValueError("extra_fields supports at most 30 entries.")
+    return {k: v for k, v in merged.items() if v not in ("", {})}
 
 
 def _meta_from_row(row: Any) -> dict[str, Any]:
@@ -445,6 +465,17 @@ class VaultManager:
         confirm_policy: bool = False,
     ) -> dict[str, Any]:
         entry_id = str(data.get("id") or "").strip()
+        if entry_id:
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone()
+            if row:
+                # Fields left out of an update keep their stored value. An empty string clears a text field.
+                # Pin the version just read, so a concurrent change is reported instead of overwritten.
+                current = _meta_from_row(row)
+                data = {**current, "expected_version": current["version"],
+                        **{k: v for k, v in data.items() if v is not None}}
+                for field in ("category", "verified_state", "access_policy"):
+                    data[field] = data[field] or current[field]
         name = str(data.get("name") or "").strip()[:140]
         if not name:
             raise ValueError("Entry name is required.")
@@ -481,29 +512,46 @@ class VaultManager:
                 secret_obj["extra_fields"] = {
                     str(ek)[:80]: str(ev)[:4000] for ek, ev in list(data["secret"]["extra_fields"].items())[:30]
                 }
+        # Never guess here: a request to replace that is ignored would leave the old secret in place.
+        replace_secret = data.get("replace_secret")
+        if replace_secret is not None and not isinstance(replace_secret, bool):
+            raise ValueError(f"「{name}」的 replace_secret 只能是 true 或 false。")
+        if replace_secret and not secret_supplied:
+            raise ValueError(f"「{name}」要求整体替换凭据，但没有填写新内容。")
 
         ts = now_ts()
         with self.db.transaction() as conn:
             existing = (
                 conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone() if entry_id else None
             )
+            if existing and existing["access_policy"] == "scoped" and not is_admin:
+                raise PermissionError("只有管理员可以修改按需授权的凭据。")
+            # Somebody changed or deleted the entry after the caller, or the merge above, has read it.
+            expected_version = data.get("expected_version")
+            if expected_version is not None and (not existing or int(expected_version) != existing["version"]):
+                raise RuntimeError("version_conflict")
             if existing:
-                if existing["access_policy"] == "scoped" and not is_admin:
-                    raise PermissionError("只有管理员可以修改按需授权的凭据。")
                 if existing["access_policy"] == "scoped" and policy != "scoped" and not confirm_policy:
                     raise PermissionError("取消按需授权前请再次输入管理员口令。")
-                if (policy == "scoped" and existing["has_secret"] and not secret_supplied
-                        and (existing["target"] != target or existing["project"] != project)):
+                # Nothing stored for the old project or target may follow an entry that is scoped
+                # before or after this change to the new one.
+                moved = "scoped" in (existing["access_policy"], policy) and (
+                    (existing["project"], existing["target"]) != (project, target))
+                if moved and existing["has_secret"] and not secret_supplied:
                     raise ValueError("更换项目或目标时请重新填写凭据，避免把旧凭据转给其他服务。")
-                expected_version = data.get("expected_version")
-                if expected_version is not None and int(expected_version) != existing["version"]:
-                    raise RuntimeError("version_conflict")
+                # Nor may it reach devices that could not read it before, unless the administrator
+                # changes just the policy or the archive state, which is a decision about all of it.
+                archived = int(bool(data.get("archived", existing["archived"])))
+                opened = _readers(policy) > _readers(existing["access_policy"]) or (
+                    existing["archived"] and not archived and _readers(policy) > 0)
                 # Security invariant: devices cannot modify proxy_only entries or change policy to device_read.
                 if not is_admin:
                     if existing["access_policy"] == "proxy_only":
                         raise PermissionError("Only administrator can modify proxy_only entries.")
                     if policy == "device_read" and existing["access_policy"] != "device_read":
                         raise PermissionError("Only administrator can upgrade access_policy to device_read.")
+                    if archived != existing["archived"]:
+                        raise PermissionError("Only administrator can archive or restore vault entries.")
                 new_version = existing["version"] + 1
                 conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
                 # Snapshot old version before mutating.
@@ -522,24 +570,23 @@ class VaultManager:
                         change_reason,
                     ),
                 )
+                plain: dict[str, Any] = {}
+                if existing["has_secret"] and existing["secret_ciphertext"] is not None:
+                    plain = self.cipher.decrypt_secret(
+                        existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
+                    )
                 if secret_supplied:
-                    has_secret = int(bool(secret_obj))
-                    if has_secret:
-                        ct, nonce = self.cipher.encrypt_secret(existing["id"], new_version, secret_obj or {})
-                    else:
-                        ct = nonce = None
-                else:
-                    # Re-encrypt existing secret under the new version's AAD if present.
-                    has_secret = existing["has_secret"]
-                    if has_secret and existing["secret_ciphertext"] is not None:
-                        plain = self.cipher.decrypt_secret(
-                            existing["id"], existing["version"], existing["secret_ciphertext"], existing["secret_nonce"]
-                        )
-                        ct, nonce = self.cipher.encrypt_secret(existing["id"], new_version, plain)
-                    else:
-                        ct = nonce = None
+                    # An empty object or replace_secret starts over. So does a change that would hand
+                    # the fields left out here to another service or to more devices.
+                    if moved or opened or replace_secret or data["secret"] == {}:
+                        plain = {}
+                    plain = _merge_secret(plain, secret_obj or {})
+                # Always encrypt under the new version's AAD.
+                has_secret = int(bool(plain))
+                ct, nonce = (
+                    self.cipher.encrypt_secret(existing["id"], new_version, plain) if has_secret else (None, None)
+                )
 
-                archived = int(bool(data.get("archived", existing["archived"])))
                 conn.execute(
                     """UPDATE vault_entries
                        SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
@@ -632,6 +679,17 @@ class VaultManager:
             ).fetchone()
             if not ver:
                 raise LookupError("Target version not found.")
+            # Restore what the entry said, not who may read it. The current restrictions stay, and so
+            # do those the version was stored with, even if they were lifted since. Devices that could
+            # not read its secret then, or cannot now, need a new decision by the administrator.
+            meta = {**_meta_from_row(cur), **json.loads(ver["meta_snapshot"])}
+            policy = max(meta["access_policy"], cur["access_policy"], key=_STRICTNESS.index)
+            archived = int(bool(meta["archived"] or cur["archived"]))
+            if policy == "scoped":
+                try:
+                    vault_access.validate_scope(meta["project"], meta["target"])
+                except ValueError:
+                    raise ValueError("该版本的项目或目标不符合按需授权的要求。请先改用其他访问策略，再回滚。") from None
 
             new_version = cur["version"] + 1
             conn.execute("DELETE FROM vault_grants WHERE entry_id=?", (entry_id,))
@@ -662,9 +720,29 @@ class VaultManager:
 
             conn.execute(
                 """UPDATE vault_entries
-                   SET has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, updated_at=?, updated_by=?
+                   SET name=?, category=?, project=?, aliases_json=?, username=?, target=?,
+                       access_policy=?, verified_state=?, notes_public=?,
+                       has_secret=?, secret_ciphertext=?, secret_nonce=?, version=?, archived=?, updated_at=?, updated_by=?
                    WHERE id=?""",
-                (has_secret, ct, nonce, new_version, ts, actor_name, entry_id),
+                (
+                    meta["name"],
+                    meta["category"],
+                    meta["project"],
+                    json.dumps(meta["aliases"], ensure_ascii=False),
+                    meta["username"],
+                    meta["target"],
+                    policy,
+                    meta["verified_state"],
+                    meta["notes_public"],
+                    has_secret,
+                    ct,
+                    nonce,
+                    new_version,
+                    archived,
+                    ts,
+                    actor_name,
+                    entry_id,
+                ),
             )
             row = conn.execute("SELECT * FROM vault_entries WHERE id=?", (entry_id,)).fetchone()
 
@@ -711,9 +789,9 @@ class VaultManager:
         with self.db.connect() as conn:
             existing_map = {}
             protected = set()
-            for r in conn.execute("SELECT id,name,username,access_policy FROM vault_entries"):
+            for r in conn.execute("SELECT id,name,username,access_policy,version FROM vault_entries"):
                 key = (r["name"], r["username"])
-                existing_map[key] = r["id"]
+                existing_map[key] = (r["id"], r["version"])
                 if r["access_policy"] == "scoped":
                     protected.add(key)
 
@@ -759,17 +837,40 @@ class VaultManager:
             }
             if "secret" in row and isinstance(row["secret"], dict):
                 payload["secret"] = row["secret"]
+            elif row.get("secret"):
+                # Leaving it out would open the old secret instead, if the row also changes the policy.
+                raise ValueError(f'「{name}」的 secret 需要写成对象，例如 {{"password": "…"}}。')
+            if row.get("replace_secret"):
+                payload["replace_secret"] = row["replace_secret"]
 
             if key in existing_map:
-                payload["id"] = existing_map[key]
-                self.upsert_entry(
-                    payload,
-                    actor_type="admin_web",
-                    actor_id="admin",
-                    actor_name=actor_name,
-                    ip=ip,
-                    is_admin=True,
-                )
+                # Only change what this row mentions. A row without a policy must not
+                # fall back to device_read, but a restriction it implies still applies.
+                given = {
+                    **row,
+                    "target": payload["target"],
+                    "verified_state": state_str,
+                    "access_policy": row.get("access_policy") or policy != "device_read",
+                }
+                always = ("name", "username", "reason", "secret")
+                payload = {k: v for k, v in payload.items() if k in always or given.get(k)}
+                payload["id"], payload["expected_version"] = existing_map[key]
+                try:
+                    res = self.upsert_entry(
+                        payload,
+                        actor_type="admin_web",
+                        actor_id="admin",
+                        actor_name=actor_name,
+                        ip=ip,
+                        is_admin=True,
+                    )
+                except RuntimeError as error:
+                    if str(error) != "version_conflict":
+                        raise
+                    # Changed since the lookup above, for example to scoped. The newer change wins.
+                    skipped += 1
+                    continue
+                existing_map[key] = (res["id"], res["version"])
                 updated += 1
             else:
                 res = self.upsert_entry(
@@ -780,6 +881,6 @@ class VaultManager:
                     ip=ip,
                     is_admin=True,
                 )
-                existing_map[key] = res["id"]
+                existing_map[key] = (res["id"], res["version"])
                 created += 1
         return {"created": created, "updated": updated, "skipped": skipped}

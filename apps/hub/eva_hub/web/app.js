@@ -2205,7 +2205,7 @@ async function openVaultDetail(entryId) {
       const row = el('div', 'compact-row');
       row.append(el('span', '', `v${v.version} · ${fmtTime(v.changed_at)} · ${v.changed_by}${v.change_reason ? ' · ' + v.change_reason : ''}`));
       const rb = el('button', 'sm', '回滚此版本');
-      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的密文内容并生成新版本。`, false, async () => {
+      rb.onclick = () => askConfirm(`回滚至 v${v.version}？`, `将恢复《${d.name}》在 v${v.version} 时的加密内容、账号、目标和备注，并生成新版本。访问策略取当时与现在中更严格的一种，当时或现在已归档的仍为归档。`, false, async () => {
         await api('/api/admin/vault/rollback', { id: d.id, version: v.version });
         showToast(`已回滚至 v${v.version}`);
         openVaultDetail(d.id);
@@ -2287,8 +2287,17 @@ function openVaultModal(existing = null) {
   $('vf-user').value = existing?.username || '';
   $('vf-target').value = existing?.target || '';
   $('vf-policy').value = existing?.access_policy || 'device_read';
+  // How far a policy lets devices read the secret. The others do not let them read it at all.
+  const readers = policy => ({ scoped: 1, device_read: 2 }[policy] || 0);
   $('vf-policy').onchange = () => {
     const scoped = $('vf-policy').value === 'scoped';
+    // The server then keeps only what is filled in here, so there is nothing left to choose.
+    const opens = !!existing?.has_secret && readers($('vf-policy').value) > readers(existing.access_policy);
+    $('vf-opens-help').hidden = !opens;
+    $('vf-replace-row').hidden = !existing?.has_secret || opens;
+    if (opens) $('vf-secret-replace').checked = false;
+    $('vf-secret-hint').textContent = opens ? '旧版本自动备份'
+      : existing?.has_secret ? '没有填写的项保持不变，填写的项会更新，旧版本自动备份' : '密码/Token 将在服务器端使用 AES-256-GCM 加密保存';
     $('vf-scoped-help').hidden = !scoped;
     $('vf-confirm-policy').hidden = existing?.access_policy !== 'scoped' || scoped;
     $('vf-passcode').required = !$('vf-confirm-policy').hidden;
@@ -2301,9 +2310,9 @@ function openVaultModal(existing = null) {
   $('vf-secret-pw').value = '';
   $('vf-secret-tok').value = '';
   $('vf-secret-note').value = '';
+  $('vf-secret-replace').checked = false;
   $('vf-reason').value = '';
   $('vf-err').textContent = '';
-  $('vf-secret-hint').textContent = existing?.has_secret ? '留空则保留现有加密内容；填写任意项将覆盖密文并自动备份旧版本' : '密码/Token 将在服务器端使用 AES-256-GCM 加密保存';
   $('dlg-vault').showModal();
 }
 $('btn-vault-new').onclick = () => openVaultModal(null);
@@ -2343,6 +2352,8 @@ $('vault-form').addEventListener('submit', async e => {
     if (tok) payload.secret.token = tok;
     if (pnote) payload.secret.private_note = pnote;
   }
+  // Without new content the server refuses this instead of keeping the old secret unnoticed.
+  if ($('vf-secret-replace').checked) payload.replace_secret = true;
   try {
     const res = await api('/api/admin/vault/upsert', payload);
     $('dlg-vault').close();
@@ -2365,7 +2376,7 @@ $('import-form').addEventListener('submit', async e => {
     if (!rows) throw new Error('JSON 必须是数组或包含 rows 数组的对象');
     const res = await api('/api/admin/vault/import', { rows });
     $('dlg-import').close();
-    showToast(`导入完成：新增 ${res.created} 条，更新 ${res.updated} 条`);
+    showToast(`导入完成：新增 ${res.created} 条，更新 ${res.updated} 条` + (res.skipped ? `，跳过 ${res.skipped} 条` : ''));
     loadVault(); loadOverview();
   } catch (err) {
     $('import-err').textContent = err.message;
