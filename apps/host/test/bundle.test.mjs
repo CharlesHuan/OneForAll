@@ -181,23 +181,36 @@ test('the owner lists and approves a waiting phone by its key on the command lin
   let { publicKey } = generateKeyPair()
   while (!publicKey.startsWith('-')) ({ publicKey } = generateKeyPair())
   const deviceId = randomUUID()
+  const relay = 'https://relay.example'
   await identities.requestTrust({ deviceId, publicKey, platform: 'android', membershipId: 'account:one',
-    name: 'Pixel\u001b[2J\r\n\u202e--trust-phone=fake' })
+    name: 'Pixel\u001b[2J\r\n\u202e--trust-phone=fake' }, relay)
+  // An address with shell characters is quoted, and cannot end the quotes itself.
+  await identities.requestTrust({ deviceId: randomUUID(), publicKey: generateKeyPair().publicKey, platform: 'android',
+    name: 'Other' }, relay + "/a'$(calc);b")
 
   const list = await cli('--trust-phone=list')
   assert.equal(list.code, 0)
-  assert.ok(list.stdout.split('\n').includes('  --trust-phone=' + publicKey))
-  assert.ok(list.stdout.includes('Pixel [2J --trust-phone=fake (android)'))
-  assert.equal((await cli('--trust-phone=' + publicKey, '--service-mode', 'windows_service')).code, 1)
-  const wrong = await cli('--trust-phone=' + deviceId)
-  assert.equal(wrong.code, 1)
-  assert.match(wrong.stderr, /No waiting phone has this key/)
+  assert.ok(list.stdout.split('\n').includes('  --trust-phone=' + publicKey + ' --server ' + relay))
+  assert.ok(list.stdout.includes(" --server '" + relay + "/a%27$(calc);b'\n"))
+  assert.ok(list.stdout.includes('Pixel [2J --trust-phone=fake (android) on ' + relay))
+  for (const [args, message] of [
+    [['--trust-phone=' + publicKey, '--server', relay, '--service-mode', 'windows_service'], /Only use --trust-phone locally/],
+    [['--trust-phone=' + publicKey], /including --server/],
+    [['--trust-phone=list', '--server', relay], /including --server/],
+    [['--trust-phone=' + deviceId, '--server', relay], /No phone with this key is waiting on this relay/],
+    [['--trust-phone=' + publicKey, '--server', relay + '.invalid'], /No phone with this key is waiting on this relay/],
+    [['--server', relay], /Only use relay and account options with --setup/],
+  ]) {
+    const refused = await cli(...args)
+    assert.equal(refused.code, 1)
+    assert.match(refused.stderr, message)
+  }
   assert.equal(await identities.lookupPeer(deviceId), undefined)
-  const approved = await cli('--trust-phone=' + publicKey)
+  const approved = await cli('--trust-phone=' + publicKey, '--server', relay)
   assert.equal(approved.code, 0)
   assert.match(approved.stdout, /^Approved Pixel/)
   assert.equal((await identities.lookupPeer(deviceId)).publicKey, publicKey)
-  assert.match((await cli('--trust-phone=list')).stdout, /^No phone is waiting/)
+  assert.ok(!(await cli('--trust-phone=list')).stdout.includes(publicKey))
 })
 
 test('only a local owner can write the opt-in policy used by managed and standalone hosts', { timeout: 30000 }, async t => {

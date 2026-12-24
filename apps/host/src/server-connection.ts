@@ -778,7 +778,7 @@ export class HostServerConnection {
     // Only the first phone is trusted on sight. The account password alone must
     // not add another one, so its owner approves the key on this computer.
     if (!existing && await this.identities.hasTrustedPeer()) {
-      await this.identities.requestTrust(phone).catch(() => this.logger.warn('cannot save the phone approval request'))
+      await this.identities.requestTrust(phone, this.api.baseUrl).catch(() => this.logger.warn('cannot save the phone approval request'))
       if (this.socket !== sourceSocket) return
       this.sendControl('connect.rejected', { connectionId: payload.connectionId, code: 'PIN_REQUIRED',
         message: 'This computer has not approved this phone. Run the Host with --trust-phone=list on the computer. / 电脑尚未批准这部手机。请在电脑上用 --trust-phone=list 核对并批准。' })

@@ -357,14 +357,11 @@ test('a pending node grant never blocks the primary or reuses its authorization'
   assert.equal(primary.accepted.length, 1)
 })
 
-test('the account password alone cannot add a second phone', { timeout: 30000 }, async t => {
-  const { listen, engine, dshHome, configure, until } = await fixture(t)
-  const group = realm('phones')
-  const listener = await listen(group, 'relay')
-  const phone = name => ({ role: 'client', deviceId: randomUUID(), identityKey: generateKeyPair().publicKey,
-    name, platform: 'android', membershipId: 'account:one' })
-  const [first, second, stranger] = ['First', 'Second', 'Stranger'].map(phone)
-  const connect = async peer => {
+const phone = name => ({ role: 'client', deviceId: randomUUID(), identityKey: generateKeyPair().publicKey,
+  name, platform: 'android', membershipId: 'account:one' })
+
+function phoneConnector({ engine, until }, group, listener) {
+  return async peer => {
     // The relay vouches for every device which has signed in with the password.
     group.peer = peer
     await until(() => engine.status().state === 'online' && listener.clients.size === 1)
@@ -377,6 +374,16 @@ test('the account password alone cannot add a second phone', { timeout: 30000 },
     assert.equal(payload.connectionId, connectionId)
     return payload.code ?? type
   }
+}
+
+test('the account password alone cannot add a second phone', { timeout: 30000 }, async t => {
+  const context = await fixture(t)
+  const { listen, dshHome, configure, until } = context
+  const group = realm('phones')
+  const listener = await listen(group, 'relay')
+  const { endpoint } = listener.route
+  const [first, second, stranger] = ['First', 'Second', 'Stranger'].map(phone)
+  const connect = phoneConnector(context, group, listener)
   await configure([group])
   assert.equal(await connect(first), 'connect.accepted')
   for (const peer of [second, second, stranger]) assert.equal(await connect(peer), 'PIN_REQUIRED')
@@ -388,15 +395,38 @@ test('the account password alone cannot add a second phone', { timeout: 30000 },
 
   const waiting = await trustPhone(dshHome, 'list')
   assert.ok(waiting.includes(second.identityKey) && waiting.includes(stranger.identityKey) && !waiting.includes(first.identityKey))
-  assert.equal(await trustPhone(dshHome, second.deviceId), undefined)
+  assert.equal(await trustPhone(dshHome, second.deviceId, endpoint), undefined)
   assert.equal(await connect(second), 'PIN_REQUIRED')
-  assert.match(await trustPhone(dshHome, second.identityKey), /^Approved Second\./)
+  assert.match(await trustPhone(dshHome, second.identityKey, endpoint), /^Approved Second on /)
   // The running Host accepts it without a reload, and nobody else.
   assert.equal(await connect(second), 'connect.accepted')
   assert.equal(await connect(stranger), 'PIN_REQUIRED')
   assert.equal(await connect({ ...second, identityKey: stranger.identityKey }), 'connect.rejected')
   assert.equal(await connect(first), 'connect.accepted')
   assert.deepEqual(group.failures, [])
+})
+
+test('a phone which waits on two independent relays is approved for each of them separately', { timeout: 30000 }, async t => {
+  const context = await fixture(t)
+  const { listen, dshHome, configure } = context
+  const groups = [realm('one'), realm('two')]
+  const listeners = [await listen(groups[0], 'lan'), await listen(groups[1], 'public')]
+  const connects = groups.map((group, i) => phoneConnector(context, group, listeners[i]))
+  const [first, second] = ['First', 'Second'].map(phone)
+  const attempt = async peer => [await connects[0](peer), await connects[1](peer)]
+  await configure(groups)
+  assert.deepEqual(await attempt(first), ['connect.accepted', 'connect.accepted'])
+  assert.deepEqual(await attempt(second), ['PIN_REQUIRED', 'PIN_REQUIRED'])
+  const waiting = async () => (await trustPhone(dshHome, 'list')).split('\n').filter(line => line.startsWith('  --'))
+  const lines = listeners.map(({ route }) => '  --trust-phone=' + second.identityKey + ' --server ' + route.endpoint)
+  assert.deepEqual(await waiting(), [lines[1], lines[0]])
+
+  assert.match(await trustPhone(dshHome, second.identityKey, listeners[0].route.endpoint), /^Approved Second on /)
+  assert.deepEqual(await waiting(), [lines[1]])
+  assert.deepEqual(await attempt(second), ['connect.accepted', 'PIN_REQUIRED'])
+  assert.match(await trustPhone(dshHome, second.identityKey, listeners[1].route.endpoint), /^Approved Second on /)
+  assert.deepEqual(await attempt(second), ['connect.accepted', 'connect.accepted'])
+  for (const group of groups) assert.deepEqual(group.failures, [])
 })
 
 test('Noise IK relayed mobile RPC survives restart, independent node failover and forged peers', { timeout: 30000 }, async t => {

@@ -9,6 +9,7 @@ import { IdentityStore, IdentityInvalidError } from '../src/identity-store.ts'
 import { acquireInstanceLock } from '../src/instance-lock.ts'
 import { importPairing } from '../src/import-pairing.ts'
 import { NodeGrantPending, resolveRealmStorage } from '../src/realm-storage.ts'
+import { trustPhone } from '../src/trust-phone.ts'
 import { generateKeyPair } from '../src/vendor/crypto/index.ts'
 
 const route = (port, realm_id = 'one') => ({ realm_id, endpoint: 'https://127.0.0.1:' + port })
@@ -79,7 +80,7 @@ test('a refused phone stays untrusted until its exact key is approved', async t 
 
   const ask = async phone => {
     const { fingerprint: _, trustedAt: __, ...input } = phone
-    await running.requestTrust(input)
+    await running.requestTrust(input, route(9201).endpoint)
     return input
   }
   const phone = await ask({ ...peer(), membershipId: 'account:one' })
@@ -106,6 +107,29 @@ test('a refused phone stays untrusted until its exact key is approved', async t 
   const waiting = await running.peerRequests()
   assert.deepEqual(waiting.map(request => request.publicKey), asked.slice(2).reverse())
   assert.deepEqual([waiting[0].name.length, waiting[0].platform.length], [80, 40])
+})
+
+test('one approval reaches one Host identity, even when two accounts share a relay', async t => {
+  const home = await temporaryHome(t)
+  const { endpoint } = route(9203)
+  const { fingerprint: _, trustedAt: __, ...phone } = peer()
+  const stores = []
+  for (const realm of ['one', 'two']) {
+    const { identities } = await resolveRealmStorage(home, [route(9203, realm)])
+    await identities.requestTrust(phone, endpoint)
+    stores.push(identities)
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  const approved = async () => (await Promise.all(stores.map(store => store.lookupPeer(phone.deviceId)))).map(Boolean)
+  for (const relay of [undefined, '', endpoint + '/', endpoint + '0', route(9204).endpoint]) {
+    assert.equal(await trustPhone(home, phone.publicKey, relay), undefined)
+  }
+  assert.deepEqual(await approved(), [false, false])
+  assert.match(await trustPhone(home, phone.publicKey, endpoint), /^Approved Mobile on /)
+  assert.deepEqual(await approved(), [false, true])
+  assert.match(await trustPhone(home, phone.publicKey, endpoint), /^Approved Mobile on /)
+  assert.deepEqual(await approved(), [true, true])
+  assert.equal(await trustPhone(home, phone.publicKey, endpoint), undefined)
 })
 
 test('a paired node can never adopt or become an unrelated local identity', async t => {

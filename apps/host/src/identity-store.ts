@@ -24,7 +24,7 @@ export const trustedPeerSchema = z.object({
 }).strict()
 
 const peerRequestSchema = trustedPeerSchema.omit({ fingerprint: true, trustedAt: true })
-  .extend({ requestedAt: z.number().int().nonnegative() })
+  .extend({ requestedAt: z.number().int().nonnegative(), relay: z.string().min(1) })
 
 const trustedPeersSchema = z.object({
   schemaVersion: z.literal(1),
@@ -52,7 +52,7 @@ export interface TrustedPeer {
 }
 
 export type PeerInput = Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>
-export type PeerRequest = PeerInput & { requestedAt: number }
+export type PeerRequest = PeerInput & { requestedAt: number, relay: string }
 const MAX_PEER_REQUESTS = 20
 
 export interface IdentityStoreOptions {
@@ -200,9 +200,9 @@ export class IdentityStore {
     return this.peers.size > 0 || (await listJson(this.peerPath('eva-pins'))).length > 0
   }
 
-  /** Remember a refused phone, so its owner can approve the key on this computer. */
-  async requestTrust(input: PeerInput): Promise<void> {
-    const request = peerRequestSchema.parse({ ...input, requestedAt: Date.now(),
+  /** Remember a refused phone and the relay it used, so its owner can approve the key on this computer. */
+  async requestTrust(input: PeerInput, relay: string): Promise<void> {
+    const request = peerRequestSchema.parse({ ...input, relay, requestedAt: Date.now(),
       name: input.name.slice(0, 80), platform: input.platform.slice(0, 40) })
     await mkdir(this.peerPath('eva-requests'), { recursive: true, mode: 0o700 })
     await writeFile(this.peerPath('eva-requests', input.publicKey), JSON.stringify(request), { mode: 0o600 })
@@ -226,7 +226,7 @@ export class IdentityStore {
   async approvePeer(publicKey: string): Promise<TrustedPeer | undefined> {
     const request = (await this.peerRequests()).find(peer => peer.publicKey === publicKey)
     if (!request) return undefined
-    const { requestedAt: _, ...input } = request
+    const { requestedAt: _, relay: __, ...input } = request
     const peer = await this.trustPeer(input)
     await rm(this.peerPath('eva-requests', publicKey), { force: true })
     return peer
