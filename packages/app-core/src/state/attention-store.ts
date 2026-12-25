@@ -125,6 +125,7 @@ export interface AttentionStoreState {
   cachedByHost: Readonly<Record<string, HostAttentionSnapshot>>
   setInboxOpen: (open: boolean) => void
   attachConnection: (params: AttachAttentionConnectionParams) => Promise<void>
+  /** Only after the connection state has changed. While connected, a missing inbox is replaced by local guesses. */
   detachConnection: (generation?: number) => Promise<void>
   syncLegacyFallback: (sources: LegacyAttentionSources) => void
   ackUnread: (itemIds: readonly string[]) => Promise<void>

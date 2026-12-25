@@ -9,6 +9,7 @@ const f=vi.hoisted(() => ({
   notify:vi.fn(),
   live:vi.fn(),
   clearLive:vi.fn(),
+  clearAlerts:vi.fn(async()=>{}),
   flush:vi.fn(),
 }))
 vi.mock('react-native', () => ({Platform:{OS:'android'},AppState:{
@@ -16,7 +17,7 @@ vi.mock('react-native', () => ({Platform:{OS:'android'},AppState:{
   addEventListener:(_ev: string, fn: (p: string) => void)=>{f.appStateChanged=fn; return{remove(){f.appStateChanged=undefined}}},
 }}))
 vi.mock('../src/state/store', () => ({useAppStore:{getState:()=>f.state,subscribe:(fn:()=>void)=>{f.changed=fn;return()=>{}}}}))
-vi.mock('../src/services/foreground-service', () => ({foregroundService:{setWorkspace:vi.fn().mockResolvedValue(undefined),notifyTask:f.notify,updateLiveTask:f.live,clearLiveTask:f.clearLive}}))
+vi.mock('../src/services/foreground-service', () => ({foregroundService:{setWorkspace:vi.fn().mockResolvedValue(undefined),notifyTask:f.notify,updateLiveTask:f.live,clearLiveTask:f.clearLive,clearAttentionAlerts:f.clearAlerts}}))
 vi.mock('../src/services/browse-memory', () => ({
   browseScope:()=> 'scope',browseKey:(s:string,id:string)=>s+id,useBrowseMemory:{getState:()=>f.memory,subscribe:()=>()=>{}},
   updateBrowseEntry:(s:string,id:string,p:unknown)=>{f.memory.entries[s+id]={...f.memory.entries[s+id],...p as object}},
@@ -71,6 +72,73 @@ it('keeps the Android live task for a newer local turn while the host inbox stil
     session.running = false
     await tick()
     expect(f.clearLive).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    useAttentionStore.setState(previous, true)
+  }
+})
+
+it('neither withdraws nor repeats alerts while the inbox is read again after a lost connection', async () => {
+  vi.useFakeTimers()
+  f.phase = 'background'
+  f.memory = { ready: true, notifications: true, entries: {} }
+  const session = { sessionId: 'codex:run', backend: 'codex', nativeId: 'run', title: 'Run', running: true, updatedAt: 1 }
+  f.state = {
+    selectedDevice: { deviceId: 'host' }, connection: { phase: 'connected' }, sessions: [session], workspaces: [],
+    messages: {}, sessionLifecycles: { [session.sessionId]: { running: true, startedAt: 1 } },
+  }
+  const item = (id: string, status: string) => ({
+    id, mode: 'agent', backend: 'codex', sessionId: id, sessionTitle: id, status, updatedAt: 5,
+  })
+  const approval = item('approval', 'waiting_approval')
+  const done = item('done', 'completed_unread')
+  const previous = useAttentionStore.getState()
+  const stop = startBrowseTracking()
+  const settle = () => vi.advanceTimersByTimeAsync(0)
+  let generation = 0
+  const connect = (follow: () => Promise<unknown>, advertisedSupported = true) => {
+    f.state = { ...f.state, connection: { phase: 'connected' } }
+    void useAttentionStore.getState().attachConnection({
+      hostId: 'host', generation: ++generation, advertisedSupported, client: { follow } as never,
+    })
+    return settle()
+  }
+  const inbox = (...items: unknown[]) => ({ initial: { revision: 1, digest: null, items }, stop: async () => {} })
+  const lose = async () => {
+    f.state = { ...f.state, connection: { phase: 'offline' } }
+    void useAttentionStore.getState().detachConnection()
+    await settle()
+  }
+  const alerts = () => [f.notify.mock.calls.length, f.clearAlerts.mock.calls.length]
+  try {
+    await connect(async () => inbox(approval, done))
+    expect(alerts()).toEqual([2, 0])
+    await lose()
+    let answer!: (value: unknown) => void
+    await connect(() => new Promise(resolve => { answer = resolve }))
+    // An unread list is not an empty one.
+    f.changed()
+    await vi.advanceTimersByTimeAsync(800)
+    expect(alerts()).toEqual([2, 0])
+    answer(inbox(approval, done))
+    await settle()
+    expect(alerts()).toEqual([2, 0])
+    // The inbox cannot be read. That does not answer the approval.
+    await lose()
+    await connect(async () => { throw new Error('timeout') })
+    await vi.advanceTimersByTimeAsync(800)
+    expect(alerts()).toEqual([2, 0])
+    await lose()
+    await connect(async () => inbox(done))
+    expect(alerts()).toEqual([2, 1])
+    // A turn that ended while a dead connection was replaced.
+    await connect(async () => inbox({ ...done, updatedAt: 6 }))
+    expect(alerts()).toEqual([3, 1])
+    // A Host without an inbox: the failed attempt itself brings the running task back.
+    await lose()
+    f.live.mockClear()
+    await connect(async () => { throw new Error('unsupported') }, false)
+    expect(f.live).toHaveBeenCalledTimes(1)
   } finally {
     stop()
     useAttentionStore.setState(previous, true)

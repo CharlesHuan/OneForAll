@@ -628,16 +628,22 @@ function reduceCodexFrame(
     return replaceItemText(state, params.itemId, fileChangeText(params.changes))
   }
 
-  if (frame.method === 'serverRequest/resolved' && state.approval !== undefined) {
-    const requestHandle = state.approval.requestHandle
+  if (frame.method === 'serverRequest/resolved') {
+    const newest = state.approval?.requestHandle
     // Legacy Hosts omit `requestHandle` on serverRequest/resolved; match strictly when present.
-    if (typeof params.requestHandle === 'string' && params.requestHandle !== requestHandle) return state
+    const requestHandle = typeof params.requestHandle === 'string' ? params.requestHandle : newest
+    if (requestHandle === undefined) return state
+    if (requestHandle !== newest
+      && !state.items.some(item => item.nativeRef.requestHandle === requestHandle && item.status === 'running')) return state
+    const items = state.items.map(item => item.nativeRef.requestHandle === requestHandle
+      ? { ...item, status: 'completed' as const }
+      : item)
+    // An older approval was settled, the newest one still waits.
+    if (requestHandle !== newest) return { ...state, items }
     return {
       ...state,
       approval: undefined,
-      items: state.items.map(item => item.nativeRef.requestHandle === requestHandle
-        ? { ...item, status: 'completed' as const }
-        : item),
+      items,
       session: { ...state.session, status: state.activeTurnId === undefined ? 'idle' : 'running' },
     }
   }

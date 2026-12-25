@@ -783,8 +783,9 @@ class RemoteForegroundService : Service() {
       }
     }
 
-    fun clearAttentionAlerts(context: Context, hostId: String) {
+    fun clearAttentionAlerts(context: Context, hostId: String, keepTags: List<String>) {
       val hostKey = hostId.trim()
+      val keep = keepTags.map { "$ATTENTION_TAG_PREFIX${sanitizeAttentionTag(it, hostKey, "")}" }.toSet()
       val tagsToCancel = LinkedHashSet<String>()
       synchronized(attentionTagsLock) {
         if (hostKey.isEmpty()) {
@@ -793,7 +794,11 @@ class RemoteForegroundService : Service() {
           }
           activeAttentionTags.clear()
         } else {
-          activeAttentionTags.remove(hostKey)?.let { tagsToCancel.addAll(it) }
+          activeAttentionTags[hostKey]?.let { tags ->
+            tagsToCancel.addAll(tags)
+            tags.retainAll(keep)
+            if (tags.isEmpty()) activeAttentionTags.remove(hostKey)
+          }
         }
       }
 
@@ -816,6 +821,7 @@ class RemoteForegroundService : Service() {
         }
       }
 
+      tagsToCancel.removeAll(keep)
       if (tagsToCancel.isEmpty()) return
       val nm = NotificationManagerCompat.from(context)
       for (tag in tagsToCancel) {

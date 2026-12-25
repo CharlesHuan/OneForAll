@@ -10,6 +10,7 @@ import android.util.Log
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.Promise
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -44,9 +45,9 @@ class RemoteForegroundServiceModule(
   }
 
   @ReactMethod
-  fun clearAttentionAlerts(hostId: String) {
+  fun clearAttentionAlerts(hostId: String, keepTags: ReadableArray) {
     try {
-      RemoteForegroundService.clearAttentionAlerts(context, hostId)
+      RemoteForegroundService.clearAttentionAlerts(context, hostId, keepTags.toArrayList().filterIsInstance<String>())
     } catch (e: Throwable) {
       Log.w("RemoteForegroundService", "clearAttentionAlerts failed: ${e.javaClass.simpleName}")
     }

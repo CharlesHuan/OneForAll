@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, HistoryEntry, MuxStreamFrame, RemoteSession } from '../src/types'
 import { applyMuxFrame, foldHistory } from '../src/state/event-reducer'
 import { mergeAcpHistoryAndLive } from '../src/services/cursor'
-import { inboxQueuedItems, mergeHistoryAndLive, prependHistory, reconcileDeliveryStates } from '../src/state/message-helpers'
+import { inboxQueuedItems, mapApprovalOutcome, mergeHistoryAndLive, prependHistory, reconcileDeliveryStates } from '../src/state/message-helpers'
 import { workspaceStableKey } from '../src/lib/workspace-key'
 import { ForegroundConnectionRecovery } from '../src/services/connection-recovery'
 import { AndroidRemoteRuntime } from '../src/services/remote-runtime'
@@ -59,6 +59,7 @@ vi.mock('../src/services/login', () => ({}))
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate } }))
 import { sessionChatImageLoader, useAppStore } from '../src/state/store'
 import { createAcpWorkspaceSession } from '../src/services/cursor'
+import { useAttentionStore } from '../src/state/attention-store'
 import { useBotTeamStore } from '../src/state/bot-store'
 
 const session: RemoteSession = { sessionId: 's1', updatedAt: 1, running: false, blank: false,
@@ -760,6 +761,27 @@ describe('session restore state machine', () => {
     expect(transport.connect).toHaveBeenCalledTimes(1)
     expect(proxy.sessionHistory).toHaveBeenCalledTimes(1)
     expect(useAppStore.getState().selectedSession?.sessionId).toBe('s1')
+  })
+  it('empties the inbox of a lost Host only when the connection is no longer reported as open', async () => {
+    await runScenarios(([
+      ['onClose', 'offline', 'host'], ['setOffline', 'offline', 'host'],
+      ['disconnect', 'disconnected', undefined], ['connectDevice', 'connecting', 'other'],
+    ] as const).map(([loss, ...expected]) => ({ name: loss, run: async () => {
+      useAppStore.setState({ config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never })
+      expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+      useAttentionStore.setState({ items: [{ id: 'approval', status: 'waiting_approval' }] as never })
+      const emptied: unknown[] = []
+      const stop = useAttentionStore.subscribe((next, previous) => {
+        const { connection, selectedDevice } = useAppStore.getState()
+        if (previous.items.length > 0 && next.items.length === 0) emptied.push([connection.phase, selectedDevice?.deviceId])
+      })
+      try {
+        if (loss === 'onClose') (transport.connect.mock.calls[0]![5] as { onClose: () => void }).onClose()
+        else if (loss === 'connectDevice') await useAppStore.getState().connectDevice({ deviceId: 'other' } as never)
+        else await useAppStore.getState()[loss]()
+        expect(emptied).toEqual([expected])
+      } finally { stop() }
+    } })), prepareScenario1)
   })
   it('recovers the selected CodeX history and live stream after a foreground carrier close without replaying prompts', async () => {
     vi.useFakeTimers()
@@ -3497,6 +3519,56 @@ describe('settled ephemeral approval/question pruning across Codex, ACP, and Har
           expect(useAppStore.getState().messages[codexSession.sessionId]?.some(item => item.kind === 'approval')).toBe(false)
         },
       })),
+      {
+        name: 'Codex openSession closes approvals that the Host no longer repeats and opens one that it offers again',
+        run: async () => {
+          transport.hasCodex.mockReturnValue(true)
+          const codexSession: RemoteSession = {
+            sessionId: 'codex:thread-appr', nativeId: 'thread-appr', backend: 'codex', updatedAt: 10, running: true, blank: false,
+          }
+          const request = (requestHandle: string) => ({
+            method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread-appr', turnId: 'turn', requestHandle, command: 'bash' },
+          })
+          const cards = () => (useAppStore.getState().messages[codexSession.sessionId] ?? []).flatMap(item =>
+            item.kind === 'approval' ? [[item.approvalId, item.outcome]] : [])
+          const open = async (activeFlags: string[], repeated: string[]) => {
+            useAppStore.setState({
+              selectedSession: codexSession,
+              sessions: [codexSession],
+              messages: { [codexSession.sessionId]: ['one', 'two'].map((approvalId): ChatItem => ({
+                kind: 'approval', id: `codex:thread-appr:turn:${approvalId}`, sessionId: codexSession.sessionId,
+                approvalId, toolName: 'bash', turn: 'turn', createdAt: 1000,
+              })) },
+            })
+            codex.request.mockImplementation(async (method: string) => {
+              if (method === 'thread/read') return { thread: { id: 'thread-appr', cwd: '/project', status: { type: 'active', activeFlags }, createdAt: 1, updatedAt: 2 } }
+              if (method === 'dsh/sessionHistory') return { header: { id: codexSession.sessionId }, records: [], hasMore: false, activeTurnId: 'turn' }
+              if (method === 'model/list') return { data: [{ model: 'model-1' }] }
+              return {}
+            })
+            codex.subscribe.mockImplementation(async (_threadId: string, onFrame: (frame: unknown) => void) => {
+              for (const requestHandle of repeated) onFrame(request(requestHandle))
+              return { streamId: 's-codex-1', close: async () => undefined }
+            })
+            expect(await useAppStore.getState().openSession(codexSession)).toBe(true)
+            return cards()
+          }
+          // One was settled while the phone was away.
+          expect(await open(['waitingOnApproval'], ['two'])).toEqual([['one', 'unavailable'], ['two', undefined]])
+          // Codex waits, but for the answer of another device.
+          expect(await open(['waitingOnApproval'], [])).toEqual([['one', undefined], ['two', undefined]])
+          expect(await open([], [])).toEqual([['one', 'unavailable'], ['two', 'unavailable']])
+
+          useAppStore.getState().handleCodexFrame(request('one'))
+          expect(cards()).toEqual([['one', undefined], ['two', 'unavailable']])
+          useAppStore.setState(state => ({
+            messages: mapApprovalOutcome(state.messages, codexSession.sessionId, 'codex:thread-appr:turn:one', 'rejected'),
+          }))
+          useAppStore.getState().handleCodexFrame(request('one'))
+          expect(cards()).toEqual([['one', 'rejected'], ['two', 'unavailable']])
+        },
+      },
       ...(['antigravity', 'claude', 'opencode', 'hermes', 'kimi', 'pi', 'cursor'] as const).map(backend => ({
         name: `ACP ${backend} openSession reload drops settled approvals and answered questions while retaining pending`,
         run: async () => {

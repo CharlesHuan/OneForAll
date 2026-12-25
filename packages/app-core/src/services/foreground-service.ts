@@ -1,7 +1,7 @@
 interface ForegroundServiceModule {
   notifyTask(hostId: string, sessionId: string, title: string, body: string): void
   notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string): void
-  clearAttentionAlerts?(hostId: string): Promise<void> | void
+  clearAttentionAlerts?(hostId: string, keepTags: readonly string[]): Promise<void> | void
   start(): Promise<void>
   stop(): Promise<void>
   setStatus(status: string, hostName: string, hostId: string): Promise<void>
@@ -69,12 +69,12 @@ export const foregroundService = {
     }
     native.notifyTask(hostId, legacySessionIdFromDeepLink(deepLinkUrl), safeTitle, body)
   },
-  async clearAttentionAlerts(hostId: string): Promise<void> {
+  async clearAttentionAlerts(hostId: string, keepTags: readonly string[]): Promise<void> {
     const rn = reactNative()
     if (rn?.Platform.OS !== 'android') return
     try {
       const native = rn.NativeModules.DshRemoteForegroundService as ForegroundServiceModule | undefined
-      await native?.clearAttentionAlerts?.(hostId)
+      await native?.clearAttentionAlerts?.(hostId, keepTags)
     } catch {
       // Best-effort clear; older APKs without clearAttentionAlerts safely no-op.
     }

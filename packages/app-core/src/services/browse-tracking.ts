@@ -309,6 +309,8 @@ export function startBrowseTracking(): () => void {
     }
 
     const latestAttention = useAttentionStore.getState()
+    // The inbox of this Host is still being read. It is neither empty nor the former one.
+    if (latestAttention.loading) return
     const activeMode = 'agent' as const
     const activeSessionId = selected?.sessionId
 
@@ -356,6 +358,8 @@ export function startBrowseTracking(): () => void {
       },
       items: latestAttention.items,
       digest: latestAttention.digest,
+      connection: latestAttention.connectionGeneration,
+      fallback: !latestAttention.supported,
       shouldNotifyItem: item => {
         if (item.workspaceId && memory.mutedProjects?.includes(JSON.stringify([device.deviceId, item.workspaceId]))) return false
         return latestAttention.supported || (item.mode === 'agent' && watchedSessions.has(item.sessionId))
@@ -404,7 +408,8 @@ export function startBrowseTracking(): () => void {
     if (next.notifications !== prev.notifications) observe()
   })
   const unsubscribeAttention = useAttentionStore.subscribe((next, prev) => {
-    if (next.items !== prev.items || next.digest !== prev.digest || next.supported !== prev.supported) {
+    if (next.items !== prev.items || next.digest !== prev.digest || next.supported !== prev.supported
+      || next.loading !== prev.loading) {
       if (!disposed) observe()
     }
   })

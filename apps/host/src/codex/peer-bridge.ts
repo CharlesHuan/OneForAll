@@ -135,7 +135,8 @@ export class CodexPeerBridge {
             ? await this.domain.replayBufferedFrames(this.context.connectionId, params.streamId, params.threadId)
             : { replayed: 0, truncated: false }
           replayTruncated = replay.truncated
-          while (opening.queue.length > 0) {
+          let approvalsDelivered = false
+          while (!approvalsDelivered || opening.queue.length > 0) {
             this.requireOpen()
             if (this.openingStreams.get(params.streamId) !== opening) {
               throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
@@ -144,7 +145,15 @@ export class CodexPeerBridge {
               replayTruncated = true
               opening.truncated = false
             }
-            const frame = opening.queue.shift()!
+            const frame = opening.queue.shift()
+            if (frame === undefined) {
+              // Approvals that arrive or are settled during the delivery are queued and follow it.
+              approvalsDelivered = true
+              if (typeof this.domain.deliverPendingApprovals === 'function') {
+                await this.domain.deliverPendingApprovals(this.context.connectionId, params.streamId, params.threadId)
+              }
+              continue
+            }
             try {
               await this.publishReplayFrame(params.streamId, frame)
             } catch (error) {
@@ -164,13 +173,6 @@ export class CodexPeerBridge {
             throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
           }
           if (opening.truncated) replayTruncated = true
-          if (typeof this.domain.deliverPendingApprovals === 'function') {
-            await this.domain.deliverPendingApprovals(this.context.connectionId, params.streamId, params.threadId)
-          }
-          this.requireOpen()
-          if (this.openingStreams.get(params.streamId) !== opening) {
-            throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
-          }
           this.openingStreams.delete(params.streamId)
           this.streams.set(params.streamId, params.threadId)
         } catch (error) {

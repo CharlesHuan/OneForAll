@@ -50,6 +50,7 @@ import { paginateCodexNativeHistory, projectCodexNativeHistory } from './virtual
 
 const APPROVAL_TTL_MS = 5 * 60_000
 const MAX_THREAD_META_ENTRIES = 256
+const MAX_SETTLED_APPROVALS = 256
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 /** Fail closed when App Server goes silent mid-turn (e.g. HTTP 503 without turn/completed). */
 const DEFAULT_TURN_SILENCE_TIMEOUT_MS = 10 * 60_000
@@ -166,6 +167,8 @@ export class CodexRemoteDomain {
   private readonly turnOwners = new Map<string, ActiveTurnOwner>()
   private readonly turnWatchdogs = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly approvals = new Map<string, PendingApproval>()
+  /** Approvals settled here whose `serverRequest/resolved` has not arrived yet, by upstream request id. */
+  private readonly settledApprovals = new Map<string | number, { handle: string; threadId: string }>()
   private readonly permissionPresets = new Map<string, { preset: CodexPermissionPreset; selectedBy?: string }>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
   private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
@@ -758,11 +761,8 @@ export class CodexRemoteDomain {
     if (approval.ownerConnectionId !== null && approval.ownerConnectionId !== connectionId) {
       throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
     }
-    if (approval.ownerConnectionId === null) {
-      const turnOwner = this.turnOwners.get(approval.threadId)
-      if (turnOwner !== undefined && turnOwner.connectionId !== connectionId && this.peers.has(turnOwner.connectionId)) {
-        throw new RpcError('CODEX_THREAD_BUSY', 'Another Remote connection owns the active Codex turn.')
-      }
+    if (approval.ownerConnectionId === null && this.isTurnOwnedByOtherPeer(connectionId, approval.threadId)) {
+      throw new RpcError('CODEX_TURN_OWNED', 'Another Remote connection owns the active Codex turn.')
     }
     const appServer = this.requireAppServer()
     // True single-assignment: synchronously remove BEFORE the first await so
@@ -796,10 +796,12 @@ export class CodexRemoteDomain {
     for (const selection of this.permissionPresets.values()) {
       if (selection.selectedBy === connectionId) delete selection.selectedBy
     }
+    const released = new Set<string>()
     for (const [threadId, owner] of this.turnOwners) {
       if (owner.connectionId !== connectionId) continue
       this.turnOwners.delete(threadId)
       this.clearTurnWatchdog(threadId)
+      released.add(threadId)
     }
     const appServer = this.appServer
     const pending = [...this.approvals.entries()].filter(([, approval]) => approval.ownerConnectionId === connectionId)
@@ -810,12 +812,17 @@ export class CodexRemoteDomain {
         approval.ownerConnectionId = null
         approval.detachedExpiresAt = detachedExpiresAt
         approval.expiresAt = detachedExpiresAt
+        released.add(approval.threadId)
         this.attention?.onInteractionDetached(codexApprovalItemId(handle), detachedExpiresAt)
       } else {
         this.deleteApproval(handle)
         this.attention?.onInteractionResolved(codexApprovalItemId(handle))
         toDecline.push(approval)
       }
+    }
+    // Nobody else could answer while this connection owned the turn or the approval.
+    for (const approval of this.approvals.values()) {
+      if (approval.ownerConnectionId === null && released.has(approval.threadId)) void this.publishDetachedApproval(approval)
     }
     this.scheduleApprovalExpiry()
     for (const approval of toDecline) {
@@ -864,6 +871,7 @@ export class CodexRemoteDomain {
       await this.disposeAppServer(this.appServer)
       this.inboundChains.clear()
       this.pendingRequestThreads.clear()
+      this.settledApprovals.clear()
       this.lastOnDemandRecoveryAt = 0
       this.restartAttempt = 0
       this.unavailableCode = undefined
@@ -907,6 +915,7 @@ export class CodexRemoteDomain {
     this.threadMeta.clear()
     this.inboundChains.clear()
     this.pendingRequestThreads.clear()
+    this.settledApprovals.clear()
     this.unsubscribeInbound?.()
     this.unsubscribeInbound = undefined
     this.unsubscribeUnavailable?.()
@@ -994,6 +1003,7 @@ export class CodexRemoteDomain {
     if (this.closed || generation !== this.lifecycleGeneration) return
     this.inboundChains.clear()
     this.pendingRequestThreads.clear()
+    this.settledApprovals.clear()
     this.scheduleRestart(generation)
   }
 
@@ -1151,6 +1161,9 @@ export class CodexRemoteDomain {
     }
     if (threadId === undefined) return
     if (this.turnOwners.has(threadId)) this.armTurnWatchdog(threadId)
+    // Any other request was never shown. Without a handle the phone would close
+    // its newest approval, which still waits.
+    if (message.method === 'serverRequest/resolved') return
     await this.publishToThread(threadId, {
       method: message.method,
       params: sanitizedParams,
@@ -1173,10 +1186,8 @@ export class CodexRemoteDomain {
         void this.threadLifecycle.retry(approval.threadId)
       }
     }
-    const turnOwner = this.turnOwners.get(threadId)
-    const ownedByOtherLivePeer = turnOwner !== undefined
-      && turnOwner.connectionId !== connectionId
-      && this.peers.has(turnOwner.connectionId)
+    this.takeOverFromSameDevice(connectionId, threadId)
+    const ownedByOtherLivePeer = this.isTurnOwnedByOtherPeer(connectionId, threadId)
     const liveApprovals = [...this.approvals.values()].filter(approval =>
       approval.threadId === threadId
       && (approval.ownerConnectionId === connectionId
@@ -1187,6 +1198,35 @@ export class CodexRemoteDomain {
         params: approval.params,
       })
     }
+  }
+
+  /** Show an approval without an owner in the open chats that may answer it; a stream opened later asks for it itself. */
+  private async publishDetachedApproval(approval: PendingApproval): Promise<void> {
+    const { threadId, method, params } = approval
+    await Promise.all([...this.peers].map(async ([connectionId, peer]) => {
+      if (!peer.hasThreadSubscription(threadId) || this.isTurnOwnedByOtherPeer(connectionId, threadId)) return
+      try {
+        await peer.publishInbound(threadId, { method, params })
+      } catch (error) {
+        this.logger.warn('Codex approval publish failed', { threadId: maskId(threadId), code: errorCode(error) })
+      }
+    }))
+  }
+
+  /** A phone that returns over another relay opens the chat before its old connection has ended. It keeps its turn. */
+  private takeOverFromSameDevice(connectionId: string, threadId: string): void {
+    const peerDeviceId = this.peerDeviceIds.get(connectionId)
+    const owner = this.turnOwners.get(threadId)
+    if (owner !== undefined && owner.peerDeviceId === peerDeviceId) owner.connectionId = connectionId
+    for (const approval of this.approvals.values()) {
+      if (approval.threadId === threadId && approval.ownerConnectionId !== null
+        && this.peerDeviceIds.get(approval.ownerConnectionId) === peerDeviceId) approval.ownerConnectionId = connectionId
+    }
+  }
+
+  private isTurnOwnedByOtherPeer(connectionId: string, threadId: string): boolean {
+    const owner = this.turnOwners.get(threadId)
+    return owner !== undefined && owner.connectionId !== connectionId && this.peers.has(owner.connectionId)
   }
 
   /** Replay buffered real-time frames missed while no stream was subscribed. */
@@ -1509,7 +1549,7 @@ export class CodexRemoteDomain {
       }
       const sanitizedParams = sanitizeApprovalParams(message.params, requestHandle)
       const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
-      this.approvals.set(requestHandle, {
+      const approval: PendingApproval = {
         upstreamId: message.id,
         ownerConnectionId: null,
         threadId,
@@ -1517,7 +1557,8 @@ export class CodexRemoteDomain {
         params: sanitizedParams,
         expiresAt: detachedExpiresAt,
         detachedExpiresAt,
-      })
+      }
+      this.approvals.set(requestHandle, approval)
       this.clearTurnWatchdog(threadId)
       this.scheduleApprovalExpiry()
       this.attention?.onInteractionPending({
@@ -1529,6 +1570,9 @@ export class CodexRemoteDomain {
           ? {}
           : { summary: codexApprovalSummary(message.method, message.params) }),
       })
+      // The turn loses its owner when the phone reconnects or Codex starts the
+      // next turn by itself, but the chat can be open: show the approval there.
+      await this.publishDetachedApproval(approval)
       return
     }
     const requestHandle = randomUUID()
@@ -1843,6 +1887,7 @@ export class CodexRemoteDomain {
     if (!isRecord(params) || (typeof params.requestId !== 'string' && typeof params.requestId !== 'number')) return undefined
     return this.pendingRequestThreads.get(params.requestId)?.threadId
       ?? this.findMatchingApprovals(params)[0]?.threadId
+      ?? this.settledApprovals.get(params.requestId)?.threadId
   }
 
   private findMatchingApprovals(params: unknown): Array<{ handle: string; threadId: string }> {
@@ -1857,15 +1902,17 @@ export class CodexRemoteDomain {
   }
 
   private resolveUpstreamApproval(params: unknown): Array<{ handle: string; threadId: string }> {
+    if (!isRecord(params) || (typeof params.requestId !== 'string' && typeof params.requestId !== 'number')) return []
     const matches = this.findMatchingApprovals(params)
-    if (matches.length === 0) return matches
     for (const match of matches) {
       this.deleteApproval(match.handle)
       this.attention?.onInteractionResolved(codexApprovalItemId(match.handle))
       void this.threadLifecycle.retry(match.threadId)
     }
-    this.scheduleApprovalExpiry()
-    return matches
+    if (matches.length > 0) this.scheduleApprovalExpiry()
+    const settled = this.settledApprovals.get(params.requestId)
+    this.settledApprovals.delete(params.requestId)
+    return matches.length > 0 || settled === undefined ? matches : [settled]
   }
 
   private expireApprovalsSync(): PendingApproval[] {
@@ -1918,6 +1965,15 @@ export class CodexRemoteDomain {
   }
 
   private deleteApproval(handle: string): boolean {
+    const approval = this.approvals.get(handle)
+    if (approval !== undefined) {
+      this.settledApprovals.set(approval.upstreamId, { handle, threadId: approval.threadId })
+      while (this.settledApprovals.size > MAX_SETTLED_APPROVALS) {
+        const oldest = this.settledApprovals.keys().next().value
+        if (oldest === undefined) break
+        this.settledApprovals.delete(oldest)
+      }
+    }
     const removed = this.approvals.delete(handle)
     this.detachedApprovalBudget.release(codexDetachedBudgetKey(handle))
     return removed

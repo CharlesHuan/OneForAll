@@ -29,6 +29,7 @@ import {
   createLiveSurfaceController,
   syncPushTokensIfSupported,
   type LiveSurfaceForegroundBridge,
+  type LiveSurfaceSnapshot,
 } from '../src/services/live-surface'
 import {
   deriveAttentionDigest,
@@ -772,7 +773,7 @@ describe('live-surface unified bridge', () => {
     })
 
     expect(foreground.clearAttentionAlerts).toHaveBeenCalledTimes(1)
-    expect(foreground.clearAttentionAlerts).toHaveBeenCalledWith('host-1')
+    expect(foreground.clearAttentionAlerts).toHaveBeenCalledWith('host-1', [])
     expect(foreground.clearLiveTask).toHaveBeenCalledTimes(1)
     expect(foreground.updateLiveTaskV2).toHaveBeenCalledTimes(1)
 
@@ -798,6 +799,72 @@ describe('live-surface unified bridge', () => {
     expect(foreground.notifyAttention).toHaveBeenCalledTimes(1)
 
     await controller.dispose()
+  })
+
+  it('keeps alerts over a lost connection and announces only what happened meanwhile', () => {
+    const shade = new Set<string>()
+    let announced: string[] = []
+    const controller = createLiveSurfaceController({
+      foreground: {
+        notifyTask: vi.fn(),
+        notifyAttention: (_host, _link, tag) => { announced.push(tag); shade.add(tag) },
+        async clearAttentionAlerts(hostId, keepTags) {
+          for (const tag of shade) if (tag.startsWith(`attention:${hostId}:`) && !keepTags.includes(tag)) shade.delete(tag)
+        },
+        // The notification of the running task is slow. The alerts do not wait for it.
+        updateLiveTask: () => new Promise(() => undefined),
+        clearLiveTask: () => new Promise(() => undefined),
+      },
+      getReactNative: () => ({ Platform: { OS: 'android' } }),
+    })
+    let connection = 1
+    const inbox = (items: AttentionItem[], extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      announced = []
+      void controller.sync({
+        hostId: 'pc', connected: true, connection, items, digest: null, appState: 'background', notificationsEnabled: true, ...extra,
+      })
+      const short = (tags: Iterable<string>) => [...tags].map(tag => tag.replace('attention:', '')).sort()
+      return { announced: short(announced), shown: short(shade) }
+    }
+    const lose = (extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      connection += 1
+      return inbox([], { connected: false, ...extra })
+    }
+    const approval = makeItem({ id: 'approval', sessionId: 'a', status: 'waiting_approval', updatedAt: 5 })
+    const done = makeItem({ id: 'session', sessionId: 'b', status: 'completed_unread', updatedAt: 5 })
+    const both = ['pc:a', 'pc:b']
+    expect(inbox([approval, done])).toEqual({ announced: both, shown: both })
+
+    expect(lose()).toEqual({ announced: [], shown: both })
+    // The Host changes the time of an approval when its phone is gone. It is still the same approval.
+    expect(inbox([{ ...approval, updatedAt: 6 }, done])).toEqual({ announced: [], shown: both })
+    // With a live connection the inbox itself reports each turn, a new title is none.
+    expect(inbox([approval, { ...done, updatedAt: 7 }])).toEqual({ announced: [], shown: both })
+    // The connection was replaced so quickly that nobody was told about the loss.
+    connection += 1
+    expect(inbox([approval, { ...done, updatedAt: 9 }])).toEqual({ announced: ['pc:b'], shown: both })
+
+    // Only the answered approval disappears, although another one waits.
+    lose()
+    const seen = { ...done, updatedAt: 9 }
+    const next = makeItem({ id: 'next', sessionId: 'c', status: 'waiting_approval', updatedAt: 10 })
+    expect(inbox([seen, next])).toEqual({ announced: ['pc:c'], shown: ['pc:b', 'pc:c'] })
+    // The inbox cannot be read. What the phone finds out by itself does not replace it.
+    lose()
+    expect(inbox([], { fallback: true })).toEqual({ announced: [], shown: ['pc:b', 'pc:c'] })
+    expect(inbox([seen])).toEqual({ announced: [], shown: ['pc:b'] })
+
+    // An approval that was only visible in its open chat is announced once the chat is no longer visible.
+    expect(inbox([seen, next], { appState: 'active', activeSessionId: 'c' })).toEqual({ announced: [], shown: ['pc:b'] })
+    lose()
+    expect(inbox([seen, next], { activeSessionId: 'c' })).toEqual({ announced: ['pc:c'], shown: ['pc:b', 'pc:c'] })
+
+    // Without the Host nobody would withdraw the alert of an approval any more.
+    lose()
+    expect(lose({ hostId: undefined })).toEqual({ announced: [], shown: ['pc:b'] })
+    expect(inbox([approval], { hostId: 'laptop' })).toEqual({ announced: ['laptop:a'], shown: ['laptop:a', 'pc:b'] })
+    expect(inbox([])).toEqual({ announced: [], shown: ['pc:b'] })
+    void controller.dispose()
   })
 
   it('guards iOS Live Activity safely when native module is absent and invokes it when linked', async () => {

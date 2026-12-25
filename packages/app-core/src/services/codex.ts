@@ -609,7 +609,9 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
 }
 
 function preserveLocalOutcome(current: ChatItem, incoming: ChatItem): ChatItem {
-  if (current.kind === 'approval' && incoming.kind === 'approval' && current.outcome !== undefined) {
+  // An answer given here stays. A card that was only closed opens again when the Host offers its approval again.
+  if (current.kind === 'approval' && incoming.kind === 'approval'
+    && current.outcome !== undefined && current.outcome !== 'unavailable') {
     return { ...incoming, outcome: current.outcome }
   }
   if (
