@@ -224,6 +224,7 @@ Write-Host "======================================================" -ForegroundC
 # 5. Auto-configure requested client(s)
 $psExe = "powershell.exe"
 $configured = @()
+$codexError = $null
 
 function Install-AntigravityPlugin {
     $pluginDir = Join-Path $HOME ".gemini\config\plugins\eva-hub"
@@ -291,54 +292,109 @@ description: Default cross-device sync hub (EVA Hub). Use the unified EVA Hub MC
     return "Antigravity 插件 -> $pluginDir"
 }
 
-# Codex adds new tables in front of the comment at the end of the file, so the user's own
-# servers and settings end up between our two markers. Replace only the table of this
-# server, wherever it is, and keep every other line. EVA-Hub-Connect.exe does the same.
+# The user and Codex itself keep settings in this file, also in the table of this server. Only the
+# fields that start the bridge are replaced, and a file in which that is not possible is refused.
+# EVA-Hub-Connect.exe does the same.
 function Merge-CodexConfig {
-    param([string]$Content, [string]$Table)
-    $begin = '# BEGIN EVA-HUB-MCP'
-    $end = '# END EVA-HUB-MCP'
-    $before = New-Object 'System.Collections.Generic.List[string]'
-    $after = New-Object 'System.Collections.Generic.List[string]'
-    $notes = New-Object 'System.Collections.Generic.List[string]'
-    $kept = $before
-    $own = $false
-    foreach ($line in $Content.Split("`n")) {
-        $text = $line.Trim()
-        if ($text -ceq $begin) { continue }
-        if ($text -ceq $end -or $text.StartsWith('[')) {
-            # Comments in front of the next table belong to that table.
-            $kept.AddRange($notes)
-            $notes.Clear()
-            $own = $text -cmatch '^\[\s*mcp_servers\s*\.\s*(eva-hub|"eva-hub"|''eva-hub'')\s*\]'
-            if ($own) { $kept = $after }
-            if ($text -ceq $end) { continue }
-        }
-        if (-not $own) { $kept.Add($line) }
-        elseif ($text -eq '' -or $text.StartsWith('#')) { $notes.Add($line) }
-        else { $notes.Clear() }
+    param([string]$Content, [System.Collections.IDictionary]$Launch)
+    # One logical line of a TOML file: blank, the header of a table, or a key with its value. A value can take
+    # several lines, and a string can contain anything, even text that looks like a table.
+    $quoted = '"(?!"")(?>[^"\\\r\n]+|\\[^\r\n])*"|''(?!'''')[^''\r\n]*'''
+    $text = '"{3}(?:\\[\s\S]|[^\\])*?"{3,5}|''{3}[\s\S]*?''{3,5}|' + $quoted
+    $part = '(?<key>[A-Za-z0-9_-]+|' + $quoted + ')'
+    $key = $part + '(?:[ \t]*\.[ \t]*' + $part + ')*'
+    $value = '(?>' + $text + '|[\w.:+-]+(?: [\d:.Zz+-]+)?|(?=[\[{])(?:(?<open>[\[{])|(?<-open>[\]}])|(?>' +
+        $text + '|#[^\r\n]*|[^\[\]{}"''#]+))+?(?(open)(?!)))'
+    $pattern = '\G[ \t]*(?:\[(?<array>\[)?[ \t]*' + $key + '[ \t]*\](?(array)\])|' + $key + '[ \t]*=[ \t]*(?<value>' +
+        $value + '))?[ \t]*(?:#[^\r\n]*)?(?<end>\r?\n|\z)'
+    # A server has either a command or a URL. Codex does not start if both are given.
+    $remote = 'url', 'http_headers', 'env_http_headers', 'bearer_token', 'bearer_token_env_var', 'oauth_resource'
+    $own = "mcp_servers`neva-hub`n"
+    $ordinal = [StringComparison]::Ordinal
+    $newline = if ($Content.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $missing = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($name in $Launch.Keys) { $missing.Add($name) }
+    $fields = @($Launch.Keys)
+    $edits = New-Object System.Collections.Stack
+    $header = $null
+    $table = ''
+    $end = 0
+    $stop = {
+        param([int]$At, [string]$Reason)
+        throw "config.toml 第 $($Content.Substring(0, $At).Split("`n").Length) 行$Reason，再重新配置 Codex。文件没有改动。"
     }
-    $kept.AddRange($notes)
-    $head = ($before -join "`n").TrimEnd()
-    $tail = ($after -join "`n").TrimStart("`r", "`n").TrimEnd()
-    if ($head) { $head += "`n`n" }
-    if ($tail) { $tail = "`n" + $tail + "`n" }
-    return $head + $begin + "`n" + $Table.Replace("`r", '').Trim() + "`n" + $end + "`n" + $tail
+    foreach ($line in [regex]::Matches($Content, $pattern)) {
+        $end = $line.Index + $line.Length
+        # Each key ends with a line break, so that a path can be compared with the beginning of another one.
+        $path = ''
+        foreach ($capture in $line.Groups['key'].Captures) {
+            $name = $capture.Value
+            if ($name[0] -eq '"') {
+                $name = [regex]::Replace($name, '\\(?:u(?<hex>[0-9A-Fa-f]{4})|U(?<hex>[0-9A-Fa-f]{8})|(?<char>.))', {
+                    param($escape)
+                    if ($escape.Groups['char'].Success) { return $escape.Groups['char'].Value }
+                    [char]::ConvertFromUtf32([Convert]::ToInt32($escape.Groups['hex'].Value, 16))
+                })
+            }
+            if ('"', "'" -contains $name[0]) { $name = $name.Substring(1, $name.Length - 2) }
+            $path += $name + "`n"
+        }
+        if (-not $path) { continue }
+        $pair = $line.Groups['value'].Success
+        if ($pair) { $path = $table + $path } else { $table = $path }
+
+        $possible = $true
+        if (-not $pair -and -not $line.Groups['array'].Success -and $path.Equals($own)) {
+            $possible = $null -eq $header
+            $header = $line.Groups['end']
+            $edits.Push(@($header, $null))
+        }
+        elseif ($path.StartsWith($own, $ordinal)) {
+            # Not possible: [[mcp_servers.eva-hub]], or keys outside the table such as eva-hub.command.
+            $name = $path.Substring($own.Length).Split("`n")[0]
+            $possible = $name -and $table.StartsWith($own, $ordinal)
+            if ($fields -ccontains $name) {
+                $possible = $table.Equals($own) -and $path.Equals($own + $name + "`n") -and $missing.Remove($name)
+                $edits.Push(@($line.Groups['value'], $Launch[$name]))
+            }
+            elseif ($remote -ccontains $name) { $edits.Push(@($line, '')) }
+        }
+        elseif ($own.StartsWith($path, $ordinal)) { $possible = -not $pair -and -not $line.Groups['array'].Success }
+        if (-not $possible) {
+            & $stop $line.Index '的写法无法安全改写。请把 MCP 服务器写成 [mcp_servers.名称] 表，其中 eva-hub 只留一张'
+        }
+    }
+    if ($end -lt $Content.Length) { & $stop $end '不是有效的 TOML。请先改正' }
+
+    $added = ''
+    foreach ($name in $missing) { $added += "$newline$name = $($Launch[$name])" }
+    # From the end to the beginning, so that the positions remain valid. Missing fields follow the header.
+    foreach ($edit in $edits) {
+        $value = if ($null -eq $edit[1]) { $added + $header.Value } else { $edit[1] }
+        $Content = $Content.Remove($edit[0].Index, $edit[0].Length).Insert($edit[0].Index, $value)
+    }
+    if ($header) { return $Content }
+    $Content = $Content.TrimEnd("`r", "`n", ' ', "`t")
+    if ($Content) { $Content += $newline + $newline }
+    return "$Content# BEGIN EVA-HUB-MCP$newline[mcp_servers.eva-hub]$added$newline# END EVA-HUB-MCP$newline"
 }
 
 function Install-CodexMcp {
     $codexDir = Join-Path $HOME ".codex"
     $tomlPath = Join-Path $codexDir "config.toml"
-    New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
-    Backup-IfExists -Path $tomlPath
-    $escapedBridge = $bridgePath.Replace('\', '\\')
-    $table = @"
-[mcp_servers.eva-hub]
-command = "powershell.exe"
-args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$escapedBridge", "-Agent", "codex"]
-"@
-    $content = if (Test-Path -LiteralPath $tomlPath) { Get-Content -LiteralPath $tomlPath -Raw -Encoding UTF8 } else { "" }
-    Write-Utf8NoBom -Path $tomlPath -Content (Merge-CodexConfig -Content $content -Table $table)
+    $content = ""
+    if (Test-Path -LiteralPath $tomlPath) {
+        try { $content = [System.IO.File]::ReadAllText($tomlPath, (New-Object System.Text.UTF8Encoding($false, $true))) }
+        catch [System.Text.DecoderFallbackException] { throw "config.toml 不是 UTF-8 编码。请另存为 UTF-8，再重新配置 Codex。文件没有改动。" }
+    }
+    $merged = Merge-CodexConfig -Content $content -Launch ([ordered]@{
+        command = '"powershell.exe"'
+        args = '["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "' + $bridgePath.Replace('\', '\\') + '", "-Agent", "codex"]'
+    })
+    if (-not $merged.Equals($content)) {
+        Backup-IfExists -Path $tomlPath
+        Write-Utf8NoBom -Path $tomlPath -Content $merged
+    }
     return "Codex MCP -> $tomlPath"
 }
 
@@ -373,7 +429,8 @@ if ($Client -eq "all" -or $Client -eq "antigravity") {
 }
 if ($Client -eq "all" -or $Client -eq "codex") {
     if ($Client -eq "codex" -or (Test-Path (Join-Path $HOME ".codex"))) {
-        $configured += (Install-CodexMcp)
+        try { $configured += (Install-CodexMcp) }
+        catch { $codexError = "Codex 没有配置：$($_.Exception.Message)" }
     }
 }
 if ($Client -eq "all" -or $Client -eq "claude") {
@@ -404,6 +461,7 @@ if ($Client -eq "all" -or $Client -eq "dsh") {
 Write-Host ""
 Write-Host "已自动写入客户端配置：" -ForegroundColor Cyan
 foreach ($item in $configured) { Write-Host "  - $item" }
+if ($codexError) { Write-Host "  - $codexError" -ForegroundColor Yellow }
 
 # 6. Optional wait for approval
 if ($Wait -and $devStatus -eq "pending") {
@@ -445,3 +503,4 @@ if ($Test -or $devStatus -eq "approved") {
     Write-Host ""
     Write-Host "下一步：请在 $activeWeb「设备网络 -> 待审批申请」核对设备编号 [$prettyId]，勾选权限并点「批准接入」，然后刷新/重启客户端即可！" -ForegroundColor Yellow
 }
+if ($codexError) { exit 7 }

@@ -586,8 +586,7 @@ namespace EvaHubConnect
                     case "antigravity":
                         return File.Exists(Path.Combine(HomeDir, @".gemini\config\plugins\eva-hub\plugin.json"));
                     case "codex":
-                        string toml = Path.Combine(HomeDir, @".codex\config.toml");
-                        return File.Exists(toml) && File.ReadAllText(toml, Encoding.UTF8).Contains("[mcp_servers.eva-hub]");
+                        return File.Exists(CodexConfigPath) && HasCodexServer(File.ReadAllText(CodexConfigPath, Encoding.UTF8));
                     case "claude":
                         string cj = Path.Combine(HomeDir, ".claude.json");
                         return File.Exists(cj) && File.ReadAllText(cj, Encoding.UTF8).Contains("\"eva-hub\"");
@@ -682,53 +681,137 @@ namespace EvaHubConnect
             return "Antigravity 官方插件 -> " + pluginDir;
         }
 
-        private static string InstallCodexConfig(string exePath)
+        private static string CodexConfigPath
         {
-            string codexDir = Path.Combine(HomeDir, ".codex");
-            Directory.CreateDirectory(codexDir);
-            string tomlPath = Path.Combine(codexDir, "config.toml");
-            BackupIfExists(tomlPath);
-            string content = File.Exists(tomlPath) ? File.ReadAllText(tomlPath, Encoding.UTF8) : "";
-            WriteUtf8(tomlPath, MergeCodexConfig(content, exePath));
-            return "Codex MCP -> " + tomlPath;
+            get { return Path.Combine(HomeDir, @".codex\config.toml"); }
         }
 
-        // Codex adds new tables in front of the comment at the end of the file, so the user's own
-        // servers and settings end up between our two markers. Replace only the table of this
-        // server, wherever it is, and keep every other line. join.ps1 does the same.
+        private static string InstallCodexConfig(string exePath)
+        {
+            UpdateCodexConfig(CodexConfigPath, exePath);
+            return "Codex MCP -> " + CodexConfigPath;
+        }
+
+        internal static void UpdateCodexConfig(string tomlPath, string exePath)
+        {
+            string content = "";
+            try
+            {
+                if (File.Exists(tomlPath)) content = File.ReadAllText(tomlPath, new UTF8Encoding(false, true));
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new InvalidDataException("config.toml 不是 UTF-8 编码。请另存为 UTF-8，再重新配置 Codex。文件没有改动。");
+            }
+            string merged = MergeCodexConfig(content, exePath);
+            if (merged == content) return;
+            BackupIfExists(tomlPath);
+            WriteUtf8(tomlPath, merged);
+        }
+
+        // One logical line of a TOML file: blank, the header of a table, or a key with its value. A value can take
+        // several lines, and a string can contain anything, even text that looks like a table.
+        private const string TomlQuoted = @"""(?!"""")(?>[^""\\\r\n]+|\\[^\r\n])*""|'(?!'')[^'\r\n]*'";
+        private const string TomlText = @"""{3}(?:\\[\s\S]|[^\\])*?""{3,5}|'{3}[\s\S]*?'{3,5}|" + TomlQuoted;
+        private const string TomlPart = "(?<key>[A-Za-z0-9_-]+|" + TomlQuoted + ")";
+        private const string TomlKey = TomlPart + @"(?:[ \t]*\.[ \t]*" + TomlPart + ")*";
+        private const string TomlValue = "(?>" + TomlText + @"|[\w.:+-]+(?: [\d:.Zz+-]+)?|(?=[\[{])(?:(?<open>[\[{])|(?<-open>[\]}])|(?>"
+            + TomlText + @"|#[^\r\n]*|[^\[\]{}""'#]+))+?(?(open)(?!)))";
+        private static readonly Regex TomlLine = new Regex(@"\G[ \t]*(?:\[(?<array>\[)?[ \t]*" + TomlKey + @"[ \t]*\](?(array)\])|"
+            + TomlKey + @"[ \t]*=[ \t]*(?<value>" + TomlValue + @"))?[ \t]*(?:#[^\r\n]*)?(?<end>\r?\n|\z)");
+        private const string CodexServer = "mcp_servers\neva-hub\n";
+        private static readonly string[] CodexLaunchFields = { "command", "args" };
+        // A server has either a command or a URL. Codex does not start if both are given.
+        private static readonly string[] CodexRemoteFields = {
+            "url", "http_headers", "env_http_headers", "bearer_token", "bearer_token_env_var", "oauth_resource"
+        };
+
+        // Each key ends with a line break, so that a path can be compared with the beginning of another one.
+        private static string TomlPath(Match line)
+        {
+            string path = "";
+            foreach (Capture key in line.Groups["key"].Captures)
+            {
+                string name = key.Value;
+                if (name[0] == '"')
+                    name = Regex.Replace(name, @"\\(?:u(?<hex>[0-9A-Fa-f]{4})|U(?<hex>[0-9A-Fa-f]{8})|(?<char>.))", escape =>
+                        escape.Groups["char"].Success ? escape.Groups["char"].Value
+                            : char.ConvertFromUtf32(Convert.ToInt32(escape.Groups["hex"].Value, 16)));
+                path += (name[0] == '"' || name[0] == '\'' ? name.Substring(1, name.Length - 2) : name) + "\n";
+            }
+            return path;
+        }
+
+        internal static bool HasCodexServer(string content)
+        {
+            foreach (Match line in TomlLine.Matches(content))
+                if (!line.Groups["value"].Success && TomlPath(line) == CodexServer) return true;
+            return false;
+        }
+
+        private static Exception CodexConfigError(string content, int index, string reason)
+        {
+            return new InvalidDataException("config.toml 第 " + content.Substring(0, index).Split('\n').Length + " 行" + reason
+                + "，再重新配置 Codex。文件没有改动。");
+        }
+
+        // The user and Codex itself keep settings in this file, also in the table of this server. Only the
+        // fields that start the bridge are replaced, and a file in which that is not possible is refused.
+        // join.ps1 does the same.
         internal static string MergeCodexConfig(string content, string exePath)
         {
-            const string begin = "# BEGIN EVA-HUB-MCP", end = "# END EVA-HUB-MCP";
-            List<string> before = new List<string>(), after = new List<string>(), notes = new List<string>();
-            List<string> kept = before;
-            bool own = false;
-            foreach (string line in content.Split('\n'))
+            string[] launch = { "\"" + exePath.Replace("\\", "\\\\") + "\"", "[\"--bridge\", \"codex\"]" };
+            var found = new bool[launch.Length];
+            var edits = new Stack<KeyValuePair<Capture, string>>();
+            Capture header = null;
+            string table = "", newline = content.Contains("\r\n") ? "\r\n" : "\n";
+            int end = 0;
+            foreach (Match line in TomlLine.Matches(content))
             {
-                string text = line.Trim();
-                if (text == begin) continue;
-                if (text == end || text.Length > 0 && text[0] == '[')
+                end = line.Index + line.Length;
+                string path = TomlPath(line);
+                if (path == "") continue;
+                bool pair = line.Groups["value"].Success, array = line.Groups["array"].Success, possible = true;
+                if (pair) path = table + path;
+                else table = path;
+
+                if (!pair && !array && path == CodexServer)
                 {
-                    // Comments in front of the next table belong to that table.
-                    kept.AddRange(notes);
-                    notes.Clear();
-                    own = Regex.IsMatch(text, @"^\[\s*mcp_servers\s*\.\s*(eva-hub|""eva-hub""|'eva-hub')\s*\]");
-                    if (own) kept = after;
-                    if (text == end) continue;
+                    possible = header == null;
+                    header = line.Groups["end"];
+                    edits.Push(new KeyValuePair<Capture, string>(header, null));
                 }
-                if (!own) kept.Add(line);
-                else if (text.Length == 0 || text[0] == '#') notes.Add(line);
-                else notes.Clear();
+                else if (path.StartsWith(CodexServer, StringComparison.Ordinal))
+                {
+                    // Not possible: [[mcp_servers.eva-hub]], or keys outside the table such as eva-hub.command.
+                    string name = path.Substring(CodexServer.Length).Split('\n')[0];
+                    possible = name != "" && table.StartsWith(CodexServer, StringComparison.Ordinal);
+                    int field = Array.IndexOf(CodexLaunchFields, name);
+                    if (field >= 0)
+                    {
+                        possible = table == CodexServer && path == CodexServer + name + "\n" && !found[field];
+                        found[field] = true;
+                        edits.Push(new KeyValuePair<Capture, string>(line.Groups["value"], launch[field]));
+                    }
+                    else if (Array.IndexOf(CodexRemoteFields, name) >= 0)
+                        edits.Push(new KeyValuePair<Capture, string>(line, ""));
+                }
+                else if (CodexServer.StartsWith(path, StringComparison.Ordinal)) possible = !pair && !array;
+                if (!possible)
+                    throw CodexConfigError(content, line.Index, "的写法无法安全改写。请把 MCP 服务器写成 [mcp_servers.名称] 表，其中 eva-hub 只留一张");
             }
-            kept.AddRange(notes);
-            string head = string.Join("\n", before).TrimEnd();
-            string tail = string.Join("\n", after).TrimStart('\r', '\n').TrimEnd();
-            return (head.Length > 0 ? head + "\n\n" : "")
-                + begin + "\n"
-                + "[mcp_servers.eva-hub]\n"
-                + "command = \"" + exePath.Replace("\\", "\\\\") + "\"\n"
-                + "args = [\"--bridge\", \"codex\"]\n"
-                + end + "\n"
-                + (tail.Length > 0 ? "\n" + tail + "\n" : "");
+            if (end < content.Length) throw CodexConfigError(content, end, "不是有效的 TOML。请先改正");
+
+            string added = "";
+            for (int i = 0; i < launch.Length; i++)
+                if (!found[i]) added += newline + CodexLaunchFields[i] + " = " + launch[i];
+            // From the end to the beginning, so that the positions remain valid. Missing fields follow the header.
+            foreach (var edit in edits)
+                content = content.Remove(edit.Key.Index, edit.Key.Length).Insert(edit.Key.Index, edit.Value ?? added + header.Value);
+            if (header != null) return content;
+            content = content.TrimEnd('\r', '\n', ' ', '\t');
+            return (content == "" ? "" : content + newline + newline) + "# BEGIN EVA-HUB-MCP" + newline
+                + "[mcp_servers.eva-hub]" + added + newline + "# END EVA-HUB-MCP" + newline;
         }
 
         private static string MergeJsonMcp(string jsonPath, string exePath, string agentName, string label)
