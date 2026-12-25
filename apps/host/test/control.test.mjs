@@ -331,6 +331,8 @@ test('a relay which cannot answer neither uses up the code nor replaces the cred
 
 test('a Host which stays connected for weeks renews its credentials in time', async t => {
   const { listen, engine, configure, until } = await fixture(t)
+  const { HostServerApi } = await import('../src/server-api.ts')
+  const authenticate = t.mock.method(HostServerApi.prototype, 'authenticate')
   const managed = realm('managed')
   const lan = await listen(managed, 'lan')
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() })
@@ -338,7 +340,9 @@ test('a Host which stays connected for weeks renews its credentials in time', as
   await until(() => engine.status().state === 'online')
   for (const renewals of [1, 2, 3]) {
     t.mock.timers.tick(13 * 86400000)
-    await until(() => managed.renewals === renewals)
+    // The relay counts a renewal before the Host has saved it. The clock goes on when the Host is done.
+    await Promise.all(authenticate.mock.calls.map(call => call.result))
+    assert.equal(managed.renewals, renewals)
   }
   assert.equal(managed.accepted.length, 1)
   // More than 30 days after its registration it comes back without another code.
