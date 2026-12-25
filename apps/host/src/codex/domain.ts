@@ -113,10 +113,13 @@ interface PendingApproval {
   detachedExpiresAt?: number
 }
 
+/** Replaced as a whole: whoever waits for a delivery or a reply compares it with the owner it started with. */
 interface ActiveTurnOwner {
-  connectionId: string
-  peerDeviceId: string
-  turnId?: string
+  readonly connectionId: string
+  readonly peerDeviceId: string
+  readonly turnId?: string
+  /** The call that claimed the turn, until the turn is known to run. It stays the same when the phone changes its connection. */
+  readonly claim?: symbol
 }
 
 interface CodexWorkspaceAuthority {
@@ -627,9 +630,8 @@ export class CodexRemoteDomain {
       return { status: 'unsubscribed' }
     }
 
-    let claimed = false
+    let claim: symbol | undefined
     let previousOwner: ActiveTurnOwner | undefined
-    let claimedOwner: ActiveTurnOwner | undefined
     if (isThreadMutation(call.method) && threadId !== undefined) {
       if (call.method === 'turn/start' && this.hasPendingApprovalForThread(threadId)) {
         const currentOwner = this.turnOwners.get(threadId)
@@ -639,15 +641,14 @@ export class CodexRemoteDomain {
         }
         throw new RpcError('CODEX_THREAD_BUSY', 'Resolve pending CodeX approvals before starting a new turn.')
       }
-      const claim = this.claimTurn(
+      const claimed = this.claimTurn(
         threadId,
         connectionId,
         call.method,
         typeof call.params.turnId === 'string' ? call.params.turnId : undefined,
       )
-      claimed = claim.claimed
-      previousOwner = claim.previous
-      claimedOwner = this.turnOwners.get(threadId)
+      claim = claimed.claim
+      previousOwner = claimed.previous
       if (call.method === 'turn/interrupt') {
         this.declineApprovalsForThreadSync(threadId)
       }
@@ -703,6 +704,8 @@ export class CodexRemoteDomain {
         throw error
       }
       finishStart?.(true)
+      // The turn runs, even if this connection has ended in the meantime.
+      claim = undefined
       if (call.method === 'thread/fork') {
         const createdId = extractThread(result)?.id
         if (typeof createdId === 'string') this.rememberThread(connectionId, createdId, attached)
@@ -731,10 +734,12 @@ export class CodexRemoteDomain {
       return result
     } catch (error) {
       finishStart?.(errorCode(error) === 'CODEX_REQUEST_TIMEOUT')
-      if (claimed && threadId !== undefined && this.turnOwners.get(threadId) === claimedOwner) {
-        if (previousOwner === undefined) this.turnOwners.delete(threadId)
-        else this.turnOwners.set(threadId, previousOwner)
-        if (previousOwner === undefined) this.clearTurnWatchdog(threadId)
+      const owner = threadId === undefined ? undefined : this.turnOwners.get(threadId)
+      if (claim !== undefined && threadId !== undefined && owner?.claim === claim) {
+        if (previousOwner === undefined) {
+          this.turnOwners.delete(threadId)
+          this.clearTurnWatchdog(threadId)
+        } else if (owner.connectionId === connectionId) this.turnOwners.set(threadId, previousOwner)
       }
       throw mapAppServerError(error)
     }
@@ -1133,7 +1138,7 @@ export class CodexRemoteDomain {
       const owner = this.turnOwners.get(threadId)
       const turnId = extractTurnId(message.params)
       if (owner !== undefined) {
-        this.turnOwners.set(threadId, { ...owner, ...(turnId === undefined ? {} : { turnId }) })
+        this.turnOwners.set(threadId, { ...owner, claim: undefined, ...(turnId === undefined ? {} : { turnId }) })
       }
       this.armTurnWatchdog(threadId)
       this.attention?.onSessionRunning(this.attentionSessionInfo(threadId))
@@ -1217,7 +1222,7 @@ export class CodexRemoteDomain {
   private takeOverFromSameDevice(connectionId: string, threadId: string): void {
     const peerDeviceId = this.peerDeviceIds.get(connectionId)
     const owner = this.turnOwners.get(threadId)
-    if (owner !== undefined && owner.peerDeviceId === peerDeviceId) owner.connectionId = connectionId
+    if (owner !== undefined && owner.peerDeviceId === peerDeviceId) this.turnOwners.set(threadId, { ...owner, connectionId })
     for (const approval of this.approvals.values()) {
       if (approval.threadId === threadId && approval.ownerConnectionId !== null
         && this.peerDeviceIds.get(approval.ownerConnectionId) === peerDeviceId) approval.ownerConnectionId = connectionId
@@ -1808,41 +1813,42 @@ export class CodexRemoteDomain {
     connectionId: string,
     method: AllowedCodexAppMethod,
     turnId?: string,
-  ): { claimed: boolean; previous?: ActiveTurnOwner } {
+  ): { claim?: symbol; previous?: ActiveTurnOwner } {
     const owner = this.turnOwners.get(threadId)
     const peerDeviceId = this.peerDeviceIds.get(connectionId) ?? connectionId
-    const nextOwner: ActiveTurnOwner = { connectionId, peerDeviceId, ...(turnId === undefined ? {} : { turnId }) }
+    const claim = Symbol(method)
+    const nextOwner: ActiveTurnOwner = { connectionId, peerDeviceId, claim, ...(turnId === undefined ? {} : { turnId }) }
     if (method === 'turn/interrupt') {
       if (owner === undefined) {
         // A replacement connection may recover an already-running persisted
         // turn. Claim only for this explicit mutation; passive viewers still
         // remain observers and cannot steal a live connection's lease.
         this.turnOwners.set(threadId, nextOwner)
-        return { claimed: true }
+        return { claim }
       }
       if (owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId) {
         throw new RpcError('CODEX_TURN_OWNED', 'Only the connection that started this Codex turn can interrupt it.')
       }
       if (owner.connectionId !== connectionId) {
-        this.turnOwners.set(threadId, { ...owner, connectionId, peerDeviceId, ...(turnId === undefined ? {} : { turnId }) })
-        return { claimed: true, previous: owner }
+        this.turnOwners.set(threadId, { ...owner, ...nextOwner })
+        return { claim, previous: owner }
       }
       if (turnId !== undefined && owner.turnId === undefined) this.turnOwners.set(threadId, { ...owner, turnId })
-      return { claimed: false }
+      return {}
     }
     if (owner !== undefined && owner.connectionId !== connectionId && owner.peerDeviceId !== peerDeviceId) {
       throw new RpcError('CODEX_TURN_OWNED', 'Another Remote connection owns the active Codex turn.')
     }
-    if (owner?.connectionId === connectionId) return { claimed: false }
-    this.turnOwners.set(threadId, owner === undefined ? nextOwner : { ...owner, connectionId, peerDeviceId })
-    return { claimed: true, previous: owner }
+    if (owner?.connectionId === connectionId) return {}
+    this.turnOwners.set(threadId, owner === undefined ? nextOwner : { ...owner, connectionId, peerDeviceId, claim })
+    return { claim, previous: owner }
   }
 
   private rememberTurnId(threadId: string, connectionId: string, turnId: string | undefined): void {
     if (turnId === undefined) return
     const owner = this.turnOwners.get(threadId)
     if (owner === undefined || owner.connectionId !== connectionId) return
-    this.turnOwners.set(threadId, { ...owner, turnId })
+    this.turnOwners.set(threadId, { ...owner, claim: undefined, turnId })
   }
 
   private hasSubscriber(threadId: string): boolean {
