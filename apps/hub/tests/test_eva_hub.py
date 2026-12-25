@@ -404,14 +404,9 @@ class TestVaultAndChatsCore(unittest.TestCase):
             "名称「kkk": {"extra_fields": {"k" * 81: "v"}},
             "31 项": {"extra_fields": {str(i): "v" for i in range(31)}},
             "api_key": {"password": "pw", "api_key": "v"},
-            "extra_fields 需要写成对象": {"extra_fields": "kubeconfig"},
         }.items():
             with self.subTest(named=named):
-                for target in ({"name": "新条目"}, {"id": entry["id"]}):
-                    with self.assertRaisesRegex(ValueError, f"{target.get('name', entry['name'])}.*{named}"):
-                        self.vault.upsert_entry({**target, "secret": given}, **admin)
-                with self.assertRaisesRegex(ValueError, f"新条目.*{named}"):
-                    self.vault.import_catalog_rows([{"name": "新条目", "secret": given}])
+                self._refuses_vault_secret(entry, given, named)
         self.assertEqual(self._vault_secret(entry["id"]), secret)
         self.assertEqual([item["id"] for item in self.vault.search_entries()["items"]], [entry["id"]])
         # Everything up to the limits comes back as it was sent. Fields to be removed do not count.
@@ -420,6 +415,55 @@ class TestVaultAndChatsCore(unittest.TestCase):
         self.vault.upsert_entry({"id": entry["id"], "secret": {
             **largest, "extra_fields": {**largest["extra_fields"], "port": "", "region": ""}}}, **admin)
         self.assertEqual(self._vault_secret(entry["id"]), largest)
+
+    def _refuses_vault_secret(self, entry, given, named) -> None:
+        admin = {"actor_type": "admin_web", "actor_id": "admin", "actor_name": "admin", "is_admin": True}
+        for change in ({"secret": given}, {"secret": given, "replace_secret": True}):
+            for target in ({"name": "新条目"}, {"id": entry["id"]}):
+                with self.assertRaisesRegex(ValueError, f"{target.get('name', entry['name'])}.*{named}"):
+                    self.vault.upsert_entry({**target, **change}, **admin)
+            for row in ({"name": "新条目"}, {"name": entry["name"], "username": entry["username"]}):
+                with self.assertRaisesRegex(ValueError, f"{row['name']}.*{named}"):
+                    self.vault.import_catalog_rows([{**row, **change}])
+        self.assertEqual(self.vault.get_entry_detail(entry["id"])["version"], entry["version"])
+
+    def test_vault_does_not_take_a_malformed_secret_for_an_empty_one(self) -> None:
+        # Replacing the secret with nothing would delete it, although nobody asked for that.
+        entry, admin = self._vault_entry()
+        secret = self._vault_secret(entry["id"])
+        for wrong in ([], False, 0, "", ["a"], True, 1, "a"):
+            with self.subTest(extra_fields=wrong):
+                self._refuses_vault_secret(entry, {"extra_fields": wrong}, "extra_fields 需要写成对象")
+        for wrong in ([], {}, False, True, ["a"], {"a": "b"}):
+            with self.subTest(password=wrong):
+                self._refuses_vault_secret(entry, {"password": wrong}, "password 需要写成文字")
+        for wrong in ([], False, 0, "pw"):
+            with self.subTest(secret=wrong), self.assertRaisesRegex(ValueError, "secret"):
+                self.vault.import_catalog_rows([{"name": entry["name"], "username": entry["username"], "secret": wrong}])
+        for nothing in ({"password": None}, {"extra_fields": None}, {"extra_fields": {"port": None}}, {"password": ""}):
+            with self.subTest(nothing=nothing), self.assertRaisesRegex(ValueError, "没有填写新内容"):
+                self.vault.upsert_entry({"id": entry["id"], "secret": nothing, "replace_secret": True}, **admin)
+        self.assertEqual(self.vault.get_entry_detail(entry["id"])["version"], entry["version"])
+        # A client that sends null for everything it does not change only opens the entry again here.
+        for change in ({"access_policy": "proxy_only"},
+                       {"access_policy": "device_read", "secret": {"password": None, "extra_fields": {"port": None}}}):
+            self.vault.upsert_entry({"id": entry["id"], **change}, **admin)
+            self.assertEqual(self._vault_secret(entry["id"]), secret)
+        # A number is text without quotation marks, and an entry without a value was not given.
+        self.vault.upsert_entry({"id": entry["id"], "replace_secret": True, "secret": {
+            "password": 123456, "token": None, "extra_fields": {"port": 22, "region": None}}}, **admin)
+        self.assertEqual(self._vault_secret(entry["id"]), {"password": "123456", "extra_fields": {"port": "22"}})
+        # Clearing it takes an empty object.
+        self.assertFalse(self.vault.upsert_entry({"id": entry["id"], "secret": {}, "replace_secret": True}, **admin)["has_secret"])
+
+    def test_vault_entry_without_any_secret_text_has_no_secret(self) -> None:
+        admin = {"actor_type": "admin_web", "actor_id": "admin", "actor_name": "admin", "is_admin": True}
+        for empty in ({}, {"password": ""}, {"password": "", "extra_fields": {"port": ""}}, {"extra_fields": {}}, {"token": None}):
+            with self.subTest(empty=empty):
+                self.assertFalse(self.vault.upsert_entry({"name": "空条目", "secret": empty}, **admin)["has_secret"])
+        entry = self.vault.upsert_entry(
+            {"name": "只有端口", "secret": {"password": "", "extra_fields": {"port": "22", "region": ""}}}, **admin)
+        self.assertEqual(self._vault_secret(entry["id"]), {"extra_fields": {"port": "22"}})
 
     def test_partial_vault_update_reports_a_concurrent_change(self) -> None:
         entry, admin = self._vault_entry()

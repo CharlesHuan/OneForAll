@@ -75,22 +75,23 @@ def _checked_secret(name: str, given: dict[str, Any]) -> dict[str, Any]:
         return text
 
     given = {k: v for k, v in given.items() if v is not None}
-    extra = given.pop("extra_fields", None)
-    for key in given:
+    extra = given.pop("extra_fields", {})
+    if not isinstance(extra, dict):
+        raise ValueError(f'「{name}」的 extra_fields 需要写成对象，例如 {{"名称": "内容"}}。')
+    for key, value in given.items():
         if key not in _SECRET_FIELDS:
             raise ValueError(f"「{name}」的 secret 不支持 {str(key)[:80]}，请写到 extra_fields 里。")
+        if isinstance(value, (bool, list, dict)):
+            raise ValueError(f"「{name}」的 {key} 需要写成文字。")
     secret: dict[str, Any] = {k: whole(k, given[k], 16000) for k in _SECRET_FIELDS if k in given}
-    if isinstance(extra, dict):
-        secret["extra_fields"] = {
-            whole(f"extra_fields 名称「{str(k)[:20]}…」", k, 80): whole(f"extra_fields.{k}", v, 4000)
-            for k, v in extra.items()
-        }
-        count = sum(v != "" for v in secret["extra_fields"].values())
-        if count > 30:
-            raise ValueError(f"「{name}」的 extra_fields 有 {count} 项，最多可以保存 30 项。")
-    elif extra:
-        raise ValueError(f'「{name}」的 extra_fields 需要写成对象，例如 {{"名称": "内容"}}。')
-    return secret
+    extra = {
+        whole(f"extra_fields 名称「{str(k)[:20]}…」", k, 80): whole(f"extra_fields.{k}", v, 4000)
+        for k, v in extra.items() if v is not None
+    }
+    count = sum(v != "" for v in extra.values())
+    if count > 30:
+        raise ValueError(f"「{name}」的 extra_fields 有 {count} 项，最多可以保存 30 项。")
+    return {**secret, "extra_fields": extra} if extra else secret
 
 
 def _merge_secret(stored: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
@@ -532,16 +533,18 @@ class VaultManager:
         change_reason = str(data.get("reason") or "").strip()[:300]
 
         secret_supplied = "secret" in data and data["secret"] is not None
-        secret_obj: dict[str, Any] | None = None
+        secret_obj: dict[str, Any] = {}
         if secret_supplied:
             if not isinstance(data["secret"], dict):
                 raise ValueError("secret must be an object (e.g. {password, token, extra_fields, private_note}).")
             secret_obj = _checked_secret(name, data["secret"])
+            # Nothing but nulls says nothing about the secret. Only an empty object clears it.
+            secret_supplied = bool(secret_obj) or not data["secret"]
         # Never guess here: a request to replace that is ignored would leave the old secret in place.
         replace_secret = data.get("replace_secret")
         if replace_secret is not None and not isinstance(replace_secret, bool):
             raise ValueError(f"「{name}」的 replace_secret 只能是 true 或 false。")
-        if replace_secret and not secret_supplied:
+        if replace_secret and (not secret_supplied or (data["secret"] and not _merge_secret({}, secret_obj))):
             raise ValueError(f"「{name}」要求整体替换凭据，但没有填写新内容。")
 
         ts = now_ts()
@@ -605,7 +608,7 @@ class VaultManager:
                     # the fields left out here to another service or to more devices.
                     if moved or opened or replace_secret or data["secret"] == {}:
                         plain = {}
-                    plain = _merge_secret(plain, secret_obj or {})
+                    plain = _merge_secret(plain, secret_obj)
                 # Always encrypt under the new version's AAD.
                 has_secret = int(bool(plain))
                 ct, nonce = (
@@ -643,10 +646,9 @@ class VaultManager:
                 target_id = existing["id"]
             else:
                 target_id = entry_id if (entry_id and len(entry_id) <= 48) else "v_" + secrets.token_hex(8)
-                has_secret = int(bool(secret_obj))
-                ct, nonce = (
-                    self.cipher.encrypt_secret(target_id, 1, secret_obj or {}) if has_secret else (None, None)
-                )
+                plain = _merge_secret({}, secret_obj)
+                has_secret = int(bool(plain))
+                ct, nonce = self.cipher.encrypt_secret(target_id, 1, plain) if has_secret else (None, None)
                 conn.execute(
                     """INSERT INTO vault_entries
                        (id, name, category, project, aliases_json, username, target,
@@ -860,9 +862,10 @@ class VaultManager:
                 "notes_public": row.get("notes_public") or state_str,
                 "reason": "legacy catalog import",
             }
-            if "secret" in row and isinstance(row["secret"], dict):
-                payload["secret"] = row["secret"]
-            elif row.get("secret"):
+            secret = row.get("secret")
+            if isinstance(secret, dict):
+                payload["secret"] = secret
+            elif secret not in (None, ""):
                 # Leaving it out would open the old secret instead, if the row also changes the policy.
                 raise ValueError(f'「{name}」的 secret 需要写成对象，例如 {{"password": "…"}}。')
             if row.get("replace_secret"):
