@@ -28,6 +28,7 @@ VALID_POLICIES = ("device_read", "proxy_only", "catalog_only", "scoped")
 # From open to hidden. A rollback keeps the stricter of the stored and the current policy.
 _STRICTNESS = ("device_read", "catalog_only", "proxy_only", "scoped")
 VALID_STATES = ("active", "unverified", "historical")
+_SECRET_FIELDS = ("password", "token", "totp_secret", "private_note")
 DEFAULT_CATEGORIES = (
     "服务器与 SSH",
     "API 密钥",
@@ -62,6 +63,34 @@ def _clean_aliases(raw: Any) -> list[str]:
 def _readers(policy: str) -> int:
     """How far a policy lets devices read a secret: not at all, with a grant, or always."""
     return {"scoped": 1, "device_read": 2}.get(policy, 0)
+
+
+def _checked_secret(name: str, given: dict[str, Any]) -> dict[str, Any]:
+    """Take a secret as a whole or refuse it. Nobody would notice that a part is missing."""
+
+    def whole(label: str, value: Any, limit: int) -> str:
+        text = str(value)
+        if len(text) > limit:
+            raise ValueError(f"「{name}」的 {label} 有 {len(text)} 个字符，最多可以保存 {limit} 个。")
+        return text
+
+    given = {k: v for k, v in given.items() if v is not None}
+    extra = given.pop("extra_fields", None)
+    for key in given:
+        if key not in _SECRET_FIELDS:
+            raise ValueError(f"「{name}」的 secret 不支持 {str(key)[:80]}，请写到 extra_fields 里。")
+    secret: dict[str, Any] = {k: whole(k, given[k], 16000) for k in _SECRET_FIELDS if k in given}
+    if isinstance(extra, dict):
+        secret["extra_fields"] = {
+            whole(f"extra_fields 名称「{str(k)[:20]}…」", k, 80): whole(f"extra_fields.{k}", v, 4000)
+            for k, v in extra.items()
+        }
+        count = sum(v != "" for v in secret["extra_fields"].values())
+        if count > 30:
+            raise ValueError(f"「{name}」的 extra_fields 有 {count} 项，最多可以保存 30 项。")
+    elif extra:
+        raise ValueError(f'「{name}」的 extra_fields 需要写成对象，例如 {{"名称": "内容"}}。')
+    return secret
 
 
 def _merge_secret(stored: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
@@ -507,14 +536,7 @@ class VaultManager:
         if secret_supplied:
             if not isinstance(data["secret"], dict):
                 raise ValueError("secret must be an object (e.g. {password, token, extra_fields, private_note}).")
-            secret_obj = {}
-            for k in ("password", "token", "totp_secret", "private_note"):
-                if k in data["secret"] and data["secret"][k] is not None:
-                    secret_obj[k] = str(data["secret"][k])[:16000]
-            if "extra_fields" in data["secret"] and isinstance(data["secret"]["extra_fields"], dict):
-                secret_obj["extra_fields"] = {
-                    str(ek)[:80]: str(ev)[:4000] for ek, ev in list(data["secret"]["extra_fields"].items())[:30]
-                }
+            secret_obj = _checked_secret(name, data["secret"])
         # Never guess here: a request to replace that is ignored would leave the old secret in place.
         replace_secret = data.get("replace_secret")
         if replace_secret is not None and not isinstance(replace_secret, bool):

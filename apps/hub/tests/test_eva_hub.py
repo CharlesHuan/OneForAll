@@ -394,6 +394,33 @@ class TestVaultAndChatsCore(unittest.TestCase):
         self.assertEqual(self._vault_secret(entry["id"]), {"token": "tok-2"})
         self.assertFalse(self.vault.upsert_entry({"id": entry["id"], "secret": {}}, **admin)["has_secret"])
 
+    def test_vault_refuses_a_secret_it_cannot_store_completely(self) -> None:
+        # Part of a key is useless, and the answer that it was saved would hide the loss.
+        entry, admin = self._vault_entry()
+        secret = self._vault_secret(entry["id"])
+        for named, given in {
+            "private_note": {"private_note": "n" * 16001},
+            "extra_fields.kubeconfig": {"password": "pw", "extra_fields": {"kubeconfig": "v" * 4001}},
+            "名称「kkk": {"extra_fields": {"k" * 81: "v"}},
+            "31 项": {"extra_fields": {str(i): "v" for i in range(31)}},
+            "api_key": {"password": "pw", "api_key": "v"},
+            "extra_fields 需要写成对象": {"extra_fields": "kubeconfig"},
+        }.items():
+            with self.subTest(named=named):
+                for target in ({"name": "新条目"}, {"id": entry["id"]}):
+                    with self.assertRaisesRegex(ValueError, f"{target.get('name', entry['name'])}.*{named}"):
+                        self.vault.upsert_entry({**target, "secret": given}, **admin)
+                with self.assertRaisesRegex(ValueError, f"新条目.*{named}"):
+                    self.vault.import_catalog_rows([{"name": "新条目", "secret": given}])
+        self.assertEqual(self._vault_secret(entry["id"]), secret)
+        self.assertEqual([item["id"] for item in self.vault.search_entries()["items"]], [entry["id"]])
+        # Everything up to the limits comes back as it was sent. Fields to be removed do not count.
+        largest = {**{k: k[0] * 16000 for k in ("password", "token", "totp_secret", "private_note")},
+                   "extra_fields": {str(i).rjust(80, "k"): "v" * 4000 for i in range(30)}}
+        self.vault.upsert_entry({"id": entry["id"], "secret": {
+            **largest, "extra_fields": {**largest["extra_fields"], "port": "", "region": ""}}}, **admin)
+        self.assertEqual(self._vault_secret(entry["id"]), largest)
+
     def test_partial_vault_update_reports_a_concurrent_change(self) -> None:
         entry, admin = self._vault_entry()
         other = VaultManager(Database(self.db.path), self.cipher)

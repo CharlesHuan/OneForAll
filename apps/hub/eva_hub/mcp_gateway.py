@@ -274,7 +274,7 @@ NATIVE_TOOLS: dict[str, tuple[str | None, dict[str, Any]]] = {
                 "reason": {"type": "string", "description": "新增或修改原因（写入审计与版本记录）"},
                 "secret": {
                     "type": "object",
-                    "description": "加密保存的秘密字段，支持 password / token / totp_secret / private_note / extra_fields。更新时只改动提供的字段，传空字符串删除单个字段，传空对象清空全部",
+                    "description": "加密保存的秘密字段，支持 password / token / totp_secret / private_note（各最多 16000 个字符）和 extra_fields（最多 30 项，每项最多 4000 个字符），超出时报错。更新时只改动提供的字段，传空字符串删除单个字段，传空对象清空全部",
                     "properties": {
                         "password": {"type": "string"},
                         "token": {"type": "string"},
