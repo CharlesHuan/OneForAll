@@ -196,7 +196,9 @@ class CleanUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     if (!file.isFile || file.length() != value.sizeBytes || digest(file) != value.sha256) {
       throw CleanUpdateFailure("UPDATE_CHECKSUM", "安装包完整性校验失败，已删除损坏文件，请重新下载。")
     }
-    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    // Android 9, 10 and the first Android 13 read the certificates of a file only if the old flag is set as well.
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+      else PackageManager.GET_SIGNATURES
     val archive = context.packageManager.getPackageArchiveInfo(file.path, flags)
       ?: throw CleanUpdateFailure("UPDATE_PACKAGE", "安装包无法识别，已停止安装。")
     val installed = context.packageManager.getPackageInfo(packageId, flags)
