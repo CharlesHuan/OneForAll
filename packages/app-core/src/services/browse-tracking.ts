@@ -363,6 +363,7 @@ export function startBrowseTracking(): () => void {
       digest: latestAttention.digest,
       connection: latestAttention.connectionGeneration,
       fallback: !latestAttention.supported,
+      hostNow: latestAttention.hostNow(),
       isAnswered: item => state.sessions.some(session => session.sessionId === item.sessionId
         && isRequestClosed(item.id, session, state.messages[item.sessionId])),
       shouldNotifyItem: item => {

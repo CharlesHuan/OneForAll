@@ -61,6 +61,8 @@ export interface LiveSurfaceSnapshot {
   connection?: number
   /** The inbox of the Host is not available. The items only cover what this phone knows by itself. */
   fallback?: boolean
+  /** What the clock of the Host shows now, at most. It dates the finished turns in its inbox. */
+  hostNow?: number
   /** For `fallback`: whether this phone knows that a request from the last inbox is answered. */
   isAnswered?: (item: AttentionItem) => boolean
   /** Optional filter for legacy fallback hosts (e.g. watched-session gating). */
@@ -220,13 +222,14 @@ export interface LiveSurfaceController {
 type IosAlert = { text: string; handled: boolean }
 
 /**
- * `fallback`: this phone reported it by itself, at `updatedAt`. `post` puts it into the notification of its
- * chat; it is missing if there was no need or no permission to alert.
+ * `fallback`: the list of this phone names it, not the inbox. `until`: a finished turn with a later date in the
+ * inbox is another one. `post` puts the alert into the notification of its chat; it is missing if there was no
+ * need or no permission to alert.
  */
 type AndroidAlert = {
   item: AttentionItem
   tag: string
-  updatedAt: number
+  until: number
   fallback: boolean
   post?: (silent: boolean) => void
 }
@@ -234,8 +237,14 @@ type AndroidAlert = {
 /** Somebody has to answer. */
 const isUrgent = ({ status }: AttentionItem): boolean => status === 'waiting_question' || status === 'waiting_approval'
 
-/** The clocks of the Host and of this phone may differ by this much. */
+/** The Host may date a turn a moment after this phone has seen its end. */
+const TURN_END_MARGIN_MS = 2_000
+/** As long as the clock of the Host is not known: it may differ from the one of this phone by this much. */
 const CLOCK_TOLERANCE_MS = 60_000
+
+/** Not for a failed turn: the inbox quotes its error, and this phone the last answer. */
+const quotesOtherAnswer = (a: AttentionItem, b: AttentionItem): boolean => a.status === 'completed_unread'
+  && a.summary !== undefined && b.summary !== undefined && a.summary !== b.summary
 
 /**
  * Single owner of Android Live Task notifications, deduplicated Attention alerts,
@@ -305,6 +314,8 @@ export function createLiveSurfaceController(
       }
 
       if (!connected || !hostId) {
+        // The list of this phone starts anew. A finished turn that it names in the next connection is another one.
+        for (const [, alert] of shade?.alerts ?? []) if (!isUrgent(alert.item)) alert.fallback = false
         iosAlerts.clear()
         lastHostId = undefined
         return clearSurfaces()
@@ -349,11 +360,16 @@ export function createLiveSurfaceController(
         const tag = `attention:${hostId}:${item.sessionId}`
         const fallback = snapshot.fallback === true
         const former = shade?.alerts.get(key)
-        // The inbox keeps one item for all finished turns of a chat. One that ended during the interruption
-        // differs only in its time. The phone itself only reports turns whose end it has seen.
+        // Without the inbox, this phone leaves out the chats that were never opened here. They leave no trace,
+        // because the next inbox may name them.
+        if (fallback && !former?.fallback && snapshot.shouldNotifyItem?.(item) === false) continue
+        // The inbox keeps one item for all finished turns of a chat and does not name the turn. One that ended
+        // during the interruption, after the last alert, has a later date. The phone itself only reports turns
+        // whose end it has seen.
         const due = former === undefined || (isUrgent(item) ? resumed && former.post === undefined
           : fallback ? !former.fallback
-            : resumed && item.updatedAt > former.updatedAt + (former.fallback ? CLOCK_TOLERANCE_MS : 0))
+            : resumed && (item.updatedAt > former.until
+              || (snapshot.hostNow === undefined && quotesOtherAnswer(item, former.item))))
         const wanted = notificationsEnabled && !viewingThisSession && snapshot.shouldNotifyItem?.(item) !== false
         const post = (silent: boolean): void => {
           const useDigestToken = topUrgent?.id === item.id
@@ -375,7 +391,9 @@ export function createLiveSurfaceController(
         alerts.set(key, {
           item,
           tag,
-          updatedAt: fallback ? (due ? Date.now() : former!.updatedAt) : item.updatedAt,
+          until: !fallback ? item.updatedAt
+            : !due ? former!.until
+              : snapshot.hostNow === undefined ? Date.now() + CLOCK_TOLERANCE_MS : snapshot.hostNow + TURN_END_MARGIN_MS,
           fallback,
           ...((due ? wanted : former!.post !== undefined) ? { post } : {}),
         })
@@ -387,9 +405,11 @@ export function createLiveSurfaceController(
         let answered = false
         for (const [key, alert] of shade?.alerts ?? []) {
           if (alerts.has(key)) continue
-          // Without the inbox, only the chats on this phone can tell what the Host no longer asks.
-          if (snapshot.fallback && !alert.fallback && !snapshot.isAnswered?.(alert.item)) alerts.set(key, alert)
-          else if (isUrgent(alert.item)) answered = true
+          // Without the inbox, only the chats on this phone can tell what the Host no longer asks, and the next
+          // inbox may still name a finished turn that has left the list of this phone.
+          if (snapshot.fallback && (!isUrgent(alert.item) || (!alert.fallback && !snapshot.isAnswered?.(alert.item)))) {
+            alerts.set(key, { ...alert, fallback: false })
+          } else if (isUrgent(alert.item)) answered = true
         }
         const shown = new Map(announcements)
         for (const [tag, key] of shade?.shown ?? []) {

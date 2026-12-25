@@ -125,6 +125,8 @@ export interface AttentionStoreState {
   /** Requests that the Host no longer lists. In a chat that is not open, their cards still look as if they wait. */
   answeredIds: string[]
   cachedByHost: Readonly<Record<string, HostAttentionSnapshot>>
+  /** What the clock of the connected Host shows now, at most. */
+  hostNow: () => number | undefined
   setInboxOpen: (open: boolean) => void
   attachConnection: (params: AttachAttentionConnectionParams) => Promise<void>
   /** Only after the connection state has changed. While connected, a missing inbox is replaced by local guesses. */
@@ -897,6 +899,8 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
   localAckedIds: [],
   answeredIds: [],
   cachedByHost: {},
+
+  hostNow: () => activeClient?.hostNow?.(),
 
   setInboxOpen(open: boolean) {
     set({ inboxOpen: open })

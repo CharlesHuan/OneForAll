@@ -23,8 +23,12 @@ vi.mock('../src/services/browse-memory', () => ({
   updateBrowseEntry:(s:string,id:string,p:unknown)=>{f.memory.entries[s+id]={...f.memory.entries[s+id],...p as object}},
   saveBrowseCatalog(){},browsePreference(){},flushBrowseMemory:()=>f.flush(),
 }))
+import { createAttentionRpcTransport, createRemoteAttentionClient, RemoteClientCore } from '@dsh-remote/client-core'
+import {
+  createRpcError, createRpcResponse, decodeMessage, encodeMessage, type RemoteMessage, type RpcRequestPayload,
+} from '@dsh-remote/protocol'
 import {pickActiveLiveTask, startBrowseTracking} from '../src/services/browse-tracking'
-import {useAttentionStore} from '../src/state/attention-store'
+import {deriveAttentionDigest, useAttentionStore} from '../src/state/attention-store'
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.clearAllMocks()})
 
 it('keeps the Android live task for a newer local turn while the host inbox still shows the last result', async () => {
@@ -145,6 +149,26 @@ it('neither withdraws nor repeats alerts while the inbox is read again after a l
   }
 })
 
+/** The inbox of a PC whose clock is `ahead` of the one of the phone. Without a list, it cannot be read. */
+function pcInbox(ahead: number, items?: any[]) {
+  let receive = (_data: Uint8Array) => {}
+  const core = new RemoteClientCore({
+    async connect() {}, async close() {}, getStats: () => ({ mode: 'Relay', connected: true }),
+    onMessage(handler) { receive = handler; return () => {} },
+    async send(data) {
+      const { id, payload } = decodeMessage(data) as RemoteMessage<RpcRequestPayload>
+      const answer = payload.method !== 'attention.follow' ? createRpcResponse(id, {})
+        : items === undefined ? createRpcError(id, 'INTERNAL_ERROR', 'unavailable')
+          : createRpcResponse(id, { revision: 1, digest: deriveAttentionDigest(items, 1), items })
+      setTimeout(() => receive(encodeMessage({ ...answer, timestamp: Date.now() + ahead })), 40)
+    },
+  })
+  void core.connect()
+  // Like the app, which asks what the Host can do before anything else.
+  void core.rpc('harness.transport.describe', {})
+  return createRemoteAttentionClient(createAttentionRpcTransport(core))
+}
+
 /** A phone in the background, with a chat that was open before. */
 function startPhone(sessionId: string, backend: string) {
   vi.useFakeTimers()
@@ -162,15 +186,19 @@ function startPhone(sessionId: string, backend: string) {
     item: (id: string, status: string, updatedAt = 1) => ({
       id, mode: 'agent', backend: backend === 'claude' ? 'acp' : backend, sessionId, sessionTitle: 'Chat', status, summary: id, updatedAt,
     }),
-    /** Without a list, the inbox of the new connection cannot be read, which is clear after `ms`. */
-    async connect(items?: unknown[], { lost = true, ms = 0 } = {}) {
+    /**
+     * Without a list, the inbox of the new connection cannot be read, which is clear after `ms`.
+     * The clock of the PC is `ahead` of the one of the phone, or not known.
+     */
+    async connect(items?: unknown[], { lost = true, ms = 0, ahead }: { lost?: boolean; ms?: number; ahead?: number } = {}) {
       if (lost) {
         f.state = { ...f.state, connection: { phase: 'offline' } }
         void useAttentionStore.getState().detachConnection()
         f.state = { ...f.state, connection: { phase: 'connected' } }
       }
       void useAttentionStore.getState().attachConnection({
-        hostId: 'host', generation: ++generation, advertisedSupported: true, client: { async follow() {
+        hostId: 'host', generation: ++generation, advertisedSupported: true,
+        client: ahead !== undefined ? pcInbox(ahead, items) : { async follow() {
           await new Promise(resolve => setTimeout(resolve, ms))
           if (items === undefined) throw new Error('timeout')
           return { initial: { revision: 1, digest: null, items }, stop: async () => {} }
@@ -183,8 +211,9 @@ function startPhone(sessionId: string, backend: string) {
       f.changed()
       await vi.advanceTimersByTimeAsync(800)
     },
-    async turn(running: boolean) {
-      f.state = { ...f.state, sessionLifecycles: { [sessionId]: { running, startedAt: 1 } } }
+    async turn(running: boolean, status?: string) {
+      const finished = status === 'failed_unread' ? 'failed' : undefined
+      f.state = { ...f.state, sessionLifecycles: { [sessionId]: { running, startedAt: 1, finished } } }
       f.changed()
       await vi.advanceTimersByTimeAsync(800)
     },
@@ -238,7 +267,17 @@ it.each([
     await phone.show(card('fourth'))
     await phone.show()
     expect(f.clearAlerts).toHaveBeenCalledTimes(3)
-    expect(phone.announced()).toEqual([first, second, prefix + 'third', prefix + 'fourth'])
+    // The same while the phone still tries to read the inbox. That its project is muted does not answer a request.
+    f.state.workspaces = [{ workspaceId: 'w', title: 'W', sessionIds: [sessionId] }]
+    await phone.show(card('fifth'))
+    f.memory.mutedProjects = [JSON.stringify(['host', 'w'])]
+    await phone.show(card('fifth'))
+    expect(f.clearAlerts).toHaveBeenCalledTimes(3)
+    await phone.connect(undefined, { ms: 2_000 })
+    await phone.show()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(f.clearAlerts).toHaveBeenCalledTimes(4)
+    expect(phone.announced()).toEqual([first, second, prefix + 'third', prefix + 'fourth', prefix + 'fifth'])
   } finally {
     phone.stop()
   }
@@ -290,6 +329,129 @@ it('announces a finished turn once, whether the inbox or only the phone reports 
     await phone.turn(false)
     await vi.advanceTimersByTimeAsync(2_000)
     expect(announced()).toBe(4)
+  } finally {
+    phone.stop()
+  }
+})
+
+// The inbox keeps one item for all finished turns of a chat and does not name the turn. The next two tests are a pair:
+// this phone announces a turn by itself and loses the connection, and then the inbox names a later turn or the same one.
+// The texts do not help: two turns may end with the same words, and this phone may have loaded only an older answer.
+const clocks = [0, 30_000, -300_000, 7_200_000].flatMap(ahead => [
+  { ahead, sessionId: 'claude:s', backend: 'claude', status: 'completed_unread' },
+  { ahead, sessionId: 's', backend: 'harness', status: 'completed_unread' },
+  { ahead, sessionId: 's', backend: 'harness', status: 'failed_unread' },
+])
+const answer = (text: string) => ({ kind: 'message', id: 'm', role: 'assistant', text, createdAt: 1 })
+
+it.each(clocks)('announces a later turn that ended during a short interruption (PC $ahead ms ahead, $sessionId, $status)', async ({ ahead, sessionId, backend, status }) => {
+  const phone = startPhone(sessionId, backend)
+  try {
+    await phone.connect(undefined, { ahead })
+    await phone.show(answer('Done.'))
+    await phone.turn(false, status)
+    expect(phone.announced()).toEqual(['Done.'])
+    await vi.advanceTimersByTimeAsync(10_000)
+    const second = { ...phone.item('inbox', status, Date.now() + ahead), summary: 'Done.' }
+    // The phone does not know yet that the connection is lost.
+    await phone.show(answer('Done.'))
+    await phone.connect([second], { ahead })
+    expect(phone.announced()).toEqual(['Done.', 'Done.'])
+    await phone.connect([second], { ahead })
+    expect(phone.announced()).toHaveLength(2)
+  } finally {
+    phone.stop()
+  }
+})
+
+it.each(clocks)('does not announce the same turn again after an interruption (PC $ahead ms ahead, $sessionId, $status)', async ({ ahead, sessionId, backend, status }) => {
+  const phone = startPhone(sessionId, backend)
+  try {
+    await phone.connect(undefined, { ahead })
+    await phone.show(answer('An older answer'))
+    // The PC may date the turn a moment after the phone was told.
+    const first = { ...phone.item('inbox', status, Date.now() + ahead + 2_000), summary: 'Done.' }
+    await phone.turn(false, status)
+    expect(phone.announced()).toEqual(['An older answer'])
+    await vi.advanceTimersByTimeAsync(15_000)
+    await phone.connect([first], { ahead })
+    expect(phone.announced()).toHaveLength(1)
+  } finally {
+    phone.stop()
+  }
+})
+
+it.each([
+  { status: 'completed_unread', text: 'second', announced: ['first', 'second'] },
+  { status: 'completed_unread', text: 'first', announced: ['first'] },
+  { status: 'completed_unread', text: undefined, announced: ['first'] },
+  // The inbox quotes the error of a failed turn, and the phone the last answer.
+  { status: 'failed_unread', text: 'error', announced: ['first'] },
+])('compares the texts of two turns if the clock of the PC is not known ($status, $text)', async ({ status, text, announced }) => {
+  const phone = startPhone('claude:s', 'claude')
+  try {
+    await phone.connect()
+    await phone.show(answer('first'))
+    await phone.turn(false, status)
+    expect(phone.announced()).toEqual(['first'])
+    await phone.connect([{ ...phone.item('inbox', status, Date.now() + 30_000), summary: text }])
+    expect(phone.announced()).toEqual(announced)
+  } finally {
+    phone.stop()
+  }
+})
+
+it('keeps in mind which turns this phone has announced until the inbox can be read', async () => {
+  const phone = startPhone('s', 'harness')
+  const ended = () => phone.item('inbox', 'completed_unread', Date.now())
+  const announced = () => phone.announced().length
+  try {
+    await phone.connect(undefined, { ahead: 0 })
+    const first = ended()
+    await phone.turn(false)
+    expect(announced()).toBe(1)
+    // The list of the phone starts anew, and the inbox cannot be read again.
+    f.state.sessions = [{ ...f.state.sessions[0], running: false }]
+    f.state.sessionLifecycles = {}
+    await phone.connect(undefined, { ahead: 0 })
+    await phone.connect([first], { ahead: 0 })
+    expect(announced()).toBe(1)
+    // Two more turns, the latter while the phone still tries to read the inbox.
+    await phone.turn(true)
+    await phone.connect(undefined, { ahead: 0 })
+    await phone.turn(false)
+    await phone.turn(true)
+    await phone.turn(false)
+    expect(announced()).toBe(3)
+    await phone.connect(undefined, { ms: 5_000 })
+    await phone.turn(true)
+    await phone.turn(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(announced()).toBe(4)
+    // The turn is marked as read, which the PC does not learn.
+    await phone.turn(true)
+    await phone.connect(undefined, { ahead: 0 })
+    const last = ended()
+    await phone.turn(false)
+    expect(announced()).toBe(5)
+    await useAttentionStore.getState().ackAllUnread()
+    await phone.connect([last], { ahead: 0 })
+    expect(announced()).toBe(5)
+  } finally {
+    phone.stop()
+  }
+})
+
+it('leaves a finished turn to the inbox if the chat was never opened on this phone', async () => {
+  const phone = startPhone('s', 'harness')
+  f.memory.entries = {}
+  try {
+    await phone.connect(undefined, { ahead: 0 })
+    const first = phone.item('inbox', 'completed_unread', Date.now())
+    await phone.turn(false)
+    expect(phone.announced()).toHaveLength(0)
+    await phone.connect([first], { ahead: 0 })
+    expect(phone.announced()).toHaveLength(1)
   } finally {
     phone.stop()
   }

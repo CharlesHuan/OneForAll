@@ -4,10 +4,14 @@ import type { HostAttentionOverview } from '../src/state/attention-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createRemoteAttentionClient,
+  RemoteClientCore,
   type AttentionRpcTransport,
 } from '@dsh-remote/client-core'
 import {
   MAX_ATTENTION_TITLE_CHARS,
+  createRpcResponse,
+  decodeMessage,
+  encodeMessage,
   type AttentionDigest,
   type AttentionFollowEvent,
   type AttentionItem,
@@ -268,6 +272,47 @@ describe('cross-host presence attentionDigest parsing and reconciliation', () =>
     const reconciled = await reconcileTrustedDevices(dirApi, trusted)
     expect(reconciled.devices[0]?.online).toBe(false)
     expect(reconciled.devices[0]?.attentionDigest).toBeUndefined()
+  })
+})
+
+describe('clock of the Host', () => {
+  it('follows the quickest answer and notices when a clock is set', async () => {
+    vi.useFakeTimers()
+    try {
+      let ahead = 300_000
+      let delay = 0
+      let receive = (_data: Uint8Array) => {}
+      const wait = () => new Promise(resolve => setTimeout(resolve, delay))
+      const core = new RemoteClientCore({
+        async connect() {}, async close() {}, getStats: () => ({ mode: 'Relay', connected: true }),
+        onMessage(handler) { receive = handler; return () => {} },
+        async send(data) {
+          await wait()
+          const answer = encodeMessage({ ...createRpcResponse(decodeMessage(data).id, {}), timestamp: Date.now() + ahead })
+          await wait()
+          receive(answer)
+        },
+      })
+      /** By how much the phone overrates the clock of the Host after an answer that needed `ms` in each direction. */
+      const ask = async (ms: number) => {
+        delay = ms
+        const answer = core.rpc('attention.list', {})
+        await vi.advanceTimersByTimeAsync(2 * ms)
+        await answer
+        return core.hostNow()! - Date.now() - ahead
+      }
+      await core.connect()
+      expect(core.hostNow()).toBeUndefined()
+      expect(await ask(300)).toBe(300)
+      expect(await ask(50)).toBe(50)
+      expect(await ask(2_000)).toBe(50)
+      ahead += 3_600_000
+      expect(await ask(80)).toBe(80)
+      ahead -= 7_200_000
+      expect(await ask(100)).toBe(100)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
