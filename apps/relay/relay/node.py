@@ -102,14 +102,18 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
                                WHERE role='host' AND hub_device_id<>'' AND revoked=0
                                UNION ALL SELECT hub_device_id,'' FROM relay_register_codes
                                WHERE consumed_at_ms=0""").fetchall()
-        registered_ids = set()
+        registered_ids, unconfirmed_ids = set(), set()
         for hub_id, device_id in linked:
             if hub_id in allowed:
                 # Only real, active hosts have a device_id in this transaction.
                 # Neither a pending registration code nor a registration without
                 # usable credentials is evidence of enrollment.
-                if device_id and store.has_active_host_for_hub_device(hub_id, conn=db):
+                usable = store.usable_hosts(db, hub_id) if device_id else {}
+                if usable:
                     registered_ids.add(hub_id)
+                    # The Host may still be waiting for the reply that carries its credentials.
+                    if not any(usable.values()):
+                        unconfirmed_ids.add(hub_id)
                 continue
             if device_id:
                 disconnected.extend(store.suspend_hub_hosts(db, hub_id, device_id))
@@ -118,8 +122,6 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
         # The Hub already registered these identities for this enrollment, so it can continue them here as well.
         db.executemany("UPDATE relay_devices SET hub_device_id=? WHERE device_id=? AND role='host' AND revoked=2",
                        [(request, host) for host in hosts])
-        suspended = [row[0] for row in db.execute("""SELECT device_id FROM relay_devices
-                     WHERE role='host' AND revoked=2 ORDER BY last_seen_at DESC LIMIT 256""")]
         registered = request in registered_ids
         grant = {}
         if request and (force or not registered):
@@ -130,4 +132,4 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
     return {"node_id": node_id, "node_version": __version__, "node_update": node_update.status(),
             "register_code": grant.get("code", ""),
             "expires_at": grant.get("expires_at", 0), "registered": registered,
-            "registered_device_ids": sorted(registered_ids), "suspended_host_ids": suspended}
+            "registered_device_ids": sorted(registered_ids), "unconfirmed_device_ids": sorted(unconfirmed_ids)}

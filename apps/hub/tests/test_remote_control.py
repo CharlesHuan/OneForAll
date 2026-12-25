@@ -8,7 +8,9 @@ import json
 import secrets
 import ssl
 import tempfile
+import time
 import unittest
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -530,8 +532,10 @@ class TestRemoteControl(unittest.TestCase):
                              [(fresh["device"]["id"], 0)])
 
     def test_node_continues_the_registration_of_the_same_computer(self) -> None:
+        from relay.db import Database
+
         port = self.start_relay()
-        _, node_port, realm = self.start_node()
+        root, node_port, realm = self.start_node()
         host = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host", "identityKey": "a" * 42 + "A",
                 "platform": "win32", "name": "Office", "clientVersion": "1.0"}
         path = "/api/v1/devices/register-with-code"
@@ -551,6 +555,82 @@ class TestRemoteControl(unittest.TestCase):
         self.decide(office, "pause")
         stranger = {**host, "deviceId": "0e2c2f0c-7a45-4a7c-9a3a-0a4a5b1f4f6e", "identityKey": "b" * 42 + "A"}
         register("Other-PC", "b" * 64, stranger, host, status=403)
+        # It also returns if hundreds of other computers were suspended after it.
+        self.decide(office, "revoke")
+        self.web_post("nodes/sync", {"realm_id": realm})
+        with Database(root / "node").transaction() as conn:
+            row = dict(conn.execute("SELECT * FROM relay_devices WHERE device_id=?", (host["deviceId"],)).fetchone())
+            self.assertEqual(row["revoked"], 2)
+            row["last_seen_at"] += 60_000
+            for _ in range(300):
+                row["device_id"] = str(uuid.uuid4())
+                conn.execute(f"INSERT INTO relay_devices VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+        register("Office", "a" * 64, host, host)
+
+    def test_node_registration_with_a_lost_reply_is_repeated_within_minutes(self) -> None:
+        port = self.start_relay()
+        _, node_port, realm = self.start_node()
+        path = "/api/v1/devices/register-with-code"
+        start = time.time()
+        clock = self.enterContext(patch("time.time", return_value=start))
+        clock_ns = self.enterContext(patch("time.time_ns", return_value=round(start * 1e9)))
+
+        def after(seconds):
+            clock.return_value, clock_ns.return_value = start + seconds, round((start + seconds) * 1e9)
+
+        def offered(bearer):
+            # The Hub asks the node in the background, so the code comes with one of the next polls.
+            deadline = time.monotonic() + 5
+            while not (code := self.next_code(bearer)):
+                self.assertLess(time.monotonic(), deadline, "The computer did not get a code")
+                time.sleep(0.02)
+            return code
+
+        def join(name, machine_id):
+            enrolled, bearer = self.enroll(name, machine_id)
+            self.hub.remote.report_heartbeat(enrolled, {"installed": True, "remote_version": "2.0.13"})
+            host = {"deviceId": str(uuid.uuid4()), "role": "host", "identityKey": secrets.token_urlsafe(32),
+                    "platform": "win32", "name": name, "clientVersion": "1.0"}
+            pair = self.request(port, path, {"v": 1, "code": self.next_code(bearer), "device": host})
+            self.request(port, "/api/v1/auth/refresh", {k: {**host, **pair}[k] for k in ("deviceId", "refreshToken")})
+            return enrolled["id"], bearer, host
+
+        def register(bearer, host):
+            return self.request(node_port, path, {"v": 1, "code": offered(bearer), "device": host})
+
+        def state(ident):
+            with self.hub.db.connect() as conn:
+                confirmed, retry_at = conn.execute("SELECT confirmed,retry_at FROM remote_node_hosts WHERE device_id=?",
+                                                   (ident,)).fetchone()
+            return confirmed, retry_at and retry_at - int(start)
+
+        # The node registers the first computer, but its reply gets lost. Then a second one joins without trouble.
+        first, first_bearer, first_host = join("First", "a" * 64)
+        register(first_bearer, first_host)
+        after(45)
+        second, second_bearer, second_host = join("Second", "b" * 64)
+        pair = register(second_bearer, second_host)
+        self.request(node_port, "/api/v1/auth/refresh",
+                     {"deviceId": second_host["deviceId"], "refreshToken": pair["refreshToken"]})
+        self.assertEqual(state(first), (0, 165))
+        # Asking again and again does not put it off, and the code that nobody needs any more changes nothing.
+        after(119)
+        self.web_post("nodes/sync", {"realm_id": realm})
+        self.assertEqual((state(first), state(second)), ((0, 165), (1, 0)))
+        after(166)
+        register(first_bearer, first_host)
+        self.assertFalse(self.next_code(second_bearer))
+
+        # This reply gets lost just before the code runs out, so the Hub asks for this computer by name.
+        third, third_bearer, third_host = join("Third", "c" * 64)
+        code = offered(third_bearer)
+        after(765)
+        self.request(node_port, path, {"v": 1, "code": code, "device": third_host})
+        after(767)
+        self.web_post("nodes/sync", {"realm_id": realm})
+        self.assertEqual(state(third), (0, 887))
+        after(888)
+        register(third_bearer, third_host)
 
     def test_delivered_codes_are_forgotten_after_a_day(self) -> None:
         self.toggle(True)

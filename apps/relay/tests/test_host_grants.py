@@ -143,13 +143,21 @@ class TestHostGrants(unittest.TestCase):
         body = {"allowed_device_ids": ["hub-1"], "request_device_id": "hub-1"}
         device = self.descriptor()
         self.store.register_with_code(node.sync(self.store, manager, body)["register_code"], device, require_node=True)
+        # As long as the reply may still arrive there is no second code. The Hub learns that nothing is proven yet.
         reply = node.sync(self.store, manager, body)
         self.assertEqual((reply["registered_device_ids"], reply["register_code"]), (["hub-1"], ""))
+        self.assertEqual(reply["unconfirmed_device_ids"], ["hub-1"])
+        self.store.touch(device["deviceId"])
+        reply = node.sync(self.store, manager, body)
+        self.assertEqual((reply["registered_device_ids"], reply["unconfirmed_device_ids"]), (["hub-1"], []))
         self.day = 31
         reply = node.sync(self.store, manager, body)
         self.assertEqual((reply["registered_device_ids"], reply["registered"]), ([], False))
-        self.store.register_with_code(reply["register_code"], device, require_node=True)
+        pair = self.store.register_with_code(reply["register_code"], device, require_node=True)
         self.assertEqual(node.sync(self.store, manager, body)["registered_device_ids"], ["hub-1"])
+        # A Host that uses its credentials has them, also before it says hello.
+        self.store.refresh(device["deviceId"], pair["refreshToken"])
+        self.assertEqual(node.sync(self.store, manager, body)["unconfirmed_device_ids"], [])
 
     def test_node_continues_a_registration_only_when_the_hub_says_so(self):
         manager = "Bearer " + node.pair(self.store, {"code": node.create_pair_code(self.store)})["management_token"]
@@ -164,12 +172,11 @@ class TestHostGrants(unittest.TestCase):
         other = self.descriptor()
         enroll("hub-9", other)
         enroll("hub-1")
-        self.assertEqual(sync("hub-1", "hub-9")["suspended_host_ids"], [])
         for hosts in (device["deviceId"], [""], [1], ["hub-1"], [device["deviceId"]] * 257):
             self.assertRefused("INVALID_MESSAGE", lambda: sync("hub-1", request="hub-1", request_host_ids=hosts))
         self.assertRefused("INVALID_MESSAGE", lambda: sync("hub-1", request_host_ids=[device["deviceId"]]))
         # Paused or revoked? Only the Hub knows, so another enrollment cannot take the registration over.
-        self.assertEqual(sync("hub-2", "hub-9")["suspended_host_ids"], [device["deviceId"]])
+        sync("hub-2", "hub-9")
         self.assertRefused("DEVICE_REVOKED", enroll, "hub-2")
         self.assertRefused("DEVICE_REVOKED", lambda: enroll("hub-2", request_host_ids=[str(uuid.uuid4())]))
         self.assertEqual(self.hub_id(device), ("hub-1", 2))
@@ -177,7 +184,6 @@ class TestHostGrants(unittest.TestCase):
         pair = enroll("hub-2", request_host_ids=[device["deviceId"], other["deviceId"]])
         self.assertEqual((self.hub_id(device), self.hub_id(other)), (("hub-2", 0), ("hub-9", 0)))
         self.store.authenticate(pair["accessToken"])
-        self.assertEqual(sync("hub-2", "hub-9")["suspended_host_ids"], [])
         # Revoked on the relay itself: this is no suspension that a Hub grant could undo.
         self.store.revoke(device["deviceId"])
         self.assertRefused("DEVICE_REVOKED", lambda: enroll("hub-3", request_host_ids=[device["deviceId"]]))

@@ -421,7 +421,7 @@ class RemoteRelayStore:
                 replaced = [r[0] for r in db.execute(
                     """SELECT device_id FROM relay_devices WHERE hub_device_id=? AND role='host'
                        AND revoked=0 AND device_id<>?""", (row["hub_device_id"], descriptor["deviceId"]))]
-                if not set(replaced).isdisjoint(self._usable_hosts(db, row["hub_device_id"])):
+                if not set(replaced).isdisjoint(self.usable_hosts(db, row["hub_device_id"])):
                     raise ApiError("PEER_IDENTITY_MISMATCH", 409)
                 db.executemany("UPDATE relay_devices SET revoked=2 WHERE device_id=?", [(h,) for h in replaced])
             pair = self._register(db, descriptor, row["hub_device_id"])
@@ -432,24 +432,25 @@ class RemoteRelayStore:
         return pair
 
     @staticmethod
-    def _usable_hosts(db: sqlite3.Connection, hub_device_id: str, host_device_id: str = "") -> list[str]:
+    def usable_hosts(db: sqlite3.Connection, hub_device_id: str, host_device_id: str = "") -> dict[str, bool]:
         """The Hosts that can return by themselves. A Host needs a new grant if its refresh token ran out, was
         dropped by a password change, or got lost on the way. A token has arrived if the Host presented it (it
-        can be repeated until its successor is used) or said hello after it was issued."""
+        can be repeated until its successor is used) or said hello after it was issued. False: it is too new
+        to tell. Such a Host is not replaced yet, but it still has to show that it can return."""
         now = _now_ms()
         issued = f"t.expires_ms-{REFRESH_PERIOD_MS}"
-        return [row[0] for row in db.execute(
-            f"""SELECT device_id FROM relay_devices d WHERE role='host' AND revoked=0 AND
-                ((hub_device_id<>'' AND hub_device_id=?) OR (hub_device_id='' AND device_id=?))
-                AND EXISTS (SELECT 1 FROM relay_tokens t WHERE t.device_id=d.device_id AND t.kind='refresh'
-                            AND t.expires_ms>? AND (t.recovery_nonce<>'' OR (t.used=0
-                            AND ({issued}<=d.last_seen_at OR {issued}>?))))""",
-            (hub_device_id, host_device_id, now, now - ARRIVAL_GRACE_MS))]
+        arrived = f"(t.recovery_nonce<>'' OR (t.used=0 AND {issued}<=d.last_seen_at))"
+        return {row[0]: bool(row[1]) for row in db.execute(
+            f"""SELECT d.device_id, MAX({arrived}) FROM relay_devices d JOIN relay_tokens t ON t.device_id=d.device_id
+                WHERE d.role='host' AND d.revoked=0 AND t.kind='refresh' AND t.expires_ms>? AND
+                ((d.hub_device_id<>'' AND d.hub_device_id=?) OR (d.hub_device_id='' AND d.device_id=?))
+                AND ({arrived} OR (t.used=0 AND {issued}>?)) GROUP BY d.device_id""",
+            (now, hub_device_id, host_device_id, now - ARRIVAL_GRACE_MS))}
 
     def has_active_host_for_hub_device(self, hub_device_id: str, host_device_id: str = "",
                                        *, conn: sqlite3.Connection | None = None) -> bool:
         with nullcontext(conn) if conn is not None else self.db.connect() as db:
-            return bool(self._usable_hosts(db, hub_device_id, host_device_id))
+            return bool(self.usable_hosts(db, hub_device_id, host_device_id))
 
     @staticmethod
     def suspend_hub_hosts(conn: sqlite3.Connection, hub_device_id: str, host_device_id: str = "") -> list[str]:
