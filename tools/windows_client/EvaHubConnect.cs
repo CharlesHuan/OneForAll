@@ -688,25 +688,47 @@ namespace EvaHubConnect
             Directory.CreateDirectory(codexDir);
             string tomlPath = Path.Combine(codexDir, "config.toml");
             BackupIfExists(tomlPath);
-            string escapedExe = exePath.Replace("\\", "\\\\");
-            string block = "# BEGIN EVA-HUB-MCP\n"
-                + "[mcp_servers.eva-hub]\n"
-                + "command = \"" + escapedExe + "\"\n"
-                + "args = [\"--bridge\", \"codex\"]\n"
-                + "# END EVA-HUB-MCP";
-
             string content = File.Exists(tomlPath) ? File.ReadAllText(tomlPath, Encoding.UTF8) : "";
-            var rx = new Regex(@"(?s)\r?\n?# BEGIN EVA-HUB-MCP.*?# END EVA-HUB-MCP\r?\n?");
-            if (rx.IsMatch(content))
-            {
-                content = rx.Replace(content, "\n" + block + "\n");
-            }
-            else
-            {
-                content = content.TrimEnd() + (content.Length > 0 ? "\n\n" : "") + block + "\n";
-            }
-            WriteUtf8(tomlPath, content);
+            WriteUtf8(tomlPath, MergeCodexConfig(content, exePath));
             return "Codex MCP -> " + tomlPath;
+        }
+
+        // Codex adds new tables in front of the comment at the end of the file, so the user's own
+        // servers and settings end up between our two markers. Replace only the table of this
+        // server, wherever it is, and keep every other line. join.ps1 does the same.
+        internal static string MergeCodexConfig(string content, string exePath)
+        {
+            const string begin = "# BEGIN EVA-HUB-MCP", end = "# END EVA-HUB-MCP";
+            List<string> before = new List<string>(), after = new List<string>(), notes = new List<string>();
+            List<string> kept = before;
+            bool own = false;
+            foreach (string line in content.Split('\n'))
+            {
+                string text = line.Trim();
+                if (text == begin) continue;
+                if (text == end || text.Length > 0 && text[0] == '[')
+                {
+                    // Comments in front of the next table belong to that table.
+                    kept.AddRange(notes);
+                    notes.Clear();
+                    own = Regex.IsMatch(text, @"^\[\s*mcp_servers\s*\.\s*(eva-hub|""eva-hub""|'eva-hub')\s*\]");
+                    if (own) kept = after;
+                    if (text == end) continue;
+                }
+                if (!own) kept.Add(line);
+                else if (text.Length == 0 || text[0] == '#') notes.Add(line);
+                else notes.Clear();
+            }
+            kept.AddRange(notes);
+            string head = string.Join("\n", before).TrimEnd();
+            string tail = string.Join("\n", after).TrimStart('\r', '\n').TrimEnd();
+            return (head.Length > 0 ? head + "\n\n" : "")
+                + begin + "\n"
+                + "[mcp_servers.eva-hub]\n"
+                + "command = \"" + exePath.Replace("\\", "\\\\") + "\"\n"
+                + "args = [\"--bridge\", \"codex\"]\n"
+                + end + "\n"
+                + (tail.Length > 0 ? "\n" + tail + "\n" : "");
         }
 
         private static string MergeJsonMcp(string jsonPath, string exePath, string agentName, string label)

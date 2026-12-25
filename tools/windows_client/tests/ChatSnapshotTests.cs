@@ -403,8 +403,31 @@ static class ChatSnapshotTests
             route.Label == "首选线路" && route.Status == "approved");
     }
 
+    static void CodexConfig()
+    {
+        const string exe = @"C:\Users\$1\EVA-Hub-Connect.exe";
+        const string own = "# BEGIN EVA-HUB-MCP\n[mcp_servers.eva-hub]\n"
+            + "command = \"C:\\\\Users\\\\$1\\\\EVA-Hub-Connect.exe\"\nargs = [\"--bridge\", \"codex\"]\n# END EVA-HUB-MCP\n";
+        Func<string, string> merge = text => {
+            string result = HubCore.MergeCodexConfig(text, exe);
+            Check(HubCore.MergeCodexConfig(result, exe) == result);
+            return result;
+        };
+        Check(merge("") == own);
+        Check(merge("model = \"a\"\r\n") == "model = \"a\"\n\n" + own);
+        // Codex has added an approval, a server and a feature in front of the comment at the end.
+        const string added = "[mcp_servers.eva-hub.tools.vault_get]\napproval_mode = \"approve\"\n\n"
+            + "# mine\n[mcp_servers.github]\ncommand = \"npx\"\n\n[features]\nundo = true\n";
+        Check(merge("model = \"a\"\n\n# BEGIN EVA-HUB-MCP\n[mcp_servers.eva-hub]\n# old\ncommand = \"old\"\nargs = []\n\n"
+            + added + "# END EVA-HUB-MCP\n") == "model = \"a\"\n\n" + own + "\n" + added);
+        // Without the markers the table must not be defined twice. Codex refuses such a file.
+        Check(merge("[mcp_servers.\"eva-hub\"]\ncommand = \"old\"\n\n[features]\nundo = true")
+            == own + "\n[features]\nundo = true\n");
+    }
+
     public static void Run()
     {
+        CodexConfig();
         GiteeRelease();
         HubOrigins();
         HubProbes();

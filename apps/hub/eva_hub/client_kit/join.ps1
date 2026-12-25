@@ -291,28 +291,54 @@ description: Default cross-device sync hub (EVA Hub). Use the unified EVA Hub MC
     return "Antigravity 插件 -> $pluginDir"
 }
 
+# Codex adds new tables in front of the comment at the end of the file, so the user's own
+# servers and settings end up between our two markers. Replace only the table of this
+# server, wherever it is, and keep every other line. EVA-Hub-Connect.exe does the same.
+function Merge-CodexConfig {
+    param([string]$Content, [string]$Table)
+    $begin = '# BEGIN EVA-HUB-MCP'
+    $end = '# END EVA-HUB-MCP'
+    $before = New-Object 'System.Collections.Generic.List[string]'
+    $after = New-Object 'System.Collections.Generic.List[string]'
+    $notes = New-Object 'System.Collections.Generic.List[string]'
+    $kept = $before
+    $own = $false
+    foreach ($line in $Content.Split("`n")) {
+        $text = $line.Trim()
+        if ($text -ceq $begin) { continue }
+        if ($text -ceq $end -or $text.StartsWith('[')) {
+            # Comments in front of the next table belong to that table.
+            $kept.AddRange($notes)
+            $notes.Clear()
+            $own = $text -cmatch '^\[\s*mcp_servers\s*\.\s*(eva-hub|"eva-hub"|''eva-hub'')\s*\]'
+            if ($own) { $kept = $after }
+            if ($text -ceq $end) { continue }
+        }
+        if (-not $own) { $kept.Add($line) }
+        elseif ($text -eq '' -or $text.StartsWith('#')) { $notes.Add($line) }
+        else { $notes.Clear() }
+    }
+    $kept.AddRange($notes)
+    $head = ($before -join "`n").TrimEnd()
+    $tail = ($after -join "`n").TrimStart("`r", "`n").TrimEnd()
+    if ($head) { $head += "`n`n" }
+    if ($tail) { $tail = "`n" + $tail + "`n" }
+    return $head + $begin + "`n" + $Table.Replace("`r", '').Trim() + "`n" + $end + "`n" + $tail
+}
+
 function Install-CodexMcp {
     $codexDir = Join-Path $HOME ".codex"
     $tomlPath = Join-Path $codexDir "config.toml"
     New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
     Backup-IfExists -Path $tomlPath
     $escapedBridge = $bridgePath.Replace('\', '\\')
-    $block = @"
-
-# BEGIN EVA-HUB-MCP
+    $table = @"
 [mcp_servers.eva-hub]
 command = "powershell.exe"
 args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$escapedBridge", "-Agent", "codex"]
-# END EVA-HUB-MCP
 "@
     $content = if (Test-Path -LiteralPath $tomlPath) { Get-Content -LiteralPath $tomlPath -Raw -Encoding UTF8 } else { "" }
-    $pattern = '(?s)\r?\n?# BEGIN EVA-HUB-MCP.*?# END EVA-HUB-MCP\r?\n?'
-    if ($content -match $pattern) {
-        $content = [regex]::Replace($content, $pattern, "`n" + $block.Trim() + "`n")
-    } else {
-        $content = $content.TrimEnd() + "`n" + $block.Trim() + "`n"
-    }
-    Write-Utf8NoBom -Path $tomlPath -Content $content
+    Write-Utf8NoBom -Path $tomlPath -Content (Merge-CodexConfig -Content $content -Table $table)
     return "Codex MCP -> $tomlPath"
 }
 
