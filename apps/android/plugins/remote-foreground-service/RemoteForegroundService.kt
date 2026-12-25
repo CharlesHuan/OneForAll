@@ -682,6 +682,7 @@ class RemoteForegroundService : Service() {
       try {manager.notify("remote_task", id, notification)} catch (_: SecurityException) { }
     }
 
+    /** [silent] only changes the text of an alert that is still visible. One that the user opened or dismissed stays away. */
     @SuppressLint("MissingPermission")
     fun notifyAttention(
       context: Context,
@@ -690,6 +691,7 @@ class RemoteForegroundService : Service() {
       tag: String,
       title: String,
       body: String,
+      silent: Boolean,
     ) {
       if (Build.VERSION.SDK_INT >= 33 &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -707,6 +709,7 @@ class RemoteForegroundService : Service() {
       val (intent, targetKey) = buildSafeDeepLinkTarget(context, hostKey, deepLinkUrl)
       val safeTag = sanitizeAttentionTag(tag, hostKey, targetKey)
       val notificationTag = "$ATTENTION_TAG_PREFIX$safeTag"
+      if (silent && manager.activeNotifications.none { it.id == ATTENTION_NOTIFICATION_ID && it.tag == notificationTag }) return
       val reqId = pendingIntentRequestCode("attn", hostKey, targetKey)
       val pending = PendingIntent.getActivity(
         context,
@@ -730,6 +733,7 @@ class RemoteForegroundService : Service() {
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setGroup(ATTENTION_GROUP)
         .setGroupSummary(false)
+        .setSilent(silent)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .addExtras(extras)
         .build()

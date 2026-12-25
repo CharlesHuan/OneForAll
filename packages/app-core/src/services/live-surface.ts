@@ -61,6 +61,8 @@ export interface LiveSurfaceSnapshot {
   connection?: number
   /** The inbox of the Host is not available. The items only cover what this phone knows by itself. */
   fallback?: boolean
+  /** For `fallback`: whether this phone knows that a request from the last inbox is answered. */
+  isAnswered?: (item: AttentionItem) => boolean
   /** Optional filter for legacy fallback hosts (e.g. watched-session gating). */
   localRunningItem?: () => AttentionItem | undefined
   taskDetail?: (item: AttentionItem) => { statusText: string; startedAtMs: number; isWaitingInput: boolean } | undefined
@@ -69,7 +71,8 @@ export interface LiveSurfaceSnapshot {
 
 export interface LiveSurfaceForegroundBridge {
   notifyTask(hostId: string, sessionId: string, title: string, body: string): void
-  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string): void
+  /** `silent`: only change the text of an alert that is still visible. */
+  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string, silent?: boolean): void
   /** Withdraws the alerts of this Host except those with one of the given tags. */
   clearAttentionAlerts?(hostId: string, keepTags: readonly string[]): Promise<void>
   updateLiveTask(
@@ -216,8 +219,23 @@ export interface LiveSurfaceController {
 
 type IosAlert = { text: string; handled: boolean }
 
-/** `urgent`: somebody has to answer. `posted`: false if there was no need or no permission to alert. */
-type AndroidAlert = { tag: string; updatedAt: number; urgent: boolean; fallback: boolean; posted: boolean }
+/**
+ * `fallback`: this phone reported it by itself, at `updatedAt`. `post` puts it into the notification of its
+ * chat; it is missing if there was no need or no permission to alert.
+ */
+type AndroidAlert = {
+  item: AttentionItem
+  tag: string
+  updatedAt: number
+  fallback: boolean
+  post?: (silent: boolean) => void
+}
+
+/** Somebody has to answer. */
+const isUrgent = ({ status }: AttentionItem): boolean => status === 'waiting_question' || status === 'waiting_approval'
+
+/** The clocks of the Host and of this phone may differ by this much. */
+const CLOCK_TOLERANCE_MS = 60_000
 
 /**
  * Single owner of Android Live Task notifications, deduplicated Attention alerts,
@@ -237,16 +255,16 @@ export function createLiveSurfaceController(
   let iosAlerts = new Map<string, IosAlert>()
   let tail: Promise<void> = Promise.resolve()
   // Android keeps showing the alerts while the connection is gone, so they are kept here as well.
-  let shade: { hostId: string; connection?: number; alerts: Map<string, AndroidAlert> } | undefined
+  // A chat has one notification: `shown` holds the alert that it names, by tag.
+  let shade: { hostId: string; connection?: number; alerts: Map<string, AndroidAlert>; shown: Map<string, string> } | undefined
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     tail = tail.then(task).catch(() => undefined)
     return tail
   }
 
-  const withdrawAlerts = (hostId: string, remaining: AndroidAlert[]): void => {
-    const tags = new Set(remaining.filter(alert => alert.posted).map(alert => alert.tag))
-    void fgs.clearAttentionAlerts?.(hostId, [...tags])?.catch(() => undefined)
+  const withdrawAlerts = (hostId: string, keepTags: Iterable<string>): void => {
+    void fgs.clearAttentionAlerts?.(hostId, [...keepTags])?.catch(() => undefined)
   }
 
   const clearSurfaces = (hostId?: string): Promise<void> => {
@@ -278,8 +296,11 @@ export function createLiveSurfaceController(
 
       if (shade !== undefined && shade.hostId !== hostId) {
         // This phone no longer learns when a request of the former Host is answered.
-        const alerts = [...shade.alerts.values()]
-        if (alerts.some(alert => alert.urgent)) withdrawAlerts(shade.hostId, alerts.filter(alert => !alert.urgent))
+        const { alerts, shown } = shade
+        if ([...alerts.values()].some(({ item }) => isUrgent(item))) {
+          withdrawAlerts(shade.hostId, [...alerts].filter(([key, { item, tag }]) => !isUrgent(item) && shown.get(tag) === key)
+            .map(([, { tag }]) => tag))
+        }
         shade = undefined
       }
 
@@ -303,15 +324,15 @@ export function createLiveSurfaceController(
       // 1. Deduplicated alerts for newly arrived waiting/completed/failed items
       const resumed = shade?.connection !== snapshot.connection
       const alerts = new Map<string, AndroidAlert>()
-      const announcements: (() => void)[] = []
-      const topUrgent = sorted.find(
-        item => item.status === 'waiting_question' || item.status === 'waiting_approval',
-      )
+      /** By tag. If a chat has several new items, its notification names the most important one. */
+      const announcements = new Map<string, string>()
+      const topUrgent = sorted.find(isUrgent)
 
       const snapshotIosAlerts = new Map<string, IosAlert>()
       for (const item of sorted) {
         if (!ALERTABLE_STATUSES.has(item.status)) continue
-        const key = `${hostId}:${item.id}:${item.status}`
+        // The Host and this phone give a request the same id, but not a finished turn.
+        const key = isUrgent(item) ? `${hostId}:${item.id}` : `${hostId}:${item.sessionId}:${item.status}`
         const viewingThisSession = appState === 'active'
           && activeSessionId === item.sessionId
           && (activeMode === undefined || activeMode === item.mode)
@@ -326,33 +347,39 @@ export function createLiveSurfaceController(
         }
 
         const tag = `attention:${hostId}:${item.sessionId}`
-        const urgent = item.status === 'waiting_question' || item.status === 'waiting_approval'
+        const fallback = snapshot.fallback === true
         const former = shade?.alerts.get(key)
-        // A chat reports each finished turn under the same id. One that ended during
-        // the interruption differs only in its time.
-        const due = former === undefined
-          || (resumed && (!former.posted || (!urgent && item.updatedAt > former.updatedAt)))
+        // The inbox keeps one item for all finished turns of a chat. One that ended during the interruption
+        // differs only in its time. The phone itself only reports turns whose end it has seen.
+        const due = former === undefined || (isUrgent(item) ? resumed && former.post === undefined
+          : fallback ? !former.fallback
+            : resumed && item.updatedAt > former.updatedAt + (former.fallback ? CLOCK_TOLERANCE_MS : 0))
         const wanted = notificationsEnabled && !viewingThisSession && snapshot.shouldNotifyItem?.(item) !== false
-        alerts.set(key, { tag, updatedAt: item.updatedAt, urgent, fallback: snapshot.fallback === true,
-          posted: due ? wanted : former!.posted })
-        if (!due || !wanted) continue
-
-        const useDigestToken = topUrgent?.id === item.id
-          && digest?.attentionToken !== undefined
-          && attentionTokenSchema.safeParse(digest.attentionToken).success
-        const deepLink = useDigestToken
-          ? buildAttentionDeepLinkUrl(hostId, digest!.attentionToken)
-          : buildConversationDeepLinkUrl(hostId, item.sessionId, item.mode)
-        const title = normalizeAttentionTitle(item)
-        const body = notificationBodyForItem(item)
-
-        announcements.push(() => {
-          if (typeof fgs.notifyAttention === 'function') {
-            fgs.notifyAttention(hostId, deepLink, tag, title, body)
+        const post = (silent: boolean): void => {
+          const useDigestToken = topUrgent?.id === item.id
+            && digest?.attentionToken !== undefined
+            && attentionTokenSchema.safeParse(digest.attentionToken).success
+          const deepLink = useDigestToken
+            ? buildAttentionDeepLinkUrl(hostId, digest!.attentionToken)
+            : buildConversationDeepLinkUrl(hostId, item.sessionId, item.mode)
+          const title = normalizeAttentionTitle(item)
+          const body = notificationBodyForItem(item)
+          if (typeof fgs.notifyAttention !== 'function') {
+            if (!silent) fgs.notifyTask(hostId, item.sessionId, title, body)
+          } else if (silent) {
+            fgs.notifyAttention(hostId, deepLink, tag, title, body, true)
           } else {
-            fgs.notifyTask(hostId, item.sessionId, title, body)
+            fgs.notifyAttention(hostId, deepLink, tag, title, body)
           }
+        }
+        alerts.set(key, {
+          item,
+          tag,
+          updatedAt: fallback ? (due ? Date.now() : former!.updatedAt) : item.updatedAt,
+          fallback,
+          ...((due ? wanted : former!.post !== undefined) ? { post } : {}),
         })
+        if (due && wanted && !announcements.has(tag)) announcements.set(tag, key)
       }
 
       // 2. Withdraw the alerts of requests that are answered, then announce the new ones
@@ -360,13 +387,24 @@ export function createLiveSurfaceController(
         let answered = false
         for (const [key, alert] of shade?.alerts ?? []) {
           if (alerts.has(key)) continue
-          // This phone cannot know by itself what the Host still asks.
-          if (snapshot.fallback && !alert.fallback) alerts.set(key, alert)
-          else if (alert.urgent) answered = true
+          // Without the inbox, only the chats on this phone can tell what the Host no longer asks.
+          if (snapshot.fallback && !alert.fallback && !snapshot.isAnswered?.(alert.item)) alerts.set(key, alert)
+          else if (isUrgent(alert.item)) answered = true
         }
-        shade = { hostId, connection: snapshot.connection, alerts }
-        if (answered) withdrawAlerts(hostId, [...alerts.values()])
-        for (const announce of announcements) announce()
+        const shown = new Map(announcements)
+        for (const [tag, key] of shade?.shown ?? []) {
+          if (shown.has(tag)) continue
+          // If the alert is gone, its notification names a request that was announced before and still waits.
+          const next = alerts.has(key) ? key : [...alerts].find(([, alert]) =>
+            alert.tag === tag && alert.post !== undefined && isUrgent(alert.item))?.[0]
+          if (next !== undefined) shown.set(tag, next)
+        }
+        if (answered) withdrawAlerts(hostId, shown.keys())
+        for (const [tag, key] of shown) {
+          const announce = announcements.has(tag)
+          if (announce || key !== shade?.shown.get(tag)) alerts.get(key)!.post!(!announce)
+        }
+        shade = { hostId, connection: snapshot.connection, alerts, shown }
       }
 
       const activeItems = sorted.filter(item => ACTIVE_LIVE_STATUSES.has(item.status))

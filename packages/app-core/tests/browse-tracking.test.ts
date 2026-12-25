@@ -145,6 +145,156 @@ it('neither withdraws nor repeats alerts while the inbox is read again after a l
   }
 })
 
+/** A phone in the background, with a chat that was open before. */
+function startPhone(sessionId: string, backend: string) {
+  vi.useFakeTimers()
+  f.phase = 'background'
+  f.memory = { ready: true, notifications: true, entries: { ['scope' + sessionId]: { visitedAt: 1 } } }
+  f.state = {
+    selectedDevice: { deviceId: 'host' }, connection: { phase: 'connected' }, workspaces: [], messages: {},
+    sessions: [{ sessionId, backend, nativeId: 's', title: 'Chat', running: true, updatedAt: 1 }],
+    sessionLifecycles: { [sessionId]: { running: true, startedAt: 1 } },
+  }
+  const previous = useAttentionStore.getState()
+  const stop = startBrowseTracking()
+  let generation = 0
+  return {
+    item: (id: string, status: string, updatedAt = 1) => ({
+      id, mode: 'agent', backend: backend === 'claude' ? 'acp' : backend, sessionId, sessionTitle: 'Chat', status, summary: id, updatedAt,
+    }),
+    /** Without a list, the inbox of the new connection cannot be read, which is clear after `ms`. */
+    async connect(items?: unknown[], { lost = true, ms = 0 } = {}) {
+      if (lost) {
+        f.state = { ...f.state, connection: { phase: 'offline' } }
+        void useAttentionStore.getState().detachConnection()
+        f.state = { ...f.state, connection: { phase: 'connected' } }
+      }
+      void useAttentionStore.getState().attachConnection({
+        hostId: 'host', generation: ++generation, advertisedSupported: true, client: { async follow() {
+          await new Promise(resolve => setTimeout(resolve, ms))
+          if (items === undefined) throw new Error('timeout')
+          return { initial: { revision: 1, digest: null, items }, stop: async () => {} }
+        } } as never,
+      })
+      await vi.advanceTimersByTimeAsync(800)
+    },
+    async show(...cards: unknown[]) {
+      f.state = { ...f.state, messages: { [sessionId]: cards } }
+      f.changed()
+      await vi.advanceTimersByTimeAsync(800)
+    },
+    async turn(running: boolean) {
+      f.state = { ...f.state, sessionLifecycles: { [sessionId]: { running, startedAt: 1 } } }
+      f.changed()
+      await vi.advanceTimersByTimeAsync(800)
+    },
+    /** The last part of each text that was announced. */
+    announced: () => f.notify.mock.calls.map(call => call[3].split(' · ').at(-1)),
+    stop() {
+      stop()
+      useAttentionStore.setState(previous, true)
+    },
+  }
+}
+
+it.each([
+  ['codex:s', 'codex', 'codex:approval:', { kind: 'approval' }],
+  ['claude:s', 'claude', 'acp:claude:approval:', { kind: 'approval' }],
+  ['claude:s', 'claude', 'acp:claude:approval:', { kind: 'question' }],
+  ['s', 'harness', 'harness:approval:', { kind: 'approval' }],
+  ['s', 'harness', 'harness:question:', { kind: 'question' }],
+  ['s', 'harness', 'harness:question:s:', { kind: 'question', callId: true }],
+])('announces a request once, whether the inbox or only the phone lists it (%s, %s, %s)', async (sessionId, backend, prefix, row) => {
+  const phone = startPhone(sessionId, backend)
+  const item = (handle: string) => phone.item(prefix + handle, row.kind === 'approval' ? 'waiting_approval' : 'waiting_question')
+  const card = (handle: string, outcome?: string) => ({
+    ...row, id: 'card-' + handle, sessionId, createdAt: 1, approvalId: handle, frameRpcId: handle,
+    toolName: prefix + handle, questions: [{ question: prefix + handle }], ...('callId' in row ? { callId: handle } : {}), outcome,
+  })
+  const [first, second] = [prefix + 'first', prefix + 'second']
+  try {
+    await phone.connect([item('first')])
+    await phone.show(card('first'))
+    await phone.connect()
+    expect(phone.announced()).toEqual([first])
+    // Without the inbox, the phone still notices a new request and its own answer.
+    await phone.show(card('first'), card('second'))
+    expect(phone.announced()).toEqual([first, second])
+    await phone.connect([item('first'), item('second')])
+    await phone.connect()
+    expect(phone.announced()).toEqual([first, second])
+    expect(f.clearAlerts).not.toHaveBeenCalled()
+    await phone.show(card('first', 'cancelled'), card('second', 'cancelled'))
+    expect(f.clearAlerts.mock.calls).toEqual([['host', []]])
+    await phone.connect([])
+    expect(phone.announced()).toEqual([first, second])
+    // The connection is lost before the inbox knows about the answer.
+    await phone.connect([item('third')])
+    await phone.show(card('third', 'cancelled'))
+    expect(f.clearAlerts).toHaveBeenCalledTimes(1)
+    await phone.connect()
+    expect(f.clearAlerts).toHaveBeenCalledTimes(2)
+    // The chat was read again, without a request that is answered.
+    await phone.show(card('fourth'))
+    await phone.show()
+    expect(f.clearAlerts).toHaveBeenCalledTimes(3)
+    expect(phone.announced()).toEqual([first, second, prefix + 'third', prefix + 'fourth'])
+  } finally {
+    phone.stop()
+  }
+})
+
+it.each([
+  ['codex:s', 'codex', 'codex:approval:a', 1],
+  // Harness drops a request that still waits when its event stream is opened again.
+  ['s', 'harness', 'harness:approval:a', 2],
+])('takes a request that the inbox no longer lists for answered (%s, %s)', async (sessionId, backend, id, announcements) => {
+  const phone = startPhone(sessionId, backend)
+  try {
+    await phone.connect([phone.item(id, 'waiting_approval')])
+    // The chat is not open, so the card does not show an answer on the PC.
+    await phone.show({ kind: 'approval', id: 'card', sessionId, approvalId: 'a', frameRpcId: 'a', toolName: id, createdAt: 1 })
+    await phone.connect([])
+    expect(f.clearAlerts.mock.calls).toEqual([['host', []]])
+    await phone.connect()
+    expect(phone.announced()).toEqual(Array(announcements).fill(id))
+  } finally {
+    phone.stop()
+  }
+})
+
+it('announces a finished turn once, whether the inbox or only the phone reports it', async () => {
+  const phone = startPhone('codex:s', 'codex')
+  const done = (minutes = 0) => phone.item('codex:session:codex:s', 'completed_unread', Date.now() + minutes * 60_000)
+  const announced = () => phone.announced().length
+  try {
+    await phone.connect()
+    await phone.turn(false)
+    expect(announced()).toBe(1)
+    // The clock of the PC is a little ahead.
+    await phone.connect([done(0.5)])
+    expect(announced()).toBe(1)
+    await phone.connect([done(5)])
+    expect(announced()).toBe(2)
+    // The phone sees the next turn as well, and then the connection is replaced so quickly that nobody is told.
+    await phone.turn(true)
+    await phone.turn(false)
+    await phone.connect(undefined, { lost: false })
+    expect(announced()).toBe(2)
+    // Turns whose end only the phone can see, also while it still tries to read the inbox.
+    await phone.turn(true)
+    await phone.turn(false)
+    expect(announced()).toBe(3)
+    await phone.turn(true)
+    await phone.connect(undefined, { ms: 2_000 })
+    await phone.turn(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(announced()).toBe(4)
+  } finally {
+    phone.stop()
+  }
+})
+
 it('notifies once for confirmed completion and live questions, respecting foreground and preference', () => {
   vi.useFakeTimers();f.phase='active';f.memory={ready:true,notifications:true,entries:{}}
   const session={sessionId:'s',backend:'codex',nativeId:'n',title:'Task',running:true,updatedAt:1}

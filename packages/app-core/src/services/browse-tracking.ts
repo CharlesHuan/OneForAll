@@ -2,7 +2,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
 import { resolveSessionDisplayTitle } from '../screens/session-title'
 import { AppState, Platform } from 'react-native'
-import { deriveLegacyAttentionItems, useAttentionStore } from '../state/attention-store'
+import { deriveLegacyAttentionItems, isRequestClosed, useAttentionStore } from '../state/attention-store'
 import { useAppStore } from '../state/store'
 import type { AgentBackend } from '../types'
 import { browseKey, browseScope, getHandoffOrigin, useBrowseMemory, updateBrowseEntry, saveBrowseCatalog, browsePreference, flushBrowseMemory } from './browse-memory'
@@ -306,6 +306,9 @@ export function startBrowseTracking(): () => void {
         completedSessionIds,
         handoffOrigins: memory.handoffOrigins?.[scope],
       })
+    } else if (!attentionStore.loading) {
+      // The inbox has listed these turns. They are not new if it cannot be read later.
+      completedSessionIds.clear()
     }
 
     const latestAttention = useAttentionStore.getState()
@@ -360,6 +363,8 @@ export function startBrowseTracking(): () => void {
       digest: latestAttention.digest,
       connection: latestAttention.connectionGeneration,
       fallback: !latestAttention.supported,
+      isAnswered: item => state.sessions.some(session => session.sessionId === item.sessionId
+        && isRequestClosed(item.id, session, state.messages[item.sessionId])),
       shouldNotifyItem: item => {
         if (item.workspaceId && memory.mutedProjects?.includes(JSON.stringify([device.deviceId, item.workspaceId]))) return false
         return latestAttention.supported || (item.mode === 'agent' && watchedSessions.has(item.sessionId))

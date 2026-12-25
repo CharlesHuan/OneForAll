@@ -4,6 +4,7 @@ import { chmod, link, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { acpApprovalItemId, codexApprovalItemId } from '../src/attention-tracker.ts'
 import { loadHostPolicy, setHostPolicy } from '../src/host-policy.ts'
 import { RemoteEngine } from '../src/engine.ts'
 import { generateKeyPair } from '../src/vendor/crypto/index.ts'
@@ -73,6 +74,20 @@ test('concurrent realms start one backend bundle, count host work once and retir
   const close = t.mock.method(engine.backends.acp, 'close')
   await engine.close()
   assert.equal(close.mock.callCount(), 1)
+})
+
+// Without the inbox, the phone lists the requests by itself under the same ids (requestId in its attention-store.ts).
+test('the inbox gives each request the id by which the phone knows it', async t => {
+  const { attention } = (await fixture(t)).first.backends
+  assert.equal(codexApprovalItemId('a'), 'codex:approval:a')
+  assert.equal(acpApprovalItemId('claude', 'a'), 'acp:claude:approval:a')
+  const ask = (event, eventId, request) => attention.handleHarnessEventFrame({ type: 'waterfall', event, eventId, agentId: 's', request })
+  ask('approval/request', 'a', {})
+  ask('user-questions/request', 'q', {})
+  ask('user-questions/request', 'timed', { wait: { callId: 'call' } })
+  assert.deepEqual(attention.list().items.map(({ id }) => id).sort(), [
+    'harness:approval:a', 'harness:question:q', 'harness:question:s:call',
+  ])
 })
 
 test('identical Noise connection IDs on different relays have isolated trust and backend peer keys', async t => {

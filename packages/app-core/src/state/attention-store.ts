@@ -25,7 +25,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
 import { resolveSessionDisplayTitle } from '../screens/session-title'
 import type { BotObject, BotState } from '../services/bot-catalog'
-import type { ChatItem, RemoteDevice, RemoteSession, WorkspaceView } from '../types'
+import type { ApprovalActivity, ChatItem, QuestionActivity, RemoteDevice, RemoteSession, WorkspaceView } from '../types'
 import { supportsClientAttention } from '../lib/product-features'
 
 export interface AttentionGroups<T extends AttentionItem = AttentionItem> {
@@ -122,6 +122,8 @@ export interface AttentionStoreState {
   loading: boolean
   inboxOpen: boolean
   localAckedIds: string[]
+  /** Requests that the Host no longer lists. In a chat that is not open, their cards still look as if they wait. */
+  answeredIds: string[]
   cachedByHost: Readonly<Record<string, HostAttentionSnapshot>>
   setInboxOpen: (open: boolean) => void
   attachConnection: (params: AttachAttentionConnectionParams) => Promise<void>
@@ -247,15 +249,34 @@ function mapSessionBackend(backend?: string): { backend: AttentionBackend; acpAd
   return { backend: 'acp', acpAdapter: normalized }
 }
 
-function isPendingChatApproval(session: RemoteSession, item: ChatItem): boolean {
+function isPendingChatApproval(session: RemoteSession, item: ChatItem): item is ApprovalActivity {
   if (item.kind !== 'approval' || item.outcome !== undefined) return false
   return session.backend === 'codex'
     || isAcpManagedBackend(session.backend)
     || item.frameRpcId !== undefined
 }
 
-function isPendingChatQuestion(item: ChatItem): boolean {
+function isPendingChatQuestion(item: ChatItem): item is QuestionActivity {
   return item.kind === 'question' && item.outcome === undefined && item.questionState !== 'continued'
+}
+
+/**
+ * The id which the inbox of the Host has for this request. The phone lists it by itself while the inbox
+ * cannot be read, and with another id the same request would be announced again.
+ */
+function requestId(session: RemoteSession, item: ApprovalActivity | QuestionActivity): string {
+  const handle = item.kind === 'approval' ? item.approvalId : item.frameRpcId ?? item.id
+  const id = session.backend === 'codex' ? `codex:approval:${handle}`
+    : isAcpManagedBackend(session.backend) ? `acp:${session.backend}:approval:${handle}`
+      : item.kind === 'question' && item.callId !== undefined ? `harness:question:${session.sessionId}:${item.callId}`
+        : `harness:${item.kind}:${handle}`
+  return id.slice(0, 256)
+}
+
+/** The chat on this phone shows that this request is answered or expired. */
+export function isRequestClosed(id: string, session: RemoteSession, items: readonly ChatItem[] = []): boolean {
+  return items.some(item => (item.kind === 'approval' || item.kind === 'question')
+    && item.outcome !== undefined && requestId(session, item) === id)
 }
 
 function latestAssistantSnippet(items: readonly ChatItem[]): string | undefined {
@@ -764,54 +785,42 @@ export function deriveLegacyAttentionItems(sources: LegacyAttentionSources): Att
       ? session.updatedAt
       : now
 
-    const pendingQuestion = sessionMessages.find(isPendingChatQuestion)
-    const pendingApproval = sessionMessages.find(item => isPendingChatApproval(session, item))
-    const active = Boolean(lifecycle?.running ?? session.running)
-
-    let status: AttentionStatus | undefined
-    let itemId = `legacy:${mapped.backend}:${session.sessionId}`
-    let summary: string | undefined
-
-    if (pendingQuestion !== undefined && pendingQuestion.kind === 'question') {
-      status = 'waiting_question'
-      itemId = `legacy:question:${session.sessionId}:${pendingQuestion.id}`
-      summary = trimSnippet(pendingQuestion.questions?.[0]?.question, MAX_ATTENTION_SUMMARY_CHARS)
-    } else if (pendingApproval !== undefined && pendingApproval.kind === 'approval') {
-      status = 'waiting_approval'
-      itemId = `legacy:approval:${session.sessionId}:${pendingApproval.id}`
-      summary = trimSnippet(pendingApproval.reason ?? pendingApproval.toolName, MAX_ATTENTION_SUMMARY_CHARS)
-    } else if (active) {
-      status = 'running'
-      itemId = `legacy:running:${session.sessionId}`
-      summary = latestAssistantSnippet(sessionMessages) ?? botSummary
-    } else if (lifecycle?.finished === 'failed') {
-      itemId = `legacy:failed:${session.sessionId}`
-      if (!acked.has(itemId)) {
-        status = 'failed_unread'
-        summary = latestAssistantSnippet(sessionMessages) ?? botSummary
-      }
-    } else if (lifecycle?.finished === 'completed' || completedSessionIds.has(session.sessionId)) {
-      itemId = `legacy:completed:${session.sessionId}`
-      if (!acked.has(itemId)) {
-        status = 'completed_unread'
-        summary = latestAssistantSnippet(sessionMessages) ?? botSummary
-      }
+    const add = (id: string, status: AttentionStatus, summary: string | undefined): void => {
+      itemsById.set(id, {
+        id,
+        backend: mapped.backend,
+        ...(mapped.acpAdapter !== undefined ? { acpAdapter: mapped.acpAdapter } : {}),
+        mode,
+        ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
+        ...(workspace?.title ? { workspaceLabel: workspace.title.slice(0, MAX_ATTENTION_TITLE_CHARS) } : {}),
+        sessionId: session.sessionId,
+        sessionTitle: title,
+        status,
+        ...(summary !== undefined ? { summary } : {}),
+        updatedAt,
+      })
     }
 
-    if (status === undefined) continue
-    itemsById.set(itemId, {
-      id: itemId,
-      backend: mapped.backend,
-      ...(mapped.acpAdapter !== undefined ? { acpAdapter: mapped.acpAdapter } : {}),
-      mode,
-      ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
-      ...(workspace?.title ? { workspaceLabel: workspace.title.slice(0, MAX_ATTENTION_TITLE_CHARS) } : {}),
-      sessionId: session.sessionId,
-      sessionTitle: title,
-      status,
-      ...(summary !== undefined ? { summary } : {}),
-      updatedAt,
-    })
+    // Every request that waits is an item of its own, as in the inbox of the Host.
+    const requests = sessionMessages.filter((item): item is ApprovalActivity | QuestionActivity =>
+      (isPendingChatQuestion(item) || isPendingChatApproval(session, item)) && !acked.has(requestId(session, item)))
+    for (const item of requests) {
+      const text = item.kind === 'question' ? item.questions?.[0]?.question : item.reason ?? item.toolName
+      add(requestId(session, item), item.kind === 'question' ? 'waiting_question' : 'waiting_approval',
+        trimSnippet(text, MAX_ATTENTION_SUMMARY_CHARS))
+    }
+    if (requests.length > 0) continue
+
+    const summary = () => latestAssistantSnippet(sessionMessages) ?? botSummary
+    if (lifecycle?.running ?? session.running) {
+      add(`legacy:running:${session.sessionId}`, 'running', summary())
+    } else if (lifecycle?.finished === 'failed') {
+      const id = `legacy:failed:${session.sessionId}`
+      if (!acked.has(id)) add(id, 'failed_unread', summary())
+    } else if (lifecycle?.finished === 'completed' || completedSessionIds.has(session.sessionId)) {
+      const id = `legacy:completed:${session.sessionId}`
+      if (!acked.has(id)) add(id, 'completed_unread', summary())
+    }
   }
 
   const items = [...itemsById.values()].sort(compareAttentionItems)
@@ -865,6 +874,17 @@ function withHostCache(
   return Object.fromEntries(entries.slice(0, MAX_CACHED_HOSTS))
 }
 
+/**
+ * Adds the requests that the Host listed before and lists no longer. Those of Harness disappear
+ * for a moment when its event stream is opened again, so they may still wait.
+ */
+function withAnswered(state: AttentionStoreState, hostId: string, items: readonly AttentionItem[]): string[] {
+  const listed = new Set(items.map(({ id }) => id))
+  const answered = (state.cachedByHost[hostId]?.items ?? []).filter(({ id, status, backend }) =>
+    (status === 'waiting_approval' || status === 'waiting_question') && backend !== 'harness' && !listed.has(id))
+  return answered.length === 0 ? state.answeredIds : [...state.answeredIds, ...answered.map(({ id }) => id)]
+}
+
 export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
   hostId: undefined,
   connectionGeneration: 0,
@@ -875,6 +895,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
   loading: false,
   inboxOpen: false,
   localAckedIds: [],
+  answeredIds: [],
   cachedByHost: {},
 
   setInboxOpen(open: boolean) {
@@ -937,6 +958,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
                   items: cleanItems,
                   supported: true,
                   loading: false,
+                  answeredIds: withAnswered(current, hostId, cleanItems),
                   cachedByHost: withHostCache(current.cachedByHost, {
                     hostId,
                     items: cleanItems,
@@ -980,6 +1002,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
           items: cleanInitialItems,
           supported: true,
           loading: false,
+          answeredIds: withAnswered(current, hostId, cleanInitialItems),
           cachedByHost: withHostCache(current.cachedByHost, {
             hostId,
             items: cleanInitialItems,
@@ -1028,7 +1051,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
   syncLegacyFallback(sources: LegacyAttentionSources) {
     const state = get()
     if (state.supported || state.loading) return
-    const ackedSet = new Set<string>(state.localAckedIds)
+    const ackedSet = new Set<string>([...state.localAckedIds, ...state.answeredIds])
     if (sources.ackedIds !== undefined) {
       for (const id of sources.ackedIds) ackedSet.add(id)
     }
@@ -1167,6 +1190,7 @@ export const useAttentionStore = create<AttentionStoreState>((set, get) => ({
       loading: false,
       inboxOpen: false,
       localAckedIds: [],
+      answeredIds: [],
       cachedByHost: {},
     })
   },

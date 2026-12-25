@@ -36,9 +36,10 @@ class RemoteForegroundServiceModule(
     tag: String,
     title: String,
     body: String,
+    silent: Boolean,
   ) {
     try {
-      RemoteForegroundService.notifyAttention(context, hostId, deepLinkUrl, tag, title, body)
+      RemoteForegroundService.notifyAttention(context, hostId, deepLinkUrl, tag, title, body, silent)
     } catch (e: Throwable) {
       Log.w("RemoteForegroundService", "notifyAttention failed: ${e.javaClass.simpleName}")
     }

@@ -489,6 +489,34 @@ describe('attentionStore', () => {
   })
 })
 
+describe('legacy attention requests', () => {
+  it('lists every request that waits, with the id of the inbox', () => {
+    const card = { createdAt: 1, toolName: 'shell', questions: [] }
+    const derived = (sessionId: string, backend: string, cards: object[], ackedIds: string[] = []) => deriveLegacyAttentionItems({
+      sessions: [{ sessionId, backend: backend as never, title: 'Chat', running: true, blank: false, updatedAt: 1 }],
+      messages: { [sessionId]: cards.map((row, index) => ({ ...card, id: 'card-' + index, sessionId, ...row }) as never) },
+      ackedIds,
+    }).map(item => [item.status, item.id]).sort()
+    const two = [
+      { kind: 'approval', approvalId: 'a' }, { kind: 'approval', approvalId: 'b' }, { kind: 'approval', approvalId: 'c', outcome: 'rejected' },
+    ]
+    expect(derived('codex:s', 'codex', two)).toEqual([['waiting_approval', 'codex:approval:a'], ['waiting_approval', 'codex:approval:b']])
+    // The Host said before that the first one is answered.
+    expect(derived('codex:s', 'codex', two, ['codex:approval:a'])).toEqual([['waiting_approval', 'codex:approval:b']])
+    expect(derived('codex:s', 'codex', two, ['codex:approval:a', 'codex:approval:b'])).toEqual([['running', 'legacy:running:codex:s']])
+    expect(derived('claude:s', 'claude', [{ kind: 'approval', approvalId: 'a' }, { kind: 'question', frameRpcId: 'q' }])).toEqual([
+      ['waiting_approval', 'acp:claude:approval:a'], ['waiting_question', 'acp:claude:approval:q'],
+    ])
+    expect(derived('s', 'harness', [
+      { kind: 'approval', approvalId: 'a', frameRpcId: 'a' },
+      { kind: 'question', frameRpcId: 'q' },
+      { kind: 'question', frameRpcId: 'timed', callId: 'call', questionState: 'open' },
+    ])).toEqual([
+      ['waiting_approval', 'harness:approval:a'], ['waiting_question', 'harness:question:q'], ['waiting_question', 'harness:question:s:call'],
+    ])
+  })
+})
+
 describe('legacy attention display titles', () => {
   it('never surfaces a bare session id for DS-Bot, ACP (<backend>:<nativeId> / acp:<backend>:<nativeId>), or truncated long ids', async () => {
     const longId = `session-${'a'.repeat(200)}`
@@ -864,6 +892,73 @@ describe('live-surface unified bridge', () => {
     expect(lose({ hostId: undefined })).toEqual({ announced: [], shown: ['pc:b'] })
     expect(inbox([approval], { hostId: 'laptop' })).toEqual({ announced: ['laptop:a'], shown: ['laptop:a', 'pc:b'] })
     expect(inbox([])).toEqual({ announced: [], shown: ['pc:b'] })
+    void controller.dispose()
+  })
+
+  it('names a request in the notification of its chat until it is answered', () => {
+    const shade = new Map<string, string>()
+    let sounds: string[] = []
+    const controller = createLiveSurfaceController({
+      foreground: {
+        notifyTask: vi.fn(),
+        notifyAttention(_host, _link, tag, _title, body, silent) {
+          const text = body.split(' · ').at(-1)!
+          if (!silent) sounds.push(text)
+          if (!silent || shade.has(tag)) shade.set(tag, text)
+        },
+        async clearAttentionAlerts(_host, keepTags) {
+          for (const tag of shade.keys()) if (!keepTags.includes(tag)) shade.delete(tag)
+        },
+        updateLiveTask: async () => undefined,
+        clearLiveTask: async () => undefined,
+      },
+      getReactNative: () => ({ Platform: { OS: 'android' } }),
+    })
+    /** What sounds, and which notifications are visible afterwards. */
+    const inbox = (items: AttentionItem[], extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      sounds = []
+      void controller.sync({
+        hostId: 'pc', connected: true, connection: 1, items, digest: null, appState: 'background', notificationsEnabled: true, ...extra,
+      })
+      return [sounds, [...shade.values()]]
+    }
+    const request = (id: string, sessionId = 's') =>
+      makeItem({ id, sessionId, status: 'waiting_approval', summary: id, updatedAt: id.charCodeAt(0) })
+    const [a, b, c, other] = [request('A'), request('B'), request('C'), request('D', 'other')]
+    const result = makeItem({ id: 'turn', sessionId: 's', status: 'failed_unread', summary: 'result' })
+
+    expect(inbox([a])).toEqual([['A'], ['A']])
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    // B is answered and A still waits. That is no news, so there is no sound.
+    expect(inbox([a])).toEqual([[], ['A']])
+    expect(inbox([a, other])).toEqual([['D'], ['A', 'D']])
+    expect(inbox([other])).toEqual([[], ['D']])
+    expect(inbox([])).toEqual([[], []])
+
+    // Two at once make one sound, and the second one follows when the first is answered.
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    expect(inbox([a])).toEqual([[], ['A']])
+    // The answer and the next request arrive together.
+    expect(inbox([c])).toEqual([['C'], ['C']])
+
+    // A request also comes back after a result, but a result that may have been read does not come back.
+    expect(inbox([c, result])).toEqual([['result'], ['result']])
+    expect(inbox([c])).toEqual([[], ['C']])
+    expect(inbox([result])).toEqual([['result'], ['result']])
+    expect(inbox([a, result])).toEqual([['A'], ['A']])
+    expect(inbox([result])).toEqual([[], []])
+
+    // Nor does anything that the user dismissed or saw in the open chat.
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    shade.clear()
+    expect(inbox([a])).toEqual([[], []])
+    expect(inbox([c], { appState: 'active', activeSessionId: 's' })).toEqual([[], []])
+    expect(inbox([a, c])).toEqual([['A'], ['A']])
+    expect(inbox([c])).toEqual([[], []])
+
+    // Nobody would withdraw the notification of a request after a change to another Host.
+    expect(inbox([a, result])).toEqual([['A'], ['A']])
+    expect(inbox([], { hostId: 'laptop' })).toEqual([[], []])
     void controller.dispose()
   })
 
