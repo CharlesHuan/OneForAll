@@ -4,10 +4,14 @@ import type { HostAttentionOverview } from '../src/state/attention-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createRemoteAttentionClient,
+  RemoteClientCore,
   type AttentionRpcTransport,
 } from '@dsh-remote/client-core'
 import {
   MAX_ATTENTION_TITLE_CHARS,
+  createRpcResponse,
+  decodeMessage,
+  encodeMessage,
   type AttentionDigest,
   type AttentionFollowEvent,
   type AttentionItem,
@@ -29,6 +33,7 @@ import {
   createLiveSurfaceController,
   syncPushTokensIfSupported,
   type LiveSurfaceForegroundBridge,
+  type LiveSurfaceSnapshot,
 } from '../src/services/live-surface'
 import {
   deriveAttentionDigest,
@@ -270,6 +275,47 @@ describe('cross-host presence attentionDigest parsing and reconciliation', () =>
   })
 })
 
+describe('clock of the Host', () => {
+  it('follows the quickest answer and notices when a clock is set', async () => {
+    vi.useFakeTimers()
+    try {
+      let ahead = 300_000
+      let delay = 0
+      let receive = (_data: Uint8Array) => {}
+      const wait = () => new Promise(resolve => setTimeout(resolve, delay))
+      const core = new RemoteClientCore({
+        async connect() {}, async close() {}, getStats: () => ({ mode: 'Relay', connected: true }),
+        onMessage(handler) { receive = handler; return () => {} },
+        async send(data) {
+          await wait()
+          const answer = encodeMessage({ ...createRpcResponse(decodeMessage(data).id, {}), timestamp: Date.now() + ahead })
+          await wait()
+          receive(answer)
+        },
+      })
+      /** By how much the phone overrates the clock of the Host after an answer that needed `ms` in each direction. */
+      const ask = async (ms: number) => {
+        delay = ms
+        const answer = core.rpc('attention.list', {})
+        await vi.advanceTimersByTimeAsync(2 * ms)
+        await answer
+        return core.hostNow()! - Date.now() - ahead
+      }
+      await core.connect()
+      expect(core.hostNow()).toBeUndefined()
+      expect(await ask(300)).toBe(300)
+      expect(await ask(50)).toBe(50)
+      expect(await ask(2_000)).toBe(50)
+      ahead += 3_600_000
+      expect(await ask(80)).toBe(80)
+      ahead -= 7_200_000
+      expect(await ask(100)).toBe(100)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('attentionStore', () => {
   it('follows Noise stream events, rejects stale connection generations, and acks unread items', async () => {
     const fake1 = createFakeAttentionTransport()
@@ -485,6 +531,34 @@ describe('attentionStore', () => {
       totalUrgent: 3,
       totalActive: 6,
     })
+  })
+})
+
+describe('legacy attention requests', () => {
+  it('lists every request that waits, with the id of the inbox', () => {
+    const card = { createdAt: 1, toolName: 'shell', questions: [] }
+    const derived = (sessionId: string, backend: string, cards: object[], ackedIds: string[] = []) => deriveLegacyAttentionItems({
+      sessions: [{ sessionId, backend: backend as never, title: 'Chat', running: true, blank: false, updatedAt: 1 }],
+      messages: { [sessionId]: cards.map((row, index) => ({ ...card, id: 'card-' + index, sessionId, ...row }) as never) },
+      ackedIds,
+    }).map(item => [item.status, item.id]).sort()
+    const two = [
+      { kind: 'approval', approvalId: 'a' }, { kind: 'approval', approvalId: 'b' }, { kind: 'approval', approvalId: 'c', outcome: 'rejected' },
+    ]
+    expect(derived('codex:s', 'codex', two)).toEqual([['waiting_approval', 'codex:approval:a'], ['waiting_approval', 'codex:approval:b']])
+    // The Host said before that the first one is answered.
+    expect(derived('codex:s', 'codex', two, ['codex:approval:a'])).toEqual([['waiting_approval', 'codex:approval:b']])
+    expect(derived('codex:s', 'codex', two, ['codex:approval:a', 'codex:approval:b'])).toEqual([['running', 'legacy:running:codex:s']])
+    expect(derived('claude:s', 'claude', [{ kind: 'approval', approvalId: 'a' }, { kind: 'question', frameRpcId: 'q' }])).toEqual([
+      ['waiting_approval', 'acp:claude:approval:a'], ['waiting_question', 'acp:claude:approval:q'],
+    ])
+    expect(derived('s', 'harness', [
+      { kind: 'approval', approvalId: 'a', frameRpcId: 'a' },
+      { kind: 'question', frameRpcId: 'q' },
+      { kind: 'question', frameRpcId: 'timed', callId: 'call', questionState: 'open' },
+    ])).toEqual([
+      ['waiting_approval', 'harness:approval:a'], ['waiting_question', 'harness:question:q'], ['waiting_question', 'harness:question:s:call'],
+    ])
   })
 })
 
@@ -772,7 +846,7 @@ describe('live-surface unified bridge', () => {
     })
 
     expect(foreground.clearAttentionAlerts).toHaveBeenCalledTimes(1)
-    expect(foreground.clearAttentionAlerts).toHaveBeenCalledWith('host-1')
+    expect(foreground.clearAttentionAlerts).toHaveBeenCalledWith('host-1', [])
     expect(foreground.clearLiveTask).toHaveBeenCalledTimes(1)
     expect(foreground.updateLiveTaskV2).toHaveBeenCalledTimes(1)
 
@@ -798,6 +872,139 @@ describe('live-surface unified bridge', () => {
     expect(foreground.notifyAttention).toHaveBeenCalledTimes(1)
 
     await controller.dispose()
+  })
+
+  it('keeps alerts over a lost connection and announces only what happened meanwhile', () => {
+    const shade = new Set<string>()
+    let announced: string[] = []
+    const controller = createLiveSurfaceController({
+      foreground: {
+        notifyTask: vi.fn(),
+        notifyAttention: (_host, _link, tag) => { announced.push(tag); shade.add(tag) },
+        async clearAttentionAlerts(hostId, keepTags) {
+          for (const tag of shade) if (tag.startsWith(`attention:${hostId}:`) && !keepTags.includes(tag)) shade.delete(tag)
+        },
+        // The notification of the running task is slow. The alerts do not wait for it.
+        updateLiveTask: () => new Promise(() => undefined),
+        clearLiveTask: () => new Promise(() => undefined),
+      },
+      getReactNative: () => ({ Platform: { OS: 'android' } }),
+    })
+    let connection = 1
+    const inbox = (items: AttentionItem[], extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      announced = []
+      void controller.sync({
+        hostId: 'pc', connected: true, connection, items, digest: null, appState: 'background', notificationsEnabled: true, ...extra,
+      })
+      const short = (tags: Iterable<string>) => [...tags].map(tag => tag.replace('attention:', '')).sort()
+      return { announced: short(announced), shown: short(shade) }
+    }
+    const lose = (extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      connection += 1
+      return inbox([], { connected: false, ...extra })
+    }
+    const approval = makeItem({ id: 'approval', sessionId: 'a', status: 'waiting_approval', updatedAt: 5 })
+    const done = makeItem({ id: 'session', sessionId: 'b', status: 'completed_unread', updatedAt: 5 })
+    const both = ['pc:a', 'pc:b']
+    expect(inbox([approval, done])).toEqual({ announced: both, shown: both })
+
+    expect(lose()).toEqual({ announced: [], shown: both })
+    // The Host changes the time of an approval when its phone is gone. It is still the same approval.
+    expect(inbox([{ ...approval, updatedAt: 6 }, done])).toEqual({ announced: [], shown: both })
+    // With a live connection the inbox itself reports each turn, a new title is none.
+    expect(inbox([approval, { ...done, updatedAt: 7 }])).toEqual({ announced: [], shown: both })
+    // The connection was replaced so quickly that nobody was told about the loss.
+    connection += 1
+    expect(inbox([approval, { ...done, updatedAt: 9 }])).toEqual({ announced: ['pc:b'], shown: both })
+
+    // Only the answered approval disappears, although another one waits.
+    lose()
+    const seen = { ...done, updatedAt: 9 }
+    const next = makeItem({ id: 'next', sessionId: 'c', status: 'waiting_approval', updatedAt: 10 })
+    expect(inbox([seen, next])).toEqual({ announced: ['pc:c'], shown: ['pc:b', 'pc:c'] })
+    // The inbox cannot be read. What the phone finds out by itself does not replace it.
+    lose()
+    expect(inbox([], { fallback: true })).toEqual({ announced: [], shown: ['pc:b', 'pc:c'] })
+    expect(inbox([seen])).toEqual({ announced: [], shown: ['pc:b'] })
+
+    // An approval that was only visible in its open chat is announced once the chat is no longer visible.
+    expect(inbox([seen, next], { appState: 'active', activeSessionId: 'c' })).toEqual({ announced: [], shown: ['pc:b'] })
+    lose()
+    expect(inbox([seen, next], { activeSessionId: 'c' })).toEqual({ announced: ['pc:c'], shown: ['pc:b', 'pc:c'] })
+
+    // Without the Host nobody would withdraw the alert of an approval any more.
+    lose()
+    expect(lose({ hostId: undefined })).toEqual({ announced: [], shown: ['pc:b'] })
+    expect(inbox([approval], { hostId: 'laptop' })).toEqual({ announced: ['laptop:a'], shown: ['laptop:a', 'pc:b'] })
+    expect(inbox([])).toEqual({ announced: [], shown: ['pc:b'] })
+    void controller.dispose()
+  })
+
+  it('names a request in the notification of its chat until it is answered', () => {
+    const shade = new Map<string, string>()
+    let sounds: string[] = []
+    const controller = createLiveSurfaceController({
+      foreground: {
+        notifyTask: vi.fn(),
+        notifyAttention(_host, _link, tag, _title, body, silent) {
+          const text = body.split(' · ').at(-1)!
+          if (!silent) sounds.push(text)
+          if (!silent || shade.has(tag)) shade.set(tag, text)
+        },
+        async clearAttentionAlerts(_host, keepTags) {
+          for (const tag of shade.keys()) if (!keepTags.includes(tag)) shade.delete(tag)
+        },
+        updateLiveTask: async () => undefined,
+        clearLiveTask: async () => undefined,
+      },
+      getReactNative: () => ({ Platform: { OS: 'android' } }),
+    })
+    /** What sounds, and which notifications are visible afterwards. */
+    const inbox = (items: AttentionItem[], extra: Partial<LiveSurfaceSnapshot> = {}) => {
+      sounds = []
+      void controller.sync({
+        hostId: 'pc', connected: true, connection: 1, items, digest: null, appState: 'background', notificationsEnabled: true, ...extra,
+      })
+      return [sounds, [...shade.values()]]
+    }
+    const request = (id: string, sessionId = 's') =>
+      makeItem({ id, sessionId, status: 'waiting_approval', summary: id, updatedAt: id.charCodeAt(0) })
+    const [a, b, c, other] = [request('A'), request('B'), request('C'), request('D', 'other')]
+    const result = makeItem({ id: 'turn', sessionId: 's', status: 'failed_unread', summary: 'result' })
+
+    expect(inbox([a])).toEqual([['A'], ['A']])
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    // B is answered and A still waits. That is no news, so there is no sound.
+    expect(inbox([a])).toEqual([[], ['A']])
+    expect(inbox([a, other])).toEqual([['D'], ['A', 'D']])
+    expect(inbox([other])).toEqual([[], ['D']])
+    expect(inbox([])).toEqual([[], []])
+
+    // Two at once make one sound, and the second one follows when the first is answered.
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    expect(inbox([a])).toEqual([[], ['A']])
+    // The answer and the next request arrive together.
+    expect(inbox([c])).toEqual([['C'], ['C']])
+
+    // A request also comes back after a result, but a result that may have been read does not come back.
+    expect(inbox([c, result])).toEqual([['result'], ['result']])
+    expect(inbox([c])).toEqual([[], ['C']])
+    expect(inbox([result])).toEqual([['result'], ['result']])
+    expect(inbox([a, result])).toEqual([['A'], ['A']])
+    expect(inbox([result])).toEqual([[], []])
+
+    // Nor does anything that the user dismissed or saw in the open chat.
+    expect(inbox([a, b])).toEqual([['B'], ['B']])
+    shade.clear()
+    expect(inbox([a])).toEqual([[], []])
+    expect(inbox([c], { appState: 'active', activeSessionId: 's' })).toEqual([[], []])
+    expect(inbox([a, c])).toEqual([['A'], ['A']])
+    expect(inbox([c])).toEqual([[], []])
+
+    // Nobody would withdraw the notification of a request after a change to another Host.
+    expect(inbox([a, result])).toEqual([['A'], ['A']])
+    expect(inbox([], { hostId: 'laptop' })).toEqual([[], []])
+    void controller.dispose()
   })
 
   it('guards iOS Live Activity safely when native module is absent and invokes it when linked', async () => {

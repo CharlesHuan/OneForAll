@@ -8,7 +8,9 @@ import json
 import secrets
 import ssl
 import tempfile
+import time
 import unittest
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -279,7 +281,8 @@ class TestRemoteControl(unittest.TestCase):
         route, = self.hub.remote.list_routes()
         self.assertEqual((route["id"], route["endpoint"], route["allow_http"]), ("primary", url, False))
 
-    def test_node_admin_to_loopback_relay_and_worker_mailbox(self):
+    def start_node(self) -> tuple[Path, int, str]:
+        """Pair a second relay with this Hub. It has its own directory and database."""
         from relay import node_update
         from relay.config import RelayConfig
         from relay.db import Database
@@ -296,11 +299,17 @@ class TestRemoteControl(unittest.TestCase):
         relay = RemoteRelayServer(cfg, store)
         self.addCleanup(relay.stop)
         port = relay.start(0)
-        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
-        self.hub.remote.upsert_route(name="Main", endpoint="https://main.example.org")
         pair = self.web_post("nodes/pair", {"endpoint": f"http://127.0.0.1:{port}", "name": "Branch",
                                             "code": create_pair_code(store)})
-        args = {"realm_id": pair["realm_id"]}
+        return root, port, pair["realm_id"]
+
+    def test_node_admin_to_loopback_relay_and_worker_mailbox(self):
+        from relay import node_update
+
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        self.hub.remote.upsert_route(name="Main", endpoint="https://main.example.org")
+        root, _, realm = self.start_node()
+        args = {"realm_id": realm}
         info = self.web_post("nodes/check", args)["update"]
         self.assertEqual((info["version"], info["state"]), (node_update.__version__, "disabled"))
         (root / "inbox").mkdir()
@@ -451,6 +460,219 @@ class TestRemoteControl(unittest.TestCase):
             self.assertFalse(code in json.dumps(payload))
         for file in self.hub.db.path.parent.glob("eva_hub.db*"):
             self.assertFalse(code.encode() in file.read_bytes())
+
+    def start_relay(self) -> int:
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        port = self.server.start_relay(0)
+        self.hub.remote.upsert_route(name="Main", endpoint=f"http://127.0.0.1:{port}")
+        return port
+
+    def decide(self, ident: str, action: str, **options) -> dict:
+        rev = next(device["rev"] for device in self.hub.devices.list_devices() if device["id"] == ident)
+        return self.hub.devices.decide_device(device_id=ident, rev=rev, action=action, **options)
+
+    def enroll(self, name: str, machine_id: str) -> tuple[dict, dict]:
+        """Ask for access like the Windows client, with a new token, and get approved."""
+        token = secrets.token_urlsafe(32)
+        ident = self.hub.devices.apply_device(name=name, token_hash=sha256_hex(token), ip="127.0.0.1",
+                                              machine_id=machine_id)["id"]
+        return self.decide(ident, "approve", scopes={"remote_control": True}), {"Authorization": "Bearer " + token}
+
+    def next_code(self, headers: dict | None = None) -> str:
+        """The code of the next poll, once the pause between two automatic codes is over."""
+        with self.hub.db.transaction() as conn:
+            conn.execute("UPDATE remote_provisions SET created_at=created_at-60")
+        provisions = self.request(self.mcp, "/api/remote/config", {}, headers or self.bearer)["provisions"]
+        return provisions[0]["register_code"] if provisions else ""
+
+    def test_password_change_authorizes_managed_computers_again(self) -> None:
+        self.toggle(True)
+        port = self.start_relay()
+        host = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host", "identityKey": "a" * 42 + "A",
+                "platform": "win32", "name": "Office", "clientVersion": "1.0"}
+        path = "/api/v1/devices/register-with-code"
+        pair = self.request(port, path, {"v": 1, "code": self.next_code(), "device": host})
+        self.assertFalse(self.next_code())
+        for account in ("mobile", "renamed"):
+            with self.subTest(account=account):
+                self.web_post("relay/account", {"account": account, "password": secrets.token_urlsafe(25)})
+                refresh = {"deviceId": host["deviceId"], "refreshToken": pair["refreshToken"]}
+                self.request(port, "/api/v1/auth/refresh", refresh, status=401 if account == "mobile" else 404)
+                pair = self.request(port, path, {"v": 1, "code": self.next_code(), "device": host})
+                self.assertFalse(self.next_code())
+
+    def test_computer_returns_after_revocation_but_never_as_another_one(self) -> None:
+        self.toggle(True)
+        port = self.start_relay()
+        host = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host", "identityKey": "a" * 42 + "A",
+                "platform": "win32", "name": "Office", "clientVersion": "1.0"}
+        path = "/api/v1/devices/register-with-code"
+
+        def register(bearer, status=200):
+            self.request(port, path, {"v": 1, "code": self.next_code(bearer), "device": host}, status=status)
+        office, bearer = self.enroll("Office", "a" * 64)
+        _, other = self.enroll("Other-PC", "b" * 64)
+        register(bearer)
+        # The computer is only paused. Another approved one must not continue its registration.
+        self.decide(office["id"], "pause")
+        register(other, status=403)
+        self.decide(office["id"], "resume")
+        register(bearer)
+        # Revoked and enrolled again: a new Hub identity, but still the same computer.
+        self.decide(office["id"], "revoke")
+        register(other, status=403)
+        office, bearer = self.enroll("Renamed", "a" * 64)
+        register(bearer)
+        # A token that the administrator created does not say which computer uses it.
+        self.decide(office["id"], "revoke")
+        fresh = self.hub.devices.provision_device(name="Any-PC", scopes={"remote_control": True})
+        register({"Authorization": "Bearer " + fresh["token"]})
+        with self.hub.db.connect() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute("SELECT hub_device_id,revoked FROM relay_devices")],
+                             [(fresh["device"]["id"], 0)])
+
+    def test_node_continues_the_registration_of_the_same_computer(self) -> None:
+        from relay.db import Database
+
+        port = self.start_relay()
+        root, node_port, realm = self.start_node()
+        host = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host", "identityKey": "a" * 42 + "A",
+                "platform": "win32", "name": "Office", "clientVersion": "1.0"}
+        path = "/api/v1/devices/register-with-code"
+
+        def register(name, machine_id, device, on_node, status=200):
+            enrolled, bearer = self.enroll(name, machine_id)
+            self.hub.remote.report_heartbeat(enrolled, {"installed": True, "remote_version": "2.0.13"})
+            self.request(port, path, {"v": 1, "code": self.next_code(bearer), "device": device})
+            self.web_post("nodes/sync", {"realm_id": realm})
+            self.request(node_port, path, {"v": 1, "code": self.next_code(bearer), "device": on_node}, status=status)
+            return enrolled["id"]
+        register("Office", "a" * 64, host, host)
+        # Enrolled again, once instead of the former enrollment and once after its revocation.
+        self.decide(register("Office", "a" * 64, host, host), "revoke")
+        office = register("Office", "a" * 64, host, host)
+        # Another computer has its own registration and cannot continue the one of a paused computer.
+        self.decide(office, "pause")
+        stranger = {**host, "deviceId": "0e2c2f0c-7a45-4a7c-9a3a-0a4a5b1f4f6e", "identityKey": "b" * 42 + "A"}
+        register("Other-PC", "b" * 64, stranger, host, status=403)
+        # It also returns if hundreds of other computers were suspended after it.
+        self.decide(office, "revoke")
+        self.web_post("nodes/sync", {"realm_id": realm})
+        with Database(root / "node").transaction() as conn:
+            row = dict(conn.execute("SELECT * FROM relay_devices WHERE device_id=?", (host["deviceId"],)).fetchone())
+            self.assertEqual(row["revoked"], 2)
+            row["last_seen_at"] += 60_000
+            for _ in range(300):
+                row["device_id"] = str(uuid.uuid4())
+                conn.execute(f"INSERT INTO relay_devices VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+        register("Office", "a" * 64, host, host)
+
+    def test_node_registration_with_a_lost_reply_is_repeated_within_minutes(self) -> None:
+        port = self.start_relay()
+        _, node_port, realm = self.start_node()
+        path = "/api/v1/devices/register-with-code"
+        start = time.time()
+        clock = self.enterContext(patch("time.time", return_value=start))
+        clock_ns = self.enterContext(patch("time.time_ns", return_value=round(start * 1e9)))
+
+        def after(seconds):
+            clock.return_value, clock_ns.return_value = start + seconds, round((start + seconds) * 1e9)
+
+        def offered(bearer):
+            # The Hub asks the node in the background, so the code comes with one of the next polls.
+            deadline = time.monotonic() + 5
+            while not (code := self.next_code(bearer)):
+                self.assertLess(time.monotonic(), deadline, "The computer did not get a code")
+                time.sleep(0.02)
+            return code
+
+        def join(name, machine_id):
+            enrolled, bearer = self.enroll(name, machine_id)
+            self.hub.remote.report_heartbeat(enrolled, {"installed": True, "remote_version": "2.0.13"})
+            host = {"deviceId": str(uuid.uuid4()), "role": "host", "identityKey": secrets.token_urlsafe(32),
+                    "platform": "win32", "name": name, "clientVersion": "1.0"}
+            pair = self.request(port, path, {"v": 1, "code": self.next_code(bearer), "device": host})
+            self.request(port, "/api/v1/auth/refresh", {k: {**host, **pair}[k] for k in ("deviceId", "refreshToken")})
+            return enrolled["id"], bearer, host
+
+        def register(bearer, host):
+            return self.request(node_port, path, {"v": 1, "code": offered(bearer), "device": host})
+
+        def state(ident):
+            with self.hub.db.connect() as conn:
+                confirmed, retry_at = conn.execute("SELECT confirmed,retry_at FROM remote_node_hosts WHERE device_id=?",
+                                                   (ident,)).fetchone()
+            return confirmed, retry_at and retry_at - int(start)
+
+        # The node registers the first computer, but its reply gets lost. Then a second one joins without trouble.
+        first, first_bearer, first_host = join("First", "a" * 64)
+        register(first_bearer, first_host)
+        after(45)
+        second, second_bearer, second_host = join("Second", "b" * 64)
+        pair = register(second_bearer, second_host)
+        self.request(node_port, "/api/v1/auth/refresh",
+                     {"deviceId": second_host["deviceId"], "refreshToken": pair["refreshToken"]})
+        self.assertEqual(state(first), (0, 165))
+        # Asking again and again does not put it off, and the code that nobody needs any more changes nothing.
+        after(119)
+        self.web_post("nodes/sync", {"realm_id": realm})
+        self.assertEqual((state(first), state(second)), ((0, 165), (1, 0)))
+        after(166)
+        register(first_bearer, first_host)
+        self.assertFalse(self.next_code(second_bearer))
+
+        # This reply gets lost just before the code runs out, so the Hub asks for this computer by name.
+        third, third_bearer, third_host = join("Third", "c" * 64)
+        code = offered(third_bearer)
+        after(765)
+        self.request(node_port, path, {"v": 1, "code": code, "device": third_host})
+        after(767)
+        self.web_post("nodes/sync", {"realm_id": realm})
+        self.assertEqual(state(third), (0, 887))
+        after(888)
+        register(third_bearer, third_host)
+
+    def test_delivered_codes_are_forgotten_after_a_day(self) -> None:
+        self.toggle(True)
+        self.hub.remote.upsert_route(name="LAN", endpoint="https://lan.example")
+        for age in (86401, 3600):
+            self.hub.remote.issue_provision(self.device["id"], "remote", secrets.token_urlsafe(24))
+            self.assertTrue(self.config()["provisions"])
+            with self.hub.db.transaction() as conn:
+                conn.execute("UPDATE remote_provisions SET consumed_at=consumed_at-? WHERE consumed_at>?",
+                             (age, int(dt.datetime.now().timestamp()) - 60))
+        self.hub.remote.issue_provision(self.device["id"], "remote", secrets.token_urlsafe(24))
+        with self.hub.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*),COUNT(consumed_at) FROM remote_provisions").fetchone()[:], (2, 1))
+
+    def test_node_registrations_are_checked_again_every_day(self) -> None:
+        manager = self.hub.remote
+        self.toggle(True)
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        manager.upsert_route(name="main", endpoint="https://primary.example.org")
+        host = {"deviceId": "ad85c872-95d5-4b80-84cf-916fe63bd722", "role": "host", "identityKey": "a" * 42 + "A",
+                "platform": "win32", "name": "Office"}
+        with self.hub.db.transaction() as db:
+            self.hub.relay_store._save_device(db, host, 0, self.device["id"])
+        manager.report_heartbeat(self.device, {"installed": True, "remote_version": "2.0.13"})
+        reply = {"node_id": "733ed599-4922-4344-a2e0-6962ffb4a581", "account": "mobile",
+                 "management_token": secrets.token_urlsafe(32)}
+        with patch.object(manager.nodes, "_schedule") as schedule:
+            with patch("eva_hub.relay_nodes._post", return_value=reply):
+                realm = manager.nodes.pair({"endpoint": "https://branch.example.org", "name": "branch",
+                                            "code": secrets.token_urlsafe(32)})
+            with patch.object(manager.nodes, "_send", return_value={"registered_device_ids": [self.device["id"]],
+                                                                   "registered": True}):
+                manager.nodes.admin("sync", {"realm_id": realm}, "")
+            schedule.reset_mock()
+            self.config()
+            schedule.assert_not_called()
+            for change, calls in (("synced_at=synced_at-86400", 1), ("status='retry'", 0)):
+                with self.hub.db.transaction() as db:
+                    db.execute("UPDATE remote_nodes SET " + change)
+                schedule.reset_mock()
+                self.config()
+                self.assertEqual(schedule.call_count, calls, change)
 
     def test_expired_or_disabled_provisions_never_reappear(self) -> None:
         self.toggle(True)

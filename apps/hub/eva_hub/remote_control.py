@@ -139,6 +139,15 @@ def _has_access(conn: sqlite3.Connection, device_id: str) -> bool:
     return bool(row and row["status"] == "approved" and json.loads(row["scopes_json"]).get("remote_control") is True)
 
 
+def _may_continue(conn: sqlite3.Connection, former_id: str, device_id: str) -> bool:
+    """A computer that enrolled again continues its relay registration, unless the former enrollment
+    is still valid or is known to belong to another computer."""
+    return conn.execute("""SELECT 1 FROM devices f LEFT JOIN devices d ON d.id=? WHERE f.id=? AND
+                           (f.status IN ('approved','paused') OR
+                            (f.machine_id<>'' AND d.machine_id<>'' AND f.machine_id<>d.machine_id))""",
+                        (device_id, former_id)).fetchone() is None
+
+
 def _diagnostic(value: Any, field: str, limit: int = 512) -> str:
     text = _text(value, field, limit)
     if re.search(r"(?i)\bbearer\s|(?:token|password|secret|register[ _-]?code|api[_-]?key|注册码)[\"']?[\s:=：]"
@@ -186,6 +195,7 @@ class RemoteControlManager:
         if self.relay_store:
             # Both the mobile account API and the console can revoke a Host.
             self.relay_store.on_host_revoke = self.nodes.changed
+            self.relay_store.may_continue = _may_continue
 
     def _audit(self, action: str, target_id: str, actor_name: str, ip: str) -> None:
         write_audit(self.db, actor_type="admin_web", actor_id="admin", actor_name=actor_name,
@@ -454,8 +464,8 @@ class RemoteControlManager:
             f"remote:{device_id}:{realm_id}:{provision_id}", expires, {"register_code": code, "route_binding": binding}
         )
         conn.execute(
-            """DELETE FROM remote_provisions WHERE consumed_at IS NULL
-               AND (expires_at<=? OR (device_id=? AND realm_id=?))""", (ts, device_id, realm_id)
+            """DELETE FROM remote_provisions WHERE consumed_at<? OR (consumed_at IS NULL
+               AND (expires_at<=? OR (device_id=? AND realm_id=?)))""", (ts - 86400, ts, device_id, realm_id)
         )
         conn.execute(
             """INSERT INTO remote_provisions

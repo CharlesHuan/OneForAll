@@ -57,6 +57,14 @@ export interface LiveSurfaceSnapshot {
   activeMode?: AttentionMode
   items: readonly AttentionItem[]
   digest: AttentionDigest | null
+  /** Changes with every connection, so that even a short interruption is noticed. */
+  connection?: number
+  /** The inbox of the Host is not available. The items only cover what this phone knows by itself. */
+  fallback?: boolean
+  /** What the clock of the Host shows now, at most. It dates the finished turns in its inbox. */
+  hostNow?: number
+  /** For `fallback`: whether this phone knows that a request from the last inbox is answered. */
+  isAnswered?: (item: AttentionItem) => boolean
   /** Optional filter for legacy fallback hosts (e.g. watched-session gating). */
   localRunningItem?: () => AttentionItem | undefined
   taskDetail?: (item: AttentionItem) => { statusText: string; startedAtMs: number; isWaitingInput: boolean } | undefined
@@ -65,8 +73,10 @@ export interface LiveSurfaceSnapshot {
 
 export interface LiveSurfaceForegroundBridge {
   notifyTask(hostId: string, sessionId: string, title: string, body: string): void
-  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string): void
-  clearAttentionAlerts?(hostId: string): Promise<void>
+  /** `silent`: only change the text of an alert that is still visible. */
+  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string, silent?: boolean): void
+  /** Withdraws the alerts of this Host except those with one of the given tags. */
+  clearAttentionAlerts?(hostId: string, keepTags: readonly string[]): Promise<void>
   updateLiveTask(
     hostId: string,
     sessionId: string,
@@ -212,6 +222,31 @@ export interface LiveSurfaceController {
 type IosAlert = { text: string; handled: boolean }
 
 /**
+ * `fallback`: the list of this phone names it, not the inbox. `until`: a finished turn with a later date in the
+ * inbox is another one. `post` puts the alert into the notification of its chat; it is missing if there was no
+ * need or no permission to alert.
+ */
+type AndroidAlert = {
+  item: AttentionItem
+  tag: string
+  until: number
+  fallback: boolean
+  post?: (silent: boolean) => void
+}
+
+/** Somebody has to answer. */
+const isUrgent = ({ status }: AttentionItem): boolean => status === 'waiting_question' || status === 'waiting_approval'
+
+/** The Host may date a turn a moment after this phone has seen its end. */
+const TURN_END_MARGIN_MS = 2_000
+/** As long as the clock of the Host is not known: it may differ from the one of this phone by this much. */
+const CLOCK_TOLERANCE_MS = 60_000
+
+/** Not for a failed turn: the inbox quotes its error, and this phone the last answer. */
+const quotesOtherAnswer = (a: AttentionItem, b: AttentionItem): boolean => a.status === 'completed_unread'
+  && a.summary !== undefined && b.summary !== undefined && a.summary !== b.summary
+
+/**
  * Single owner of Android Live Task notifications, deduplicated Attention alerts,
  * automatic alert clearing, and optional iOS Live Activity updates.
  */
@@ -228,12 +263,17 @@ export function createLiveSurfaceController(
   let iosActivity: { hostId: string; key?: string } | null | undefined
   let iosAlerts = new Map<string, IosAlert>()
   let tail: Promise<void> = Promise.resolve()
-  const seenAlertKeys = new Set<string>()
-  const previousUrgentCountByHost = new Map<string, number>()
+  // Android keeps showing the alerts while the connection is gone, so they are kept here as well.
+  // A chat has one notification: `shown` holds the alert that it names, by tag.
+  let shade: { hostId: string; connection?: number; alerts: Map<string, AndroidAlert>; shown: Map<string, string> } | undefined
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     tail = tail.then(task).catch(() => undefined)
     return tail
+  }
+
+  const withdrawAlerts = (hostId: string, keepTags: Iterable<string>): void => {
+    void fgs.clearAttentionAlerts?.(hostId, [...keepTags])?.catch(() => undefined)
   }
 
   const clearSurfaces = (hostId?: string): Promise<void> => {
@@ -263,20 +303,25 @@ export function createLiveSurfaceController(
         ? deriveAttentionDigest(items, snapshot.digest.revision, snapshot.digest.updatedAt)
         : snapshot.digest
 
-      if (!connected || !hostId) {
-        if (lastHostId !== undefined) {
-          seenAlertKeys.clear()
-          iosAlerts.clear()
-          previousUrgentCountByHost.delete(lastHostId)
-          lastHostId = undefined
+      if (shade !== undefined && shade.hostId !== hostId) {
+        // This phone no longer learns when a request of the former Host is answered.
+        const { alerts, shown } = shade
+        if ([...alerts.values()].some(({ item }) => isUrgent(item))) {
+          withdrawAlerts(shade.hostId, [...alerts].filter(([key, { item, tag }]) => !isUrgent(item) && shown.get(tag) === key)
+            .map(([, { tag }]) => tag))
         }
+        shade = undefined
+      }
+
+      if (!connected || !hostId) {
+        // The list of this phone starts anew. A finished turn that it names in the next connection is another one.
+        for (const [, alert] of shade?.alerts ?? []) if (!isUrgent(alert.item)) alert.fallback = false
+        iosAlerts.clear()
+        lastHostId = undefined
         return clearSurfaces()
       }
 
-      if (lastHostId !== undefined && lastHostId !== hostId) {
-        seenAlertKeys.clear()
-        iosAlerts.clear()
-      }
+      if (lastHostId !== hostId) iosAlerts.clear()
       const previousHost = lastHostId
       lastHostId = hostId
 
@@ -287,27 +332,18 @@ export function createLiveSurfaceController(
         iosSummary.pendingApprovals || iosSummary.pendingQuestions || iosSummary.runningSessions || iosSummary.completedUnread,
       )
 
-      // 1. Automatically clear pending alerts when urgent approvals/questions drop to 0
-      const urgentCount = counts.pendingApprovals + counts.pendingQuestions
-      const prevUrgent = previousUrgentCountByHost.get(hostId) ?? 0
-      previousUrgentCountByHost.set(hostId, urgentCount)
-      let clearAlertsPromise: Promise<void> | undefined
-      if (prevUrgent > 0 && urgentCount === 0 && typeof fgs.clearAttentionAlerts === 'function') {
-        clearAlertsPromise = enqueue(async () => {
-          await fgs.clearAttentionAlerts?.(hostId)
-        })
-      }
-
-      // 2. Deduplicated alerts for newly arrived waiting/completed/failed items
-      const currentAlertKeys = new Set<string>()
-      const topUrgent = sorted.find(
-        item => item.status === 'waiting_question' || item.status === 'waiting_approval',
-      )
+      // 1. Deduplicated alerts for newly arrived waiting/completed/failed items
+      const resumed = shade?.connection !== snapshot.connection
+      const alerts = new Map<string, AndroidAlert>()
+      /** By tag. If a chat has several new items, its notification names the most important one. */
+      const announcements = new Map<string, string>()
+      const topUrgent = sorted.find(isUrgent)
 
       const snapshotIosAlerts = new Map<string, IosAlert>()
       for (const item of sorted) {
         if (!ALERTABLE_STATUSES.has(item.status)) continue
-        const key = `${hostId}:${item.id}:${item.status}`
+        // The Host and this phone give a request the same id, but not a finished turn.
+        const key = isUrgent(item) ? `${hostId}:${item.id}` : `${hostId}:${item.sessionId}:${item.status}`
         const viewingThisSession = appState === 'active'
           && activeSessionId === item.sessionId
           && (activeMode === undefined || activeMode === item.mode)
@@ -321,33 +357,74 @@ export function createLiveSurfaceController(
           continue
         }
 
-        currentAlertKeys.add(key)
-        if (seenAlertKeys.has(key)) continue
-        seenAlertKeys.add(key)
-        if (!notificationsEnabled || viewingThisSession || snapshot.shouldNotifyItem?.(item) === false) continue
-
-        const useDigestToken = topUrgent?.id === item.id
-          && digest?.attentionToken !== undefined
-          && attentionTokenSchema.safeParse(digest.attentionToken).success
-        const deepLink = useDigestToken
-          ? buildAttentionDeepLinkUrl(hostId, digest!.attentionToken)
-          : buildConversationDeepLinkUrl(hostId, item.sessionId, item.mode)
-        const title = normalizeAttentionTitle(item)
-        const body = notificationBodyForItem(item)
         const tag = `attention:${hostId}:${item.sessionId}`
-
-        if (typeof fgs.notifyAttention === 'function') {
-          fgs.notifyAttention(hostId, deepLink, tag, title, body)
-        } else {
-          fgs.notifyTask(hostId, item.sessionId, title, body)
+        const fallback = snapshot.fallback === true
+        const former = shade?.alerts.get(key)
+        // Without the inbox, this phone leaves out the chats that were never opened here. They leave no trace,
+        // because the next inbox may name them.
+        if (fallback && !former?.fallback && snapshot.shouldNotifyItem?.(item) === false) continue
+        // The inbox keeps one item for all finished turns of a chat and does not name the turn. One that ended
+        // during the interruption, after the last alert, has a later date. The phone itself only reports turns
+        // whose end it has seen.
+        const due = former === undefined || (isUrgent(item) ? resumed && former.post === undefined
+          : fallback ? !former.fallback
+            : resumed && (item.updatedAt > former.until
+              || (snapshot.hostNow === undefined && quotesOtherAnswer(item, former.item))))
+        const wanted = notificationsEnabled && !viewingThisSession && snapshot.shouldNotifyItem?.(item) !== false
+        const post = (silent: boolean): void => {
+          const useDigestToken = topUrgent?.id === item.id
+            && digest?.attentionToken !== undefined
+            && attentionTokenSchema.safeParse(digest.attentionToken).success
+          const deepLink = useDigestToken
+            ? buildAttentionDeepLinkUrl(hostId, digest!.attentionToken)
+            : buildConversationDeepLinkUrl(hostId, item.sessionId, item.mode)
+          const title = normalizeAttentionTitle(item)
+          const body = notificationBodyForItem(item)
+          if (typeof fgs.notifyAttention !== 'function') {
+            if (!silent) fgs.notifyTask(hostId, item.sessionId, title, body)
+          } else if (silent) {
+            fgs.notifyAttention(hostId, deepLink, tag, title, body, true)
+          } else {
+            fgs.notifyAttention(hostId, deepLink, tag, title, body)
+          }
         }
+        alerts.set(key, {
+          item,
+          tag,
+          until: !fallback ? item.updatedAt
+            : !due ? former!.until
+              : snapshot.hostNow === undefined ? Date.now() + CLOCK_TOLERANCE_MS : snapshot.hostNow + TURN_END_MARGIN_MS,
+          fallback,
+          ...((due ? wanted : former!.post !== undefined) ? { post } : {}),
+        })
+        if (due && wanted && !announcements.has(tag)) announcements.set(tag, key)
       }
 
-      // Prune disappeared keys so a subsequent turn/approval on the same session can alert again.
-      for (const existing of [...seenAlertKeys]) {
-        if (!currentAlertKeys.has(existing)) {
-          seenAlertKeys.delete(existing)
+      // 2. Withdraw the alerts of requests that are answered, then announce the new ones
+      if (!ios) {
+        let answered = false
+        for (const [key, alert] of shade?.alerts ?? []) {
+          if (alerts.has(key)) continue
+          // Without the inbox, only the chats on this phone can tell what the Host no longer asks, and the next
+          // inbox may still name a finished turn that has left the list of this phone.
+          if (snapshot.fallback && (!isUrgent(alert.item) || (!alert.fallback && !snapshot.isAnswered?.(alert.item)))) {
+            alerts.set(key, { ...alert, fallback: false })
+          } else if (isUrgent(alert.item)) answered = true
         }
+        const shown = new Map(announcements)
+        for (const [tag, key] of shade?.shown ?? []) {
+          if (shown.has(tag)) continue
+          // If the alert is gone, its notification names a request that was announced before and still waits.
+          const next = alerts.has(key) ? key : [...alerts].find(([, alert]) =>
+            alert.tag === tag && alert.post !== undefined && isUrgent(alert.item))?.[0]
+          if (next !== undefined) shown.set(tag, next)
+        }
+        if (answered) withdrawAlerts(hostId, shown.keys())
+        for (const [tag, key] of shown) {
+          const announce = announcements.has(tag)
+          if (announce || key !== shade?.shown.get(tag)) alerts.get(key)!.post!(!announce)
+        }
+        shade = { hostId, connection: snapshot.connection, alerts, shown }
       }
 
       const activeItems = sorted.filter(item => ACTIVE_LIVE_STATUSES.has(item.status))
@@ -394,8 +471,7 @@ export function createLiveSurfaceController(
       // Android displays the same attention item selected above.
 
       if (topActive === undefined) {
-        const clearPromise = clearSurfaces(hostId)
-        return clearAlertsPromise ? Promise.all([clearAlertsPromise, clearPromise]).then(() => undefined) : clearPromise
+        return clearSurfaces(hostId)
       }
 
       const extraCount = Math.max(0, activeItems.length - 1)
@@ -425,7 +501,7 @@ export function createLiveSurfaceController(
       }
       const nextKey = JSON.stringify(payload)
       if (nextKey === lastLiveKey) {
-        return clearAlertsPromise ?? tail
+        return tail
       }
 
       lastLiveKey = nextKey
@@ -464,9 +540,8 @@ export function createLiveSurfaceController(
     },
 
     clear(): Promise<void> {
-      seenAlertKeys.clear()
+      shade = undefined
       iosAlerts.clear()
-      previousUrgentCountByHost.clear()
       lastHostId = undefined
       return clearSurfaces()
     },
@@ -474,9 +549,8 @@ export function createLiveSurfaceController(
     dispose(): Promise<void> {
       const clearPromise = clearSurfaces(lastHostId)
       disposed = true
-      seenAlertKeys.clear()
+      shade = undefined
       iosAlerts.clear()
-      previousUrgentCountByHost.clear()
       lastHostId = undefined
       return clearPromise
     },

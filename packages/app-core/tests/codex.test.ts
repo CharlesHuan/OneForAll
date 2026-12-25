@@ -1,6 +1,8 @@
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
-import { projectCodexHistory, type CodexRemoteClient } from '@dsh-remote/client-core'
+import {
+  createCodexTimelineState, projectCodexHistory, reduceCodexTimelineFrame, type CodexRemoteClient,
+} from '@dsh-remote/client-core'
 import type { ChatItem } from '../src/types'
 import { codexDrawerGroups } from '../src/lib/workspace-tree'
 import {
@@ -487,6 +489,25 @@ describe('Android CodeX Remote projection', () => {
     expect(client.request).toHaveBeenCalledWith('dsh/sessionHistory', {
       threadId: 'thread-1', beforeSeq: 5, maxMessages: 20,
     })
+  })
+
+  it('closes only the approval that a resolved message names, also when a newer one still waits', () => {
+    const request = (requestHandle: string) => ({
+      method: 'item/commandExecution/requestApproval', params: { turnId: 'turn', requestHandle, command: requestHandle },
+    })
+    const resolved = (requestHandle?: string) => ({ method: 'serverRequest/resolved', params: { requestHandle } })
+    const after = (...frames: Array<{ method: string; params: unknown }>) => {
+      const state = [request('older'), request('newer'), ...frames]
+        .reduce(reduceCodexTimelineFrame, createCodexTimelineState({ id: 'thread', turns: [] })!)
+      return [state.approval?.requestHandle, ...codexItemsToChat(state.items).map(row => row.kind === 'approval' && row.outcome)]
+    }
+    expect(after()).toEqual(['newer', undefined, undefined])
+    expect(after(resolved('older'))).toEqual(['newer', 'unavailable', undefined])
+    expect(after(resolved('newer'))).toEqual([undefined, undefined, 'unavailable'])
+    expect(after(resolved('newer'), resolved('older'))).toEqual([undefined, 'unavailable', 'unavailable'])
+    expect(after(resolved('unknown'))).toEqual(['newer', undefined, undefined])
+    // Older Hosts send no handle.
+    expect(after(resolved())).toEqual([undefined, undefined, 'unavailable'])
   })
 
   it('derives the mobile permission preset from App Server settings', () => {

@@ -1,7 +1,7 @@
 interface ForegroundServiceModule {
   notifyTask(hostId: string, sessionId: string, title: string, body: string): void
-  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string): void
-  clearAttentionAlerts?(hostId: string): Promise<void> | void
+  notifyAttention?(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string, silent: boolean): void
+  clearAttentionAlerts?(hostId: string, keepTags: readonly string[]): Promise<void> | void
   start(): Promise<void>
   stop(): Promise<void>
   setStatus(status: string, hostName: string, hostId: string): Promise<void>
@@ -57,24 +57,24 @@ export const foregroundService = {
     if (rn?.Platform.OS !== 'android') return
     nativeModule(rn).notifyTask(hostId, sessionId, title.slice(0, 100), body)
   },
-  notifyAttention(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string): void {
+  notifyAttention(hostId: string, deepLinkUrl: string, tag: string, title: string, body: string, silent = false): void {
     const rn = reactNative()
     if (rn?.Platform.OS !== 'android') return
     const native = rn.NativeModules.DshRemoteForegroundService as ForegroundServiceModule | undefined
     if (native === undefined) return
     const safeTitle = title.slice(0, 100)
     if (typeof native.notifyAttention === 'function') {
-      native.notifyAttention(hostId, deepLinkUrl, tag, safeTitle, body)
+      native.notifyAttention(hostId, deepLinkUrl, tag, safeTitle, body, silent)
       return
     }
-    native.notifyTask(hostId, legacySessionIdFromDeepLink(deepLinkUrl), safeTitle, body)
+    if (!silent) native.notifyTask(hostId, legacySessionIdFromDeepLink(deepLinkUrl), safeTitle, body)
   },
-  async clearAttentionAlerts(hostId: string): Promise<void> {
+  async clearAttentionAlerts(hostId: string, keepTags: readonly string[]): Promise<void> {
     const rn = reactNative()
     if (rn?.Platform.OS !== 'android') return
     try {
       const native = rn.NativeModules.DshRemoteForegroundService as ForegroundServiceModule | undefined
-      await native?.clearAttentionAlerts?.(hostId)
+      await native?.clearAttentionAlerts?.(hostId, keepTags)
     } catch {
       // Best-effort clear; older APKs without clearAttentionAlerts safely no-op.
     }

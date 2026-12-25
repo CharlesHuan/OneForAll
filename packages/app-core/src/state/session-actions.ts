@@ -41,7 +41,7 @@ import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../ty
 import { syncActiveCodexTurn } from './codex-reconcile'
 import { loadSavedCodexPermissions, withBestCodexPermission, withCodexPermissionState } from './codex-session-state'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { inboxRpcIds, isPendingInteraction, isSettledEphemeralInteraction, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
+import { inboxRpcIds, isPendingInteraction, isSettledEphemeralInteraction, mapApprovalOutcome, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { applyFeedback, latestHistoryLifecycle, record } from './session-state'
 import type { AppState, HandoffSessionResult } from './store-state'
@@ -786,6 +786,18 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               }
             })
           }
+          // The Host repeats every waiting approval before it confirms the subscription. A card that it
+          // leaves out was settled while nobody listened. If Codex waits but nothing was repeated, another
+          // device has to answer and the card stays.
+          const closeSettledCodexApprovals = (messages: AppState['messages']) => {
+            const timeline = runtime.activeCodexTimeline
+            const waiting = new Set(timeline?.items.flatMap(item =>
+              item.kind === 'approval' && item.status === 'running' ? [item.nativeRef.requestHandle] : []))
+            if (waiting.size === 0 && timeline?.session.status === 'waiting') return messages
+            return (messages[session.sessionId] ?? []).reduce((next, item) =>
+              item.kind === 'approval' && !waiting.has(item.approvalId)
+                ? mapApprovalOutcome(next, session.sessionId, item.id, 'unavailable') : next, messages)
+          }
           const openCodexSubscription = async (recovering: boolean) => {
             const snapshotActiveTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
               ? runtime.activeCodexTimeline.activeTurnId
@@ -852,10 +864,12 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               runtime.flushPendingCodexFrames()
               applyCodexRefreshedHistory(refreshed, snapshotActiveTurnId)
             }
+            runtime.flushPendingCodexFrames()
             ready = true
             set(state => ({
               ...(recovering ? {} : { busyAction: undefined }),
               codexReadySessionId: session.sessionId,
+              messages: closeSettledCodexApprovals(state.messages),
               ...(recovering && state.error === zhCN.runtime.codexUnavailable ? { error: undefined } : {}),
             }))
             void runtime.refreshCodexModels(session.sessionId)

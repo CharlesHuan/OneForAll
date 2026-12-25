@@ -2,7 +2,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
 import { resolveSessionDisplayTitle } from '../screens/session-title'
 import { AppState, Platform } from 'react-native'
-import { deriveLegacyAttentionItems, useAttentionStore } from '../state/attention-store'
+import { deriveLegacyAttentionItems, isRequestClosed, useAttentionStore } from '../state/attention-store'
 import { useAppStore } from '../state/store'
 import type { AgentBackend } from '../types'
 import { browseKey, browseScope, getHandoffOrigin, useBrowseMemory, updateBrowseEntry, saveBrowseCatalog, browsePreference, flushBrowseMemory } from './browse-memory'
@@ -306,9 +306,14 @@ export function startBrowseTracking(): () => void {
         completedSessionIds,
         handoffOrigins: memory.handoffOrigins?.[scope],
       })
+    } else if (!attentionStore.loading) {
+      // The inbox has listed these turns. They are not new if it cannot be read later.
+      completedSessionIds.clear()
     }
 
     const latestAttention = useAttentionStore.getState()
+    // The inbox of this Host is still being read. It is neither empty nor the former one.
+    if (latestAttention.loading) return
     const activeMode = 'agent' as const
     const activeSessionId = selected?.sessionId
 
@@ -356,6 +361,11 @@ export function startBrowseTracking(): () => void {
       },
       items: latestAttention.items,
       digest: latestAttention.digest,
+      connection: latestAttention.connectionGeneration,
+      fallback: !latestAttention.supported,
+      hostNow: latestAttention.hostNow(),
+      isAnswered: item => state.sessions.some(session => session.sessionId === item.sessionId
+        && isRequestClosed(item.id, session, state.messages[item.sessionId])),
       shouldNotifyItem: item => {
         if (item.workspaceId && memory.mutedProjects?.includes(JSON.stringify([device.deviceId, item.workspaceId]))) return false
         return latestAttention.supported || (item.mode === 'agent' && watchedSessions.has(item.sessionId))
@@ -404,7 +414,8 @@ export function startBrowseTracking(): () => void {
     if (next.notifications !== prev.notifications) observe()
   })
   const unsubscribeAttention = useAttentionStore.subscribe((next, prev) => {
-    if (next.items !== prev.items || next.digest !== prev.digest || next.supported !== prev.supported) {
+    if (next.items !== prev.items || next.digest !== prev.digest || next.supported !== prev.supported
+      || next.loading !== prev.loading) {
       if (!disposed) observe()
     }
   })

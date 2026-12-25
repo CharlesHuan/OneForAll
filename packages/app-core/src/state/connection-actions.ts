@@ -58,7 +58,6 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         runtime.webRtcFallbackStreak = 0
         runtime.offlineOnlySessionIds.clear()
         runtime.clearCompletedCodexTurns()
-        void useAttentionStore.getState().detachConnection()
       }
       // reconnect() marks recovery before delegating here. A direct connect starts
       // a new usage lifecycle even when choosing the same Host again.
@@ -102,6 +101,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         sessionModels: undefined,
         error: undefined,
       }))
+      if (!sameHost) void useAttentionStore.getState().detachConnection()
       try {
         await runtime.connection.prepareConnection(recovering)
         if (generation !== runtime.connectionGeneration) return false
@@ -173,7 +173,6 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                 }
                 carrier?.invalidate(transportGateway)
                 // Drop local stream handles so reconnect opens a fresh stream.
-                void useAttentionStore.getState().detachConnection(generation)
                 void runtime.closeActiveCodexStream(false)
                 void runtime.closeActiveCursorStream(false)
                 runtime.clearHarnessCatalogSync()
@@ -203,6 +202,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                     busyAction: undefined,
                   })
                 }
+                void useAttentionStore.getState().detachConnection(generation)
               },
             },
           )
@@ -572,7 +572,6 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       runtime.reconnectFlight = undefined
       runtime.clearPendingMuxFrames()
       runtime.clearHarnessCatalogSync()
-      void useAttentionStore.getState().detachConnection()
       sessionFileStatCache.clear()
       await runtime.closeActiveCodexStream(false)
       await runtime.closeActiveCursorStream(false)
@@ -623,6 +622,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         historyLoadingOlder: false,
         oldestLoadedSeq: undefined,
       })
+      void useAttentionStore.getState().detachConnection()
     },
 
     setOffline() {
@@ -632,7 +632,6 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         ++runtime.sessionLoadGeneration
         runtime.clearPendingMuxFrames()
         runtime.clearHarnessCatalogSync()
-        void useAttentionStore.getState().detachConnection()
         sessionFileStatCache.clear()
         void runtime.closeActiveCodexStream(false)
         void runtime.closeActiveCursorStream(false)
@@ -665,6 +664,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             ? { ...state.selectedSession, running: false }
             : state.selectedSession,
         }))
+        void useAttentionStore.getState().detachConnection()
       }
     },
   }

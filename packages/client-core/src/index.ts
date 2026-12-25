@@ -16,6 +16,7 @@ export { RemoteClientError, type RemoteClientErrorCode }
 
 interface PendingCall {
   method: string
+  sentAt: number
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -34,6 +35,8 @@ export class RemoteClientCore {
   private unsubscribeClose?: () => void
   private readonly closeHandlers = new Set<(error?: Error) => void>()
   private closeNotified = false
+  /** The clock of the Host is ahead of the local one by this much at most. */
+  private hostAhead?: number
   // Keep the first close reason so late stream cleanup fails without a new timer.
   private terminalCode?: 'TRANSPORT_CLOSED' | 'CLIENT_CLOSED'
 
@@ -78,6 +81,7 @@ export class RemoteClientCore {
       }, timeoutMs)
       const pending: PendingCall = {
         method,
+        sentAt: request.timestamp,
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
@@ -119,6 +123,14 @@ export class RemoteClientCore {
 
   getStats() {
     return this.transport.getStats()
+  }
+
+  /**
+   * What the clock of the Host shows now, at most. It may differ from the local one.
+   * Unknown until the Host has answered a request.
+   */
+  hostNow(): number | undefined {
+    return this.hostAhead === undefined ? undefined : Date.now() + this.hostAhead
   }
 
   async close(): Promise<void> {
@@ -170,6 +182,12 @@ export class RemoteClientCore {
   private handleResponse(message: RemoteMessage<RpcResponsePayload>): void {
     const pending = this.takePending(message.payload.requestId)
     if (pending === undefined) return
+    // The Host has dated its answer after the request was sent. The quickest answer says most about its clock,
+    // unless a later one could only have arrived before it was written: then one of the clocks was set.
+    const ahead = message.timestamp - pending.sentAt
+    if (this.hostAhead === undefined || ahead < this.hostAhead || message.timestamp - Date.now() > this.hostAhead) {
+      this.hostAhead = ahead
+    }
     pending.resolve(message.payload.result)
   }
 

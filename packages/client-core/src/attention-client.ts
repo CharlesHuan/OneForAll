@@ -28,6 +28,8 @@ export interface AttentionRpcCallOptions {
 export interface AttentionRpcTransport {
   call(method: string, params?: unknown, options?: AttentionRpcCallOptions): Promise<unknown>
   onEvent(event: string, listener: (payload: unknown) => void): () => void
+  /** What the clock of the Host shows now, at most. */
+  hostNow?(): number | undefined
 }
 
 export interface AttentionInboxState {
@@ -59,7 +61,7 @@ export function createEmptyAttentionInboxState(): AttentionInboxState {
  * interface expected by {@link RemoteAttentionClient}.
  */
 export function createAttentionRpcTransport(
-  core: Pick<RemoteClientCore, 'rpc' | 'onEvent'>,
+  core: Pick<RemoteClientCore, 'rpc' | 'onEvent' | 'hostNow'>,
 ): AttentionRpcTransport {
   return {
     call: (method, params, options) => core.rpc(
@@ -71,6 +73,7 @@ export function createAttentionRpcTransport(
     onEvent: (event, listener) => core.onEvent(envelope => {
       if (envelope.event === event) listener(envelope.data)
     }),
+    hostNow: () => core.hostNow(),
   }
 }
 
@@ -114,6 +117,10 @@ export function applyAttentionFollowEvent(
 /** Typed encrypted-tunnel client for `attention.inbox.v1` RPCs and follow streams. */
 export class RemoteAttentionClient {
   constructor(private readonly transport: AttentionRpcTransport) {}
+
+  hostNow(): number | undefined {
+    return this.transport.hostNow?.()
+  }
 
   async list(options?: AttentionRpcCallOptions): Promise<AttentionListResult> {
     const raw = await this.transport.call('attention.list', {}, options)

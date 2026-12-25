@@ -403,8 +403,83 @@ static class ChatSnapshotTests
             route.Label == "首选线路" && route.Status == "approved");
     }
 
+    static void CodexConfig()
+    {
+        const string exe = @"C:\Users\$1\EVA-Hub-Connect.exe";
+        const string command = "\"C:\\\\Users\\\\$1\\\\EVA-Hub-Connect.exe\"", args = "[\"--bridge\", \"codex\"]";
+        const string launch = "command = " + command + "\nargs = " + args + "\n";
+        const string own = "# BEGIN EVA-HUB-MCP\n[mcp_servers.eva-hub]\n" + launch + "# END EVA-HUB-MCP\n";
+        string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "codex");
+        string file = Path.Combine(folder, "config.toml");
+        Func<string[]> backups = () => Directory.GetFiles(folder, "config.toml.bak-*");
+        Action clean = () => {
+            Directory.CreateDirectory(folder);
+            foreach (string path in Directory.GetFiles(folder)) File.Delete(path);
+        };
+        Action<string, string> becomes = (text, expected) => {
+            clean();
+            File.WriteAllText(file, text);
+            HubCore.UpdateCodexConfig(file, exe);
+            Check(File.ReadAllText(file) == expected);
+            Check(backups().Length == 1 && File.ReadAllText(backups()[0]) == text);
+            // Nothing is left to do for another setup.
+            File.Delete(backups()[0]);
+            HubCore.UpdateCodexConfig(file, exe);
+            Check(File.ReadAllText(file) == expected && backups().Length == 0);
+        };
+        Action<byte[]> refused = bytes => {
+            clean();
+            File.WriteAllBytes(file, bytes);
+            bool stopped = false;
+            try { HubCore.UpdateCodexConfig(file, exe); }
+            catch (InvalidDataException) { stopped = true; }
+            Check(stopped && File.ReadAllBytes(file).SequenceEqual(bytes) && backups().Length == 0);
+        };
+
+        if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        HubCore.UpdateCodexConfig(file, exe);
+        Check(File.ReadAllText(file) == own && backups().Length == 0);
+        becomes("model = \"a\"\r\n", "model = \"a\"\r\n\r\n" + own.Replace("\n", "\r\n"));
+        // Only the two launch fields change. Everything else belongs to the user, also in this table, and
+        // Codex itself adds tables in front of the comment at the end.
+        const string settings = "model = \"a\"\n\n# BEGIN EVA-HUB-MCP\n{0} # mine\nenabled = false\ncommand = {1} # path\n"
+            + "disabled_tools = [\"vault_get\"]\nargs = {2}\ntool_timeout_sec = 30\n\n"
+            + "[mcp_servers.eva-hub.tools.vault_get]\napproval_mode = \"approve\"\n\n"
+            + "# mine\n[mcp_servers.github]\ncommand = \"npx\"\n# END EVA-HUB-MCP\n\n[features]\nundo = true";
+        foreach (string header in new[] { "[mcp_servers.eva-hub]", "[ mcp_servers . 'eva-hub' ]", "[\"mcp_servers\".\"eva-hub\"]" })
+        {
+            becomes(string.Format(settings, header, "'C:\\old'", "[\n  \"a]\", # \"b\"\n]"),
+                string.Format(settings, header, command, args));
+            becomes(header + "\nenabled = false\n", header + "\n" + launch + "enabled = false\n");
+            Check(HubCore.HasCodexServer(header));
+        }
+        // The web page of the Hub suggests a direct connection. Codex does not start with a command and a URL.
+        becomes("[mcp_servers.eva-hub]\nurl = \"https://hub.example.invalid/mcp\"\nhttp_headers = { A = \"b\" }\nenabled = false\n",
+            "[mcp_servers.eva-hub]\n" + launch + "enabled = false\n");
+        // A text that looks like the table is not the table.
+        const string note = "developer_instructions = \"\"\"\nWrite:\n[mcp_servers.eva-hub]\ncommand = \"x\"\n\"\"\"\n"
+            + "note = '''\n[mcp_servers.eva-hub]'''\nlist = [\n  \"[mcp_servers.eva-hub]\", # [mcp_servers.eva-hub]\n]\n";
+        becomes(note, note + "\n" + own);
+        Check(!HubCore.HasCodexServer(note));
+
+        foreach (string text in new[] {
+            // Other ways to write the table.
+            "[mcp_servers]\neva-hub = { command = \"old\", enabled = false }\n",
+            "[mcp_servers]\neva-hub.command = \"old\"\n",
+            "mcp_servers = { github = { command = \"npx\" } }\n",
+            "[[mcp_servers.eva-hub]]\ncommand = \"old\"\n",
+            "[mcp_servers.eva-hub]\ncommand = \"a\"\n\n[mcp_servers.\"eva-hub\"]\nenabled = false\n",
+            // Codex cannot read these either.
+            "[mcp_servers.eva-hub]\ncommand = \"old\nenabled = false\n",
+            "note = \"\"\"\n[mcp_servers.eva-hub]\n",
+            "list = [\n[mcp_servers.eva-hub]\n"
+        }) refused(Encoding.ASCII.GetBytes(text));
+        refused(new byte[] { (byte)'#', 0xC4, 0xE3, (byte)'\n' }); // GBK
+    }
+
     public static void Run()
     {
+        CodexConfig();
         GiteeRelease();
         HubOrigins();
         HubProbes();

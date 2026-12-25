@@ -504,6 +504,220 @@ for (const elevated of [false, true]) test('Codex history, permissions and detac
   assert.equal(prompts.length, 1)
 })
 
+/** One running Codex chat, the phones that open it and what they get to see of its approvals. */
+async function codexApprovals(t) {
+  const threadId = 'test-thread'
+  const thread = { id: threadId, cwd: root, projectId: 'project', status: { type: 'active' } }
+  const held = []
+  let holding = false
+  const app = fakeBackend(async method => {
+    if (holding && method.startsWith('turn/')) await new Promise((accept, refuse) => held.push({ accept, refuse }))
+    switch (method) {
+      case 'account/read': return { requiresOpenaiAuth: false }
+      case 'project/list': return { data: [{ id: 'project', name: 'Demo', roots: [{ path: root }] }] }
+      case 'thread/list': return { data: [thread] }
+      case 'thread/read': return { thread }
+      case 'thread/goal/get': return { goal: null }
+      case 'thread/unsubscribe': return { status: 'notLoaded' }
+      case 'turn/start': return { turn: { id: 'turn' } }
+      case 'turn/steer': return { turnId: 'turn' }
+      default: throw new Error('Unexpected Codex call ' + method)
+    }
+  })
+  // Codex takes its time with a turn: do something else before it accepts or refuses the call.
+  const meanwhile = async (call, action, outcome) => {
+    holding = true
+    const settled = call().then(() => undefined, error => error)
+    while (held.length === 0) await setImmediate()
+    holding = false
+    await action()
+    held.pop()[outcome](new Error('Refused by Codex'))
+    return settled
+  }
+  const answers = []
+  const settle = id => app.emit({ kind: 'notification', method: 'serverRequest/resolved', params: { threadId, requestId: id } })
+  // Codex reports every settled request, also the ones this Host refused by itself.
+  app.respond = async (id, { decision }) => { answers.push([id, decision]); settle(id) }
+  app.respondError = async id => settle(id)
+  const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' }, logger,
+    () => app, [], 0, 0, 60, undefined, undefined, async () => ({ state: 'not_detected', processes: [] }))
+  t.after(() => domain.close())
+  await domain.start()
+  const connect = async (connectionId, peerDeviceId = 'phone', beforeCard = async () => {}) => {
+    const cards = []
+    const resolved = []
+    const peer = domain.createPeer({ connectionId, peerDeviceId }, async (_, { frame }) => {
+      if (frame?.method === 'item/commandExecution/requestApproval') {
+        await beforeCard(cards.length)
+        cards.push(frame.params)
+      }
+      if (frame?.method === 'serverRequest/resolved') resolved.push(frame.params.requestHandle)
+    })
+    await peer.openStream({ streamId: 'chat', threadId })
+    return {
+      peer, cards, resolved,
+      commands: () => cards.map(card => card.command),
+      answer: (card, decision) => peer.respond({ requestHandle: card.requestHandle, decision }),
+      start: () => peer.call({ method: 'turn/start', params: { threadId, input: [{ type: 'text', text: 'go' }] } }),
+      steer: () => peer.call({ method: 'turn/steer', params: { threadId, input: [{ type: 'text', text: 'more' }], expectedTurnId: 'turn' } }),
+    }
+  }
+  const ask = async (id, method = 'item/commandExecution/requestApproval') => {
+    app.emit({ kind: 'request', id, method, params: { threadId, turnId: 'turn', command: 'test ' + id } })
+    await setImmediate()
+  }
+  const turn = async (method, id) => {
+    app.emit({ kind: 'notification', method, params: { threadId, turn: { id } } })
+    await setImmediate()
+  }
+  return { domain, answers, settle, connect, ask, turn, meanwhile }
+}
+
+test('Codex approvals reach every open chat that may answer, and each resolved message names its approval', async t => {
+  const { domain, answers, connect, ask, turn } = await codexApprovals(t)
+  const first = await connect('first')
+  await first.start()
+  await turn('turn/started', 'turn')
+  await first.peer.closeAll()
+  // The same phone is back in the chat before Codex asks.
+  const second = await connect('second')
+  await ask(1)
+  assert.deepEqual(second.commands(), ['test 1'])
+  await ask(2)
+  await ask(3, 'item/tool/requestUserInput')
+  assert.deepEqual(second.resolved, [])
+  assert.deepEqual(domain.activity(), { active_turns: 1, pending_approvals: 2 })
+  // The older one was answered first. The message must not be taken for the newer one.
+  await second.answer(second.cards[0], 'accept')
+  await setImmediate()
+  assert.deepEqual(answers, [[1, 'accept']])
+  assert.deepEqual(second.resolved, [second.cards[0].requestHandle])
+
+  // The answer made this phone the owner. Another device gets the approval only when the owner is gone.
+  const other = await connect('other', 'tablet')
+  await ask(4)
+  assert.deepEqual(second.commands(), ['test 1', 'test 2', 'test 4'])
+  assert.deepEqual(other.cards, [])
+  await assert.rejects(other.answer(second.cards[1], 'accept'), { code: 'CODEX_TURN_OWNED' })
+  await second.peer.closeAll()
+  await setImmediate()
+  assert.deepEqual(other.commands(), ['test 2', 'test 4'])
+  for (const card of [...other.cards].reverse()) await other.answer(card, 'decline')
+  await setImmediate()
+  assert.deepEqual(answers.slice(1), [[4, 'decline'], [2, 'decline']])
+  assert.deepEqual(other.resolved, other.cards.map(card => card.requestHandle).reverse())
+  await turn('turn/completed', 'turn')
+
+  // Codex starts the next turn of a goal by itself, nobody disconnected.
+  const third = await connect('third')
+  await turn('turn/started', 'next')
+  await ask(5)
+  for (const { cards } of [third, other]) assert.equal(cards.at(-1).command, 'test 5')
+  await other.answer(other.cards.at(-1), 'accept')
+  await setImmediate()
+  assert.deepEqual(third.resolved, [third.cards[0].requestHandle])
+  await assert.rejects(third.answer(third.cards[0], 'accept'), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+  assert.equal(answers.filter(([id]) => id === 5).length, 1)
+})
+
+test('Codex approvals that arrive or are settled while a chat is opened are not lost', async t => {
+  const { settle, connect, ask, turn } = await codexApprovals(t)
+  await turn('turn/started', 'turn')
+  const first = await connect('first')
+  await ask(1)
+  await ask(2)
+  await first.peer.closeAll()
+  const second = await connect('second', 'phone', async shown => {
+    if (shown !== 0) return
+    settle(1)
+    await ask(3)
+  })
+  assert.deepEqual(second.commands(), ['test 1', 'test 2', 'test 3'])
+  assert.deepEqual(second.resolved, [second.cards[0].requestHandle])
+})
+
+test('A phone that returns over another relay keeps its Codex turn and approvals before the old connection ends', async t => {
+  const { answers, connect, ask, turn } = await codexApprovals(t)
+  const old = await connect('old')
+  await old.start()
+  await turn('turn/started', 'turn')
+  await ask(1)
+  const tablet = await connect('tablet', 'tablet')
+  const back = await connect('back')
+  await ask(2)
+  assert.deepEqual([old.commands(), back.commands(), tablet.commands()], [['test 1'], ['test 1', 'test 2'], []])
+  await old.peer.closeAll()
+  await setImmediate()
+  await back.answer(back.cards[0], 'accept')
+  assert.deepEqual(answers, [[1, 'accept']])
+
+  // Both connections had the chat open before the first one was used once more.
+  const again = await connect('again')
+  await back.steer()
+  await ask(3)
+  assert.deepEqual([back.commands().at(-1), again.commands()], ['test 3', ['test 2']])
+  await again.steer()
+  await back.peer.closeAll()
+  await setImmediate()
+  assert.deepEqual(again.commands(), ['test 2', 'test 3'])
+  await again.answer(again.cards[1], 'decline')
+  assert.deepEqual(answers.at(-1), [3, 'decline'])
+  assert.deepEqual(tablet.cards, [])
+})
+
+test('An old connection that fails late only refuses the approvals that are still its own', async t => {
+  const { answers, connect, ask, turn } = await codexApprovals(t)
+  let fail
+  const sending = new Promise((_, refuse) => { fail = refuse })
+  const old = await connect('old', 'phone', () => sending)
+  await old.start()
+  await turn('turn/started', 'turn')
+  await ask(1)
+  assert.deepEqual(old.cards, [])
+  // The phone switches to another relay while the old one still tries to send the approval.
+  const back = await connect('back', 'phone', shown => { if (shown === 1) throw new Error('Not sent') })
+  assert.deepEqual(back.commands(), ['test 1'])
+  await old.peer.closeAll()
+  fail(new Error('Not sent'))
+  await setImmediate()
+  assert.deepEqual(answers, [])
+  await back.answer(back.cards[0], 'accept')
+  assert.deepEqual(answers, [[1, 'accept']])
+  // Nobody else can have seen this one.
+  await ask(2)
+  assert.deepEqual(answers.slice(1), [[2, 'decline']])
+})
+
+test('A turn that changes its connection while Codex decides about a call follows the decision', async t => {
+  const { connect, ask, turn, meanwhile } = await codexApprovals(t)
+  const tablet = await connect('tablet', 'tablet')
+  const old = await connect('old')
+  let back
+  // The old connection ends, but Codex has started the turn: it belongs to the phone.
+  assert.equal((await meanwhile(old.start, async () => {
+    back = await connect('back')
+    await old.peer.closeAll()
+  }, 'accept')).code, 'CODEX_CONNECTION_CLOSED')
+  await assert.rejects(tablet.start(), { code: 'CODEX_TURN_OWNED' })
+  await ask(1)
+  assert.deepEqual([back.commands(), tablet.commands()], [['test 1'], []])
+  await back.answer(back.cards[0], 'accept')
+
+  // A refused message does not give the turn back to a connection that the phone has left.
+  let again
+  assert.ok(await meanwhile(back.steer, async () => { again = await connect('again') }, 'refuse'))
+  let last
+  assert.ok(await meanwhile(back.steer, async () => { last = await connect('last') }, 'refuse'))
+  await ask(2)
+  assert.deepEqual([back.commands(), again.commands(), last.commands()], [['test 1'], [], ['test 2']])
+  await last.answer(last.cards[0], 'accept')
+  await turn('turn/completed', 'turn')
+
+  // Without a turn nobody keeps the chat from the tablet.
+  assert.ok(await meanwhile(last.start, () => connect('next'), 'refuse'))
+  await tablet.start()
+})
+
 for (const enabled of [false, true]) test('Antigravity quota, workspace, detached prompts, auto-approval ' + enabled, async t => {
   const command = 'test-agy'
   const backend = 'antigravity'

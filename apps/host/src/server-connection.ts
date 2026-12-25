@@ -105,6 +105,7 @@ interface PendingTunnel {
 const DEFAULT_WEBRTC_NEGOTIATE_TIMEOUT_MS = 12_000
 const MIN_WEBRTC_NEGOTIATE_TIMEOUT_MS = 2_000
 const MAX_WEBRTC_NEGOTIATE_TIMEOUT_MS = 60_000
+const CREDENTIAL_RENEWAL_INTERVAL_MS = 86_400_000
 
 export function resolveWebRtcNegotiateTimeoutMs(hint: unknown): number {
   if (typeof hint !== 'number' || !Number.isSafeInteger(hint) || hint <= 0) {
@@ -315,6 +316,7 @@ export class HostServerConnection {
       let helloTimer: ReturnType<typeof setTimeout> | undefined
       let refreshTimer: ReturnType<typeof setTimeout> | undefined
       let livenessTimer: ReturnType<typeof setTimeout> | undefined
+      let renewalTimer: ReturnType<typeof setInterval> | undefined
       const clearLiveness = (): void => {
         if (livenessTimer === undefined) return
         clearTimeout(livenessTimer)
@@ -326,6 +328,7 @@ export class HostServerConnection {
         if (upgradeTimer !== undefined) clearTimeout(upgradeTimer)
         if (helloTimer !== undefined) clearTimeout(helloTimer)
         if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+        if (renewalTimer !== undefined) clearInterval(renewalTimer)
         clearLiveness()
         this.online = false
         socket.onopen = socket.readyState === 0
@@ -564,6 +567,11 @@ export class HostServerConnection {
             acknowledged = true
             clearTimeout(helloTimer)
             armLiveness()
+            // This connection can stay up for weeks without any request. Renew the credentials in time for the next one.
+            renewalTimer ??= setInterval(() => {
+              void this.api.authenticate(this.identity).catch(() => undefined)
+            }, CREDENTIAL_RENEWAL_INTERVAL_MS)
+            ;(renewalTimer as { unref?: () => void }).unref?.()
             // Warm the RTC backend right away: loading it lazily inside the
             // first signal.offer handler added seconds to every first WebRTC
             // negotiation and blocked the control frame queue.

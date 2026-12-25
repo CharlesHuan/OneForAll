@@ -117,6 +117,37 @@ class TestPairedNode(unittest.TestCase):
             with runtime.db.connect() as db:
                 self.assertEqual(db.execute("SELECT confirmed FROM remote_node_hosts WHERE realm_id=?",
                                             (realm,)).fetchone()[0], 1)
+
+            def returns(label):
+                for _ in range(8):
+                    # The pause between two automatic codes is over. Fetch like the Windows service does.
+                    with runtime.db.transaction() as db:
+                        db.execute("UPDATE remote_provisions SET created_at=created_at-60")
+                    config = remote.get_device_remote_config(device)
+                    if config["provisions"]:
+                        cfg.write_text(json.dumps(config), encoding="utf-8")
+                        ipc_request(ipc, "/reload-config")
+                    try:
+                        back = until(lambda: online(2), label, 4)
+                        self.assertTrue(back["host_device_id"] == status["host_device_id"])
+                        return
+                    except AssertionError:
+                        self.assertIsNone(host.poll())
+                self.fail("The computer did not return after " + label)
+            # A new password for the phones must not cut off a managed computer, and never its other relays.
+            primary = secrets.token_urlsafe(32)
+            remote.relay_admin("account", {"account": account, "password": primary}, "")
+            left = until(lambda: online(1), "the end of the primary connection")
+            self.assertEqual([r["realm_id"] for r in left["routes"] if r["online"]], [realm])
+            returns("a password change")
+            # Revoked and enrolled again, the same computer has a new Hub identity.
+            runtime.devices.decide_device(device_id=device["id"], rev=device["rev"], action="revoke")
+            remote.nodes.changed()
+            until(lambda: online(0), "revocation")
+            device = runtime.devices.provision_device(name="Test-PC", scopes={"remote_control": True})["device"]
+            remote.report_heartbeat(device, {"installed": True, "remote_version": "2.0.13",
+                                            "host_device_id": status["host_device_id"]})
+            returns("a new enrollment")
             mark = root / "primary"
             env.update(EVA_E2E_PORT=str(main), EVA_E2E_ACCOUNT=account, EVA_E2E_PASSWORD=primary,
                        EVA_E2E_NODE=edge, EVA_E2E_NODE_PASSWORD=password, EVA_E2E_SIGNAL=str(mark),
