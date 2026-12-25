@@ -31,10 +31,19 @@ def _post(endpoint, ca, action, body, token=""):
     if url.path or action not in ("pair", "sync", "update"):
         raise ValueError("节点地址仅填写协议、主机和端口。")
     conn = None
+    failure = "节点请求失败，请核对地址、证书、账号和配对状态。"
     try:
         if url.scheme == "https":
             context = ssl.create_default_context(cadata=ca or None)
             conn = http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=4)
+            if action == "pair":
+                # Verify the endpoint from the Hub's network before sending the one-time code.
+                failure = "中继 HTTPS 自检未通过，请确认端口和反向代理支持 /health。"
+                conn.request("GET", "/health")
+                health = conn.getresponse()
+                if health.status != 200 or json.loads(health.read(1025)) != {"status": "ok"}:
+                    raise ValueError
+                failure = "节点已连通，但配对失败。请核对远控账号和一次性配对码。"
         else:
             # Caller validates an explicit literal private address + opt-in.
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=4)
@@ -43,6 +52,10 @@ def _post(endpoint, ca, action, body, token=""):
             headers["Authorization"] = "Bearer " + token
         conn.request("POST", "/api/v1/node/" + action, json.dumps(body), headers)
         response = conn.getresponse()
+        if action == "pair" and response.status == 401:
+            failure = "配对码无效、已过期或节点已有绑定。请在未配对的节点上重新运行 bash scripts/install.sh pair。"
+        if action == "pair" and response.status == 409:
+            failure = "节点账号与主 Hub 的手机远控账号不一致。"
         if action == "update" and response.status == 409:
             raise _UpdateConflict
         if action == "update" and response.status in (404, 405):
@@ -53,12 +66,18 @@ def _post(endpoint, ca, action, body, token=""):
                 result = json.loads(data)
                 if isinstance(result, dict):
                     return result
+    except ssl.SSLCertVerificationError:
+        failure = "节点证书验证失败。请核对域名和有效期，自动签发的节点请粘贴完整配对信息。"
+    except ssl.SSLError:
+        failure = "节点 TLS 握手失败，请确认此端口提供 HTTPS。不会自动改用明文 HTTP。"
+    except (TimeoutError, ConnectionRefusedError):
+        failure = "主 Hub 无法连接节点，请检查域名解析、端口转发和防火墙。"
     except (http.client.HTTPException, OSError, ValueError):
         pass
     finally:
         if conn:
             conn.close()
-    raise ValueError("节点请求失败，请核对地址、证书、账号和配对状态。")
+    raise ValueError(failure)
 
 
 def _compatible(version):

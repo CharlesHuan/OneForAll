@@ -306,11 +306,11 @@ function enterAuthScreen(mode, note = '') {
   clearVaultDetail();
   nodeJobs.clear();
   state.confirmAction = null;
-  // A typed passcode never waits for the next sign-in.
-  $('vf-passcode').value = $('vg-passcode').value = '';
+  // A passcode or a one-time node ticket never waits for the next sign-in.
+  $('vf-passcode').value = $('vg-passcode').value = $('node-code').value = '';
   const dialogs = [...document.querySelectorAll('dialog[open]')];
   const forms = dialogs.filter(dialog => dialog !== $('dlg-confirm'));
-  if (note && forms.length === 1 && closeQuestions.get(forms[0])?.()) holdForm(forms[0]);
+  if (note && forms.length === 1 && forms[0] !== $('dlg-node') && closeQuestions.get(forms[0])?.()) holdForm(forms[0]);
   if (note && held.dialog) note += '没保存的内容会保留 10 分钟。';
   for (const dialog of dialogs) dialog.close();
   $('pw-form').reset();
@@ -1153,6 +1153,27 @@ $('relay-rename-form').onsubmit = async e => {
   }
 };
 
+// Accept only one public PEM. The Hub checks X.509 CA constraints before contacting a node.
+function publicNodeCA(value) {
+  if (typeof value !== 'string' || value.length > 65536) return false;
+  const pem = /^-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END CERTIFICATE-----$/.exec(value.trim());
+  if (!pem) return false;
+  const data = pem[1].replace(/\s/g, '');
+  try { return data.startsWith('MI') && btoa(atob(data)) === data; } catch { return false; }
+}
+
+function nodeCADownload(route) {
+  const button = el('button', 'sm', '下载 CA 证书');
+  button.onclick = () => {
+    const link = el('a');
+    link.download = new URL(route.endpoint).hostname + '-ca.crt';
+    link.href = URL.createObjectURL(new Blob([route.ca_pem], {type: 'application/x-x509-ca-cert'}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 40000);
+  };
+  return button;
+}
+
 function routeRow(route, managed) {
   const row = el('div', 'remote-route');
   row.dataset.key = 'route:' + route.id;
@@ -1169,6 +1190,10 @@ function routeRow(route, managed) {
     el('span', '', `优先级 ${route.priority} · 注册域 ${route.realm_id}`),
     el('p', 'sub', `${route.force_relay ? '强制中继' : '允许直连'} · ${route.ca_pem ? '自定义 CA' : '默认信任链'}`)
   );
+  if (route.endpoint.startsWith('https://') && publicNodeCA(route.ca_pem)) {
+    settings.append(nodeCADownload(route), el('p', 'sub',
+      '现有 Android 客户端需要在系统中手动安装一次 CA。此操作影响系统信任，请仅安装已核实来源的证书。'));
+  }
   if (managed) {
     row.append(info, settings, el('span', 'pill muted', '配置文件管理'));
     return row;
@@ -1193,29 +1218,91 @@ function routeRow(route, managed) {
   return row;
 }
 
+function parseNodeTicket(value) {
+  if (!value.includes('.')) return null;
+  try {
+    const [, payload, code] = /^OFA1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(value);
+    const bytes = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    const raw = new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
+    const data = JSON.parse(raw);
+    const {endpoint, ca_pem} = data;
+    // Match the installer's DNS-only node_address before URL normalisation.
+    const domain = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9][0-9]{0,4})?$/;
+    if (typeof endpoint !== 'string' || !domain.test(endpoint) || new URL(endpoint).hostname.length > 253 ||
+        Object.keys(data).length !== 2 || JSON.stringify(data) !== raw || !publicNodeCA(ca_pem)) throw new Error();
+    return {endpoint, ca: ca_pem.trim(), code};
+  } catch {
+    // JSON/URL parser errors may quote sensitive input.
+    throw new Error('配对信息无效，请从节点终端重新复制完整内容。');
+  }
+}
+
+function fillNodeTicket(ticket) {
+  const endpoint = $('node-endpoint'), ca = $('node-ca'), name = $('node-name');
+  if (endpoint.readOnly) {
+    if (name.value === name.dataset.suggested) name.value = '';
+    endpoint.value = ca.value = '';
+  }
+  endpoint.readOnly = ca.readOnly = $('node-http').disabled = !!ticket;
+  $('node-trust').checked = false;
+  $('node-trust').required = !!ticket;
+  $('node-review').hidden = !ticket;
+  $('node-origin').textContent = ticket?.endpoint || '';
+  if (!ticket) return;
+  endpoint.value = ticket.endpoint;
+  ca.value = ticket.ca;
+  $('node-http').checked = false;
+  name.dataset.suggested = new URL(ticket.endpoint).hostname.slice(0, 96);
+  if (!name.value.trim()) name.value = name.dataset.suggested;
+}
+
+$('node-code').oninput = () => {
+  $('node-error').textContent = '';
+  try { fillNodeTicket(parseNodeTicket($('node-code').value.trim())); }
+  catch (error) {
+    fillNodeTicket(null);
+    $('node-error').textContent = error.message;
+  }
+};
 $('node-add').onclick = () => {
   $('node-error').textContent = '';
   openForm($('dlg-node'));
 };
 $('node-cancel').onclick = () => $('dlg-node').close();
-$('dlg-node').onclose = () => $('node-form').reset();
+closeQuestions.set($('dlg-node'), () => $('node-save').disabled ? [] : formChanged($('dlg-node')));
+$('dlg-node').onclose = () => {
+  $('node-form').reset();
+  fillNodeTicket(null);
+};
 $('node-form').onsubmit = async event => {
   event.preventDefault();
-  $('node-save').disabled = true;
+  if ($('node-save').disabled) return;
   $('node-error').textContent = '';
   try {
+    const input = $('node-code').value.trim(), ticket = parseNodeTicket(input);
+    const endpoint = $('node-endpoint').value.trim(), ca_pem = $('node-ca').value.trim();
+    const allow_http = $('node-http').checked;
+    if (ticket) {
+      if (!$('node-trust').checked || $('node-origin').textContent !== ticket.endpoint ||
+          endpoint !== ticket.endpoint || ca_pem !== ticket.ca || allow_http)
+        throw new Error('请重新核对配对信息的来源、地址和证书。');
+    } else if ($('node-endpoint').readOnly || !/^[A-Za-z0-9_-]{32,128}$/.test(input)) {
+      throw new Error('请填写节点生成的一次性配对码。');
+    }
+    $('node-save').disabled = $('node-cancel').disabled = true;
     const request = api('/api/admin/remote/nodes/pair', {
-      name: $('node-name').value.trim(), endpoint: $('node-endpoint').value.trim(),
-      priority: $('node-priority').valueAsNumber, kind: 'relay', code: $('node-code').value.trim(),
-      ca_pem: $('node-ca').value.trim(), allow_http: $('node-http').checked,
+      name: $('node-name').value.trim(), endpoint, ca_pem, allow_http,
+      priority: $('node-priority').valueAsNumber, kind: 'relay', code: ticket?.code || input,
     });
     $('node-code').value = '';
+    fillNodeTicket(null);
     await request;
     $('dlg-node').close();
     showToast('节点已配对，首次线路和电脑授权正在同步。');
     await loadRemote();
-  } catch (error) { $('node-error').textContent = error.message; }
-  finally { $('node-save').disabled = false; }
+  } catch (error) {
+    $('node-error').textContent = error.message + ($('node-save').disabled ? ' 请重新粘贴配对信息后再试。' : '');
+  } finally { $('node-save').disabled = $('node-cancel').disabled = false; }
 };
 
 // Poll only a running check or upgrade. Re-rendering the remote list must

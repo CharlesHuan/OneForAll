@@ -1,0 +1,9 @@
+{
+    auto_https disable_redirects
+    skip_install_trust
+}
+
+https://{$EVA_TLS_DOMAIN} {
+    tls internal
+    reverse_proxy relay:8080
+}

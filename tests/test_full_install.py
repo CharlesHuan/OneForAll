@@ -206,7 +206,8 @@ class FullInstall(unittest.TestCase):
             calls.append(cmd)
             if cmd[-3:] == ["config", "--format", "json"]:
                 config = install.read_node_env(Path(cmd[cmd.index("--env-file") + 1]))
-                self.assertIn(str(deploy.DEPLOY / "compose.node-tls.yaml"), cmd)
+                overlay = "compose.node-local.yaml" if "EVA_TLS_ISSUER" in config else "compose.node-tls.yaml"
+                self.assertIn(str(deploy.DEPLOY / overlay), cmd)
                 port = {"published": config["EVA_TLS_PORT"], "host_ip": config["EVA_TLS_IP"], "target": 443}
                 services = {"relay": {"ports": [port] if leaked_port else []}, "https": {"ports": [port]}}
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"services": services}))
@@ -298,6 +299,9 @@ class FullInstall(unittest.TestCase):
         path = self.home / "node.env"
         old = path.read_bytes()
         change = ["upgrade", "--domain", "https://relay.example.org:18090"]
+        # A partial user-supplied certificate must not silently change issuers.
+        (self.home / "tls").mkdir()
+        (self.home / "tls/fullchain.pem").touch()
         with self.assertRaisesRegex(SystemExit, "未找到证书链"):
             self.node_wizard(*change)
         with patch.object(install, "verify_node_tls"), patch.object(install, "check_node_https") as health:
@@ -323,6 +327,49 @@ class FullInstall(unittest.TestCase):
             renew = self.node_wizard("upgrade", initialized="yes", paired="yes")
             self.assertIn("--force-recreate", renew[-1])
             self.assertEqual(install.read_node_env(path), cfg)
+
+    def test_local_ca_migrates_once_verifies_tls_then_pairs(self):
+        self.node_wizard("node", "--domain", "relay.example.org", "--ip", "10.3.0.7", "--private-http")
+        path = self.home / "node.env"
+        before = path.read_bytes()
+        args = ("upgrade", "--domain", "relay.example.org:18090")
+        self.node_wizard(*args, "--dry-run", tty=False)
+        self.assertEqual(path.read_bytes(), before)
+        for options in ({"leaked_port": True}, {"paired": "yes"}, {"caddy_error": True}):
+            with self.assertRaises(SystemExit):
+                self.node_wizard(*args, initialized="yes", **options)
+            self.assertEqual(path.read_bytes(), before)
+        cert = self.home / "test-ca.crt"
+        ensure_self_signed_tls(cert, self.home / "test.key", ("relay.example.org",))
+        pem = cert.read_text()
+        def health(values, ca_file):
+            self.assertEqual(Path(ca_file).read_text(), pem)
+            self.assertEqual(values["EVA_PUBLIC_URL"], "https://relay.example.org:18090")
+        with patch.object(install, "node_public_ca", return_value=pem), patch.object(
+                install, "check_node_https", side_effect=health) as check:
+            calls = self.node_wizard(*args, initialized="yes")
+            self.assertEqual(check.call_count, 1)
+            cfg = install.read_node_env(path)
+            self.assertEqual(cfg["EVA_TLS_ISSUER"], "internal")
+            self.assertNotIn("http://", path.read_text())
+            self.assertNotIn("EVA_TLS_KEY", cfg)
+            self.assertNotIn("CERTIFICATE", path.read_text())
+            self.assertEqual(calls[-1][-3:-1], ["pair", "--with-ca"])
+            self.assertNotIn("-T", calls[-1])
+            self.assertEqual(base64.b64decode(calls[-1][-1]).decode(), pem)
+            self.assertEqual(self.node_wizard("pair")[-1], calls[-1])
+            self.assertFalse(any("--with-ca" in cmd for cmd in self.node_wizard(
+                "upgrade", initialized="yes", paired="yes")))
+            check.side_effect = ValueError("TLS self-check failed")
+            with self.assertRaisesRegex(SystemExit, "TLS self-check failed"):
+                self.node_wizard("pair")
+
+    def test_local_ca_only_exports_a_public_ca(self):
+        cert, key = self.home / "ca.crt", self.home / "test.key"
+        ensure_self_signed_tls(cert, key, ("relay.example.org",))
+        for bad in ("", "invalid", key.read_text(), cert.read_text() + key.read_text(), cert.read_text() * 2):
+            with self.assertRaisesRegex(ValueError, "公开 CA"):
+                install.node_public_ca(lambda *args, **options: bad.strip())
 
     def test_custom_https_interactive_install_and_validation(self):
         cert, key = (self.home / "chain.pem").as_posix(), (self.home / "server.key").as_posix()
@@ -361,12 +408,14 @@ class FullInstall(unittest.TestCase):
         with patch.object(install, "verify_node_tls") as check, patch.object(install, "check_node_https"):
             for port in (1234, 2443, 65535):
                 self.node_wizard("node", "--domain", f"BRANCH.example.org:{port}", "--ip", "10.3.0.7",
-                                 "--dry-run", tty=False)
+                                 "--tls-cert", (self.home / "cert.pem").as_posix(),
+                                 "--tls-key", (self.home / "key.pem").as_posix(), "--dry-run", tty=False)
                 cfg = check.call_args.args[0]
                 self.assertEqual(cfg["EVA_PUBLIC_URL"], f"https://branch.example.org:{port}")
                 self.assertEqual(cfg["EVA_TLS_PORT"], str(port))
-            self.node_wizard("node", responses=["1", "relay.example.org:7443", "10.3.0.7",
-                             (self.home / "cert.pem").as_posix(), (self.home / "key.pem").as_posix()])
+            with patch.object(install, "node_public_ca", return_value="public CA"):
+                self.node_wizard("node", responses=["1", "relay.example.org:7443", "10.3.0.7"])
+        self.assertEqual(install.read_node_env(self.home / "node.env")["EVA_TLS_ISSUER"], "internal")
         self.assertEqual(install.read_node_env(self.home / "node.env")["EVA_PUBLIC_URL"],
                          "https://relay.example.org:7443")
 

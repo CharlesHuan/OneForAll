@@ -701,16 +701,17 @@
 <dialog id="dlg-node" class="modal" aria-labelledby="node-title">
   <form id="node-form" autocomplete="off">
     <h2 id="node-title">配对轻量中继</h2>
-    <p class="sub">在另一台服务器上运行 <code>bash scripts/install.sh node</code>，使用相同的远控账号名和独立密码。需要新配对码时运行 <code>bash scripts/install.sh pair</code>。</p>
+    <p class="sub">首次安装运行 <code>bash scripts/install.sh node</code>。已安装的节点运行 <code>bash scripts/install.sh pair</code>。配对码 10 分钟内有效，请勿转发。</p>
+    <label class="field"><span>一次性配对码或完整配对信息</span><input id="node-code" type="password" autocomplete="off" required maxlength="98304" placeholder="粘贴 OFA1. 开头的整段内容可自动填写" spellcheck="false"></label>
     <label class="field"><span>节点名称</span><input id="node-name" maxlength="96" required placeholder="如 办公室"></label>
     <label class="field"><span>Hub 和电脑都能访问的中继地址（域名可带端口，默认 HTTPS）</span><input id="node-endpoint" type="text" inputmode="url" required maxlength="2048" placeholder="relay.example.org:8443" spellcheck="false"></label>
-    <label class="field"><span>一次性配对码</span><input id="node-code" type="password" autocomplete="off" required maxlength="128"></label>
+    <label class="remote-status" id="node-review" hidden><input id="node-trust" type="checkbox"> 我已核对 <strong id="node-origin"></strong>，确认配对信息来自我管理的节点终端，并信任该节点的自建 CA。</label>
     <label class="field"><span>优先级（数字小的优先）</span><input id="node-priority" type="number" min="0" max="10000" required value="20"></label>
     <details><summary>自定义证书或加密专网</summary>
       <label class="field"><span>CA 公开证书（PEM，选填）</span><textarea id="node-ca" rows="3" maxlength="65536" spellcheck="false"></textarea></label>
       <label class="inline-check"><input id="node-http" type="checkbox"> 允许私网 IP 使用 HTTP。仅限隔离测试或加密隧道，普通局域网请用 HTTPS。</label>
     </details>
-    <p class="sub">配对成功后自动创建第一条线路。节点暂时离线时，权限撤销需等它恢复连接并完成同步。</p>
+    <p class="sub">节点与主中继的远控账号名须一致。配对成功后自动创建第一条线路。节点离线时，撤销授权要等它恢复连接后生效。</p>
     <p class="err-msg" id="node-error" role="alert"></p>
     <div class="modal-actions">
       <button type="button" id="node-cancel">取消</button>

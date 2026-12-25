@@ -21,7 +21,7 @@ TOP = ['.gitignore', '.npmrc', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace
        'apps/hub/Dockerfile', 'apps/hub/Dockerfile.dockerignore', 'apps/hub/run.py',
        'apps/hub/requirements.txt', 'deploy/hub.env.example', 'deploy/routes.example.json',
        'deploy/compose.yaml', 'deploy/Caddyfile', 'deploy/compose.node-tls.yaml', 'deploy/Caddyfile.node-tls',
-       'deploy/compose.node-updater.yaml',
+       'deploy/compose.node-updater.yaml', 'deploy/compose.node-local.yaml', 'deploy/Caddyfile.node-local',
        'deploy/.env.example', 'deploy/release-channels.json']
 IGNORE = {'node_modules', 'dist', 'generated', 'build', '.expo', '.cxx', '.gradle', '__pycache__'}
 FORBIDDEN = {'.keystore', '.p12', '.jks', '.pem', '.cer', '.der', '.crt', '.key', '.planet', '.moon',

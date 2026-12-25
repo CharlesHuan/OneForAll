@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -13,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -286,25 +288,28 @@ def node_config(host: str, port: int, domain: str, proxy: str) -> dict[str, str]
             "EVA_PUBLIC_URL": public or private, "EVA_RELAY_ORIGINS": private if public else ""}
 
 
-def tls_node_config(ip: str, port: int, domain: str, cert: str, key: str) -> dict[str, str]:
+def tls_node_config(ip: str, port: int, domain: str, cert: str = "", key: str = "") -> dict[str, str]:
     # The relay advertises the outside origin. Only Caddy publishes a host port.
     private_ip(ip)
     if not 1 <= port <= 65535 or len(domain) > 253 or not re.fullmatch(DOMAIN, domain):
         raise ValueError("请检查 HTTPS 域名（不含协议和端口）及端口号（1–65535）。")
+    public = "https://" + domain + ("" if port == 443 else f":{port}")
+    settings = {**node_config("127.0.0.1", 8080, "", public), "EVA_TLS_DOMAIN": domain,
+                "EVA_TLS_IP": ip, "EVA_TLS_PORT": str(port)}
+    if not cert and not key:
+        return {**settings, "EVA_TLS_ISSUER": "internal"}
     for name in (cert, key):
         if not Path(name).is_absolute() or not re.fullmatch(r"[\w./ +@:-]+", name) or name != name.strip():
             raise ValueError("证书和私钥须使用绝对路径，不能包含引号、换行或变量。")
     if cert == key:
         raise ValueError("请分别指定证书链和私钥文件。")
-    public = "https://" + domain + ("" if port == 443 else f":{port}")
-    return {**node_config("127.0.0.1", 8080, "", public), "EVA_TLS_DOMAIN": domain,
-            "EVA_TLS_IP": ip, "EVA_TLS_PORT": str(port), "EVA_TLS_CERT": cert, "EVA_TLS_KEY": key}
+    return {**settings, "EVA_TLS_CERT": cert, "EVA_TLS_KEY": key}
 
 
 def tls_settings(args: argparse.Namespace, home: Path, old: dict[str, str], *, interactive=False,
                  address: str = "") -> dict[str, str]:
     if args.private_http or args.proxy_url or args.port is not None:
-        raise ValueError("自备证书模式只开放 HTTPS，请勿同时指定 --private-http、--proxy-url 或 --port。")
+        raise ValueError("指定 HTTPS 端口时请勿同时指定 --private-http、--proxy-url 或 --port。")
     raw = address or args.domain or old.get("EVA_TLS_DOMAIN") or old.get("EVA_DOMAIN") or ask("证书对应的域名或域名:端口")
     domain, port = node_address(raw)
     if port is not None and args.https_port not in (None, port):
@@ -320,6 +325,10 @@ def tls_settings(args: argparse.Namespace, home: Path, old: dict[str, str], *, i
     if interactive:
         cert = ask("完整证书链文件路径", cert)
         key = ask("私钥文件路径（只填路径）", key)
+    # Never replace an existing trust configuration if a mounted file disappears.
+    if not interactive and not args.tls_cert and (old.get("EVA_TLS_ISSUER") == "internal" or (
+            "EVA_TLS_CERT" not in old and not os.path.lexists(cert) and not os.path.lexists(key))):
+        cert = key = ""
     values = tls_node_config(ip, port, domain, cert, key)
     # A migration can legitimately take over the current node's HTTP socket.
     if not ((ip, str(port)) in ((old.get("EVA_PUBLISH_IP"), old.get("EVA_PUBLISH_PORT")),
@@ -348,11 +357,31 @@ def verify_node_tls(values: dict[str, str]) -> None:
         raise ValueError("证书验证失败。请核对域名、有效期、完整证书链和系统信任库。") from None
 
 
-def check_node_https(values: dict[str, str]) -> None:
+def node_public_ca(docker) -> str:
+    # Caddy may still be creating the local PKI when Compose reports "running".
+    for attempt in range(6):
+        try:
+            pem = docker("exec", "-T", "https", "cat", "/data/caddy/pki/authorities/local/root.crt", read=True)
+            if re.fullmatch(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]{1,8192}-----END CERTIFICATE-----", pem):
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.load_verify_locations(cadata=pem)
+                if len(context.get_ca_certs()) == 1:
+                    return pem + "\n"
+            break
+        except subprocess.CalledProcessError:
+            if attempt < 5:
+                time.sleep(1)
+        except ssl.SSLError:
+            break
+    raise ValueError("无法读取节点的公开 CA 证书，请检查 HTTPS 容器和原 Caddy 数据卷。")
+
+
+def check_node_https(values: dict[str, str], ca_file: str = "") -> None:
     # Check SNI, certificate trust and the public Host without depending on NAT loopback.
     endpoint = f"{values['EVA_TLS_DOMAIN']}:{values['EVA_TLS_PORT']}:{values['EVA_TLS_IP']}"
     try:
-        body = capture("curl", "-q", "--noproxy", "*", "--resolve", endpoint, "--fail", "--silent",
+        trust = ["--cacert", ca_file, "--capath", str(Path(ca_file).parent)] if ca_file else []
+        body = capture("curl", "-q", "--noproxy", "*", "--resolve", endpoint, "--fail", "--silent", *trust,
                        "--max-time", "3", "--retry", "3", "--retry-delay", "1", "--retry-connrefused",
                        values["EVA_PUBLIC_URL"] + "/health")
         if json.loads(body) == {"status": "ok"}:
@@ -368,10 +397,10 @@ def node_settings(args: argparse.Namespace, home: Path) -> dict[str, str]:
     if not (domain or proxy or private):
         mode = ask("节点入口  1 域名或域名:端口  2 已有 HTTPS 反代  3 仅隔离私网  4 自备证书", "1")
         if mode == "1":
-            address = ask("中继域名或域名:端口（默认自动 HTTPS，非标准端口需提供证书）")
+            address = ask("中继域名或域名:端口（默认用公网 HTTPS，自定义端口可自动签发节点证书）")
             domain, port = node_address(address)
             if port not in (None, 443):
-                return tls_settings(args, home, {}, interactive=True, address=address)
+                return tls_settings(args, home, {}, address=address)
         elif mode == "2":
             proxy = ask("已有 HTTPS 反向代理的域名或域名:端口")
         elif mode == "4":
@@ -411,7 +440,7 @@ def read_node_env(path: Path) -> dict[str, str]:
         data = dict(line.split("=", 1) for line in raw.splitlines()[1:])
         if "EVA_TLS_DOMAIN" in data:
             values = tls_node_config(data["EVA_TLS_IP"], int(data["EVA_TLS_PORT"]), data["EVA_TLS_DOMAIN"],
-                                     data["EVA_TLS_CERT"], data["EVA_TLS_KEY"])
+                                     data.get("EVA_TLS_CERT", ""), data.get("EVA_TLS_KEY", ""))
         else:
             proxy = data["EVA_PUBLIC_URL"] if not data["EVA_DOMAIN"] and data["EVA_PUBLIC_URL"].startswith("https:") else ""
             values = node_config(data["EVA_PUBLISH_IP"], int(data["EVA_PUBLISH_PORT"]), data["EVA_DOMAIN"], proxy)
@@ -446,15 +475,22 @@ def install_node(args: argparse.Namespace, home: Path) -> None:
             raise ValueError("已有 node.env，重复运行只需指定原 --home。")
         values = old
     custom = "EVA_TLS_DOMAIN" in values
+    internal = values.get("EVA_TLS_ISSUER") == "internal"
     changing = not fresh and old != values
     print("轻量中继入口    " + values["EVA_PUBLIC_URL"])
     if values["EVA_RELAY_ORIGINS"]:
         print("隔离私网入口    " + values["EVA_RELAY_ORIGINS"])
     if custom:
-        print(f"仅在 {values['EVA_TLS_IP']}:{values['EVA_TLS_PORT']} 提供 HTTPS，证书需自行续期。")
+        print(f"仅在 {values['EVA_TLS_IP']}:{values['EVA_TLS_PORT']} 提供 HTTPS。")
+        if internal:
+            print("节点自动签发并续期，保留 Caddy 数据卷。主 Hub 配对时导入公开 CA，安卓需手动信任一次。")
+            if args.action != "status" and not shutil.which("curl"):
+                raise ValueError("节点 HTTPS 自检需要 curl。")
+        else:
+            print("使用自备证书，请自行续期。")
         if changing:
             print("将替换原节点入口，取消原有 HTTP 端口和自动 HTTPS 端口映射，保留节点数据卷。")
-        if args.action not in ("status", "pair"):
+        if not internal and args.action not in ("status", "pair"):
             verify_node_tls(values)
     elif not values["EVA_DOMAIN"] and values["EVA_PUBLIC_URL"].startswith("https:"):
         print("现有反向代理请保留 Host 和 WebSocket 升级，上游为 http://"
@@ -469,7 +505,8 @@ def install_node(args: argparse.Namespace, home: Path) -> None:
         prefix = ["docker", "compose", "--project-name", NODE_PROJECT, "--env-file", str(source),
                   "-f", str(deploy.DEPLOY / "compose.yaml")]
         if custom:
-            prefix.extend(["-f", str(deploy.DEPLOY / "compose.node-tls.yaml")])
+            override = "compose.node-local.yaml" if internal else "compose.node-tls.yaml"
+            prefix.extend(["-f", str(deploy.DEPLOY / override)])
         if updater:
             prefix.extend(["-f", str(deploy.DEPLOY / "compose.node-updater.yaml")])
         if "https" in services:
@@ -508,6 +545,16 @@ def install_node(args: argparse.Namespace, home: Path) -> None:
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError("请在交互终端操作，禁止将配对码重定向到日志。")
+
+    def verify_local() -> str:
+        pem = node_public_ca(docker)
+        with tempfile.TemporaryDirectory() as tmp:
+            public = Path(tmp) / "node.crt"
+            public.write_text(pem, encoding="ascii")
+            check_node_https(values, str(public))
+        return pem
+
+    public_ca = ""
     if args.action != "pair":
         profile = None
         if updater_supported():
@@ -545,7 +592,8 @@ def install_node(args: argparse.Namespace, home: Path) -> None:
             elif initialized != "yes":
                 raise ValueError("未找到已初始化的节点卷，停止升级。请检查原部署。")
             if changing:
-                if (values["EVA_PUBLIC_URL"] != old["EVA_PUBLIC_URL"] and
+                if ((values["EVA_PUBLIC_URL"] != old["EVA_PUBLIC_URL"] or
+                     internal != (old.get("EVA_TLS_ISSUER") == "internal")) and
                         docker("run", "--rm", "--no-deps", "-T", "relay", "paired", read=True) != "no"):
                     raise ValueError("节点已配对。更换入口前请先在主 Hub 解除配对，切换后用新地址重新配对。")
                 if read_node_env(path) != old:
@@ -564,17 +612,27 @@ def install_node(args: argparse.Namespace, home: Path) -> None:
             # Release the old HTTP socket first. Refresh bind mounts on certificate renewal.
             docker("up", "--wait", "-d", "relay")
             docker("up", "--wait", "-d", "--no-deps", "--force-recreate", "https")
-            check_node_https(values)
-            print("本机 HTTPS 验证通过。请从主 Hub 所在网络检查 " + values["EVA_PUBLIC_URL"] + "/health")
-            if changing and values["EVA_PUBLIC_URL"] != old["EVA_PUBLIC_URL"]:
+            if internal:
+                public_ca = verify_local()
+            else:
+                check_node_https(values)
+            print("本机 HTTPS 验证通过。主 Hub 配对时将自动检查节点入口。")
+            if changing and not internal and values["EVA_PUBLIC_URL"] != old["EVA_PUBLIC_URL"]:
                 print("准备配对时，在原目录运行 bash scripts/install.sh pair，按原安装方式指定配置目录。")
         else:
             docker("up", "--wait", "-d", *services)
         if updater:
             hub_updater.activate_node(updater, json.loads(docker("config", "--format", "json", read=True)))
             print("已启用节点按需升级。配对后请在主 Hub 的「轻量中继节点」列表操作。")
-        if args.action == "upgrade" or docker("exec", "-T", "relay", "python", "-m", "relay", "paired", read=True) == "yes":
+        if (args.action == "upgrade" and not (changing and internal)) or docker(
+                "exec", "-T", "relay", "python", "-m", "relay", "paired", read=True) == "yes":
             return
+    if internal:
+        public_ca = public_ca or verify_local()
+        print("复制 OFA1. 开头的整行到主 Hub 的「远控管理 → 轻量中继节点 → 配对节点」。10 分钟内有效，请勿转发。")
+        docker("exec", "relay", "python", "-m", "relay", "pair", "--with-ca",
+               base64.b64encode(public_ca.encode("ascii")).decode("ascii"))
+        return
     print("在主 Hub 的远控管理中添加中继节点，填入节点入口和一次性配对码。请勿转发或截图。")
     docker("exec", "relay", "python", "-m", "relay", "pair")
 
@@ -749,7 +807,7 @@ def main(bundled: bytes | None = None) -> None:
     mode.add_argument("--domain", help="中继域名，轻量节点也可填域名:端口或 https://域名:端口")
     mode.add_argument("--proxy-url", help="中继节点已有 HTTPS 反向代理的完整外部入口")
     parser.add_argument("--port", type=int, help="中继节点的本机 HTTP 上游端口，默认 18090")
-    parser.add_argument("--https-port", type=int, help="轻量节点自备证书模式，指定对外 HTTPS 端口")
+    parser.add_argument("--https-port", type=int, help="指定节点 HTTPS 端口，没有自备证书时由节点自动签发")
     parser.add_argument("--tls-cert", help="节点完整 PEM 证书链的绝对路径，默认配置目录下的 tls/fullchain.pem")
     parser.add_argument("--tls-key", help="节点 PEM 私钥文件的绝对路径，默认配置目录下的 tls/privkey.pem")
     parser.add_argument("--private-http", action="store_true", help="明确允许隔离网或加密专网中的 HTTP 中继")

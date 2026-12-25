@@ -2,22 +2,27 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 from getpass import getpass
 import hmac
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
+import ssl
 import sys
 from threading import Event
+import time
 from typing import Iterator
+from urllib.parse import urlsplit
 
 from .config import RelayConfig
 from .db import Database
 from .node import create_pair_code
-from .remote_relay import RemoteRelayServer, initialize_relay_store
+from .remote_relay import RemoteRelayServer, _normalize_origin, initialize_relay_store
 from .remote_relay_store import ApiError, RemoteRelayStore, validate_device_id
 
 
@@ -70,7 +75,37 @@ def serve(server: RemoteRelayServer) -> None:
         server.stop()
 
 
-def pairing_code(store: RemoteRelayStore, output: Path | None) -> None:
+def pairing_prefix(encoded: str) -> str:
+    """Validate the advertised origin and one public Caddy root before rotating the code."""
+    endpoint = _normalize_origin(os.environ.get("EVA_PUBLIC_URL", ""))
+    url = urlsplit(endpoint)
+    if url.scheme != "https" or not re.fullmatch(
+        r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", url.hostname or ""
+    ):
+        raise ValueError("Pairing with a CA requires an HTTPS DNS origin in EVA_PUBLIC_URL.")
+    try:
+        pem = base64.b64decode(encoded, validate=True).decode("ascii").replace("\r\n", "\n")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=pem)
+        root, = context.get_ca_certs()
+        # Re-encode from OpenSSL. Its PEM reader can otherwise ignore extra blocks or text.
+        canonical = ssl.DER_cert_to_PEM_cert(context.get_ca_certs(binary_form=True)[0])
+        if (pem.rstrip("\n") != canonical.rstrip("\n") or root["issuer"] != root["subject"]
+                or not ssl.cert_time_to_seconds(root["notBefore"]) <= time.time() < ssl.cert_time_to_seconds(root["notAfter"])):
+            raise ValueError
+    except (ValueError, ssl.SSLError, KeyError, OverflowError):
+        raise ValueError("Expected one valid public PEM root CA certificate in standard Base64.") from None
+    data = json.dumps({"endpoint": endpoint, "ca_pem": canonical}, separators=(",", ":")).encode("utf-8")
+    return "OFA1." + base64.urlsafe_b64encode(data).decode("ascii").rstrip("=") + "."
+
+
+def pairing_code(store: RemoteRelayStore, output: Path | None, with_ca: str | None = None) -> None:
+    if with_ca is not None:
+        if output is not None or not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ValueError("Pairing with a CA requires an interactive terminal.")
+        prefix = pairing_prefix(with_ca)
+        print(prefix + create_pair_code(store))
+        return
     if output is None:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise ValueError("Use an interactive terminal or --output with a new private file.")
@@ -98,8 +133,10 @@ def main() -> None:
     commands.add_parser("devices")
     commands.add_parser("initialized", help="Check whether the local account is initialized.")
     commands.add_parser("paired", help="Check whether the node is managed by a Hub.")
-    commands.add_parser("pair", help="Create a single-use Hub pairing code, valid for 10 minutes.").add_argument(
-        "--output", type=Path, help="Write only to a new private file instead of an interactive terminal.")
+    pair = commands.add_parser("pair", help="Create a single-use Hub pairing code, valid for 10 minutes.")
+    target = pair.add_mutually_exclusive_group()
+    target.add_argument("--output", type=Path, help="Write only to a new private file instead of an interactive terminal.")
+    target.add_argument("--with-ca", metavar="BASE64", help="Include the public PEM root CA and HTTPS origin (TTY only).")
     commands.add_parser("unpair", help="Offline only. Revoke the manager and all managed Host credentials.")
     commands.add_parser("revoke").add_argument("device_id")
     options = parser.parse_args()
@@ -122,7 +159,7 @@ def main() -> None:
     if db.path.is_symlink():
         raise ValueError("Use a regular file for the relay database.")
     if options.command == "pair":
-        pairing_code(initialize_relay_store(db, config), options.output)
+        pairing_code(initialize_relay_store(db, config), options.output, options.with_ca)
         return
     if options.command == "devices":
         store = initialize_relay_store(db, config)

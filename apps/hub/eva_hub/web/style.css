@@ -385,6 +385,8 @@ summary::marker{color:var(--muted)}
 .remote-route code{display:block;margin-top:4px;color:var(--muted)}
 #node-list .remote-route{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(210px,.8fr)}
 #node-list .remote-route>.btn-group{justify-content:flex-end}
+#node-review{display:block;cursor:pointer}
+#node-form [readonly]{background:var(--soft)}
 .node-update .btn-group{margin-top:8px}
 .node-update .node-error{color:var(--bad)}
 #dlg-route .field,#dlg-remote-provision .field{min-width:0}

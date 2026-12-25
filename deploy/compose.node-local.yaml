@@ -1,0 +1,11 @@
+# The CA stays inside this node's persistent Caddy volume.
+services:
+  relay:
+    ports: !reset []
+  https:
+    environment:
+      EVA_TLS_DOMAIN: ${EVA_TLS_DOMAIN:?Missing node domain}
+    ports: !override
+      - "${EVA_TLS_IP:?Missing node address}:${EVA_TLS_PORT:?Missing HTTPS port}:443/tcp"
+    volumes:
+      - ./Caddyfile.node-local:/etc/caddy/Caddyfile:ro

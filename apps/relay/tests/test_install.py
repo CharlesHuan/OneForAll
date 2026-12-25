@@ -1,11 +1,15 @@
 """Cold-start and recovery checks using only the public commands and HTTP API."""
 from __future__ import annotations
 
+import base64
 import http.client
+import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import socket
 import sqlite3
 from contextlib import closing
@@ -14,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,6 +254,69 @@ class FreshInstall(unittest.TestCase):
         self.start()
         self.request("POST", sync, body, manager, expected=401)
         self.request("GET", "/api/v1/me", auth=host_token, expected=401)
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL command required for the CA fixture")
+    def test_node_pairing_with_local_ca(self):
+        from relay.__main__ import main
+
+        self.init()
+        endpoint = "https://relay.example.org:18090"
+        conf = self.directory / "openssl.cnf"
+        conf.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
+
+        def certificate(ca):
+            return subprocess.run([
+                "openssl", "req", "-config", str(conf), "-x509", "-newkey", "ec",
+                "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", os.devnull, "-days", "1",
+                "-subj", "/CN=Relay test", "-addext", "basicConstraints=critical,CA:" + ca,
+            ], check=True, capture_output=True).stdout.replace(b"\r\n", b"\n")
+
+        pem = certificate("TRUE")
+        encoded = base64.b64encode(pem).decode()
+        self.env["EVA_PUBLIC_URL"] = endpoint
+        target = self.directory / "pairing"
+        self.assertFalse(self.run_cli("pair", "--with-ca", encoded, ok=False))
+        self.assertFalse(self.run_cli("pair", "--with-ca", encoded, "--output", str(target), ok=False))
+        self.assertFalse(target.exists())
+
+        def issue(value, origin=endpoint, tty_in=True, tty_out=True):
+            output = io.StringIO()
+            with (patch.dict(os.environ, {**self.env, "EVA_PUBLIC_URL": origin}, clear=True),
+                  patch.object(sys, "argv", ["relay", "pair", "--with-ca", value]),
+                  patch.object(sys, "stdin", io.StringIO()), patch.object(sys, "stdout", output),
+                  patch.object(sys.stdin, "isatty", return_value=tty_in),
+                  patch.object(output, "isatty", return_value=tty_out), patch.object(os, "umask")):
+                try:
+                    main()
+                except ValueError:
+                    self.assertFalse(output.getvalue())
+                    raise
+            return output.getvalue()
+
+        line = issue(encoded)
+        self.assertTrue(bool(re.fullmatch(r"OFA1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}\n", line)))
+        _, metadata, code = line.strip().split(".")
+        payload = base64.urlsafe_b64decode(metadata + "=" * (-len(metadata) % 4))
+        self.assertTrue(payload == json.dumps({"endpoint": endpoint, "ca_pem": pem.decode()},
+                                              separators=(",", ":")).encode())
+        for bad in ("", "http://relay.example.org", "https://localhost", "https://192.0.2.1",
+                    "https://user@relay.example.org", endpoint + "/other", endpoint + "?query"):
+            with self.assertRaises(ValueError):
+                issue(encoded, bad)
+        for bad in (pem + pem, pem + b"extra", b"not a certificate", certificate("FALSE")):
+            with self.assertRaises(ValueError):
+                issue(base64.b64encode(bad).decode())
+        with self.assertRaises(ValueError):
+            issue(encoded + "!")
+        with self.assertRaises(ValueError):
+            issue(encoded, tty_in=False)
+        with self.assertRaises(ValueError):
+            issue(encoded, tty_out=False)
+
+        # Failed validation must leave the original ten-minute, single-use code intact.
+        self.start()
+        self.request("POST", "/api/v1/node/pair", {"code": code})
+        self.request("POST", "/api/v1/node/pair", {"code": code}, expected=401)
 
     def test_node_pairing_rotation_and_account_change(self):
         self.init()

@@ -191,6 +191,90 @@ enterAuthScreen('login', 'expired');
 assert.equal(hidden, 2, 'no secret behind the sign-in page');
 """)
 
+    def test_node_ticket_and_public_ca(self):
+        js = (WEB / "app.js").read_text("utf-8")
+        panel = js[js.index("function publicNodeCA("):js.index("// Poll only a running check")]
+        self.run_node(DIALOGS + dialog_code(js) + panel + r"""
+const ca_pem = require('node:tls').rootCertificates[0].trim() + '\n';
+const endpoint = 'https://relay.example.org:18090';
+const code = Buffer.alloc(32, 1).toString('base64url');
+const ticket = (fields = {}) => 'OFA1.' + Buffer.from(JSON.stringify({endpoint, ca_pem, ...fields})).toString('base64url') + '.' + code;
+for (const bad of ['http://host.test', 'https://1.2.3.4', 'https://host.test:0', 'https://host.test:65536',
+  'https://a@host.test', endpoint + '/..', endpoint + '?', endpoint + '#a', endpoint + '\\path']) {
+  assert.throws(() => parseNodeTicket(ticket({endpoint: bad})), /配对信息无效/);
+}
+for (const bad of [ticket({extra: 1}), ticket({ca_pem: ca_pem + ca_pem}), ticket({ca_pem: ''}),
+  ticket({ca_pem: ca_pem + '-----BEGIN ' + 'PRIVATE KEY-----'}), ticket().slice(0, -1), 'OFA1.invalid.' + code]) {
+  assert.throws(() => parseNodeTicket(bad), /配对信息无效/);
+}
+const dialog = $('dlg-node'), form = $('node-form'), address = $('node-endpoint'), cert = $('node-ca');
+const secret = $('node-code'), trust = $('node-trust'), http = $('node-http');
+$('node-name').dataset = {};
+$('node-priority').valueAsNumber = 20;
+dialog.form.elements = [address, cert, secret, $('node-name')];
+form.reset = () => { for (const item of dialog.form.elements) item.value = '' };
+const paste = value => { secret.value = value; secret.oninput() };
+const submit = () => form.onsubmit(new Event('submit'));
+const calls = [], loadRemote = async () => {};
+const api = async (path, body) => {
+  calls.push({path, body});
+  if (calls.length === 1) throw new Error('暂时不可达');
+};
+const el = tag => $(tag);
+(async () => {
+  $('node-add').click();
+  http.checked = true;
+  paste(ticket());
+  assert.ok(address.readOnly && cert.readOnly && http.disabled && !http.checked);
+  assert.equal(address.value, endpoint);
+  assert.equal(cert.value, ca_pem.trim());
+  assert.equal($('node-name').value, 'relay.example.org');
+  assert.ok(!$('node-review').hidden && $('node-origin').textContent === endpoint);
+  await submit();
+  trust.checked = true;
+  address.value = 'https://other.test';
+  await submit();
+  address.value = endpoint;
+  cert.value = '';
+  await submit();
+  cert.value = ca_pem.trim();
+  http.checked = true;
+  await submit();
+  assert.equal(calls.length, 0);
+  paste(ticket());
+  assert.ok(!trust.checked);
+  trust.checked = true;
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/admin/remote/nodes/pair');
+  assert.deepEqual(calls[0].body, {name: 'relay.example.org', endpoint, ca_pem: ca_pem.trim(), allow_http: false,
+    priority: 20, kind: 'relay', code});
+  assert.ok(dialog.open && !$('node-save').disabled && !secret.value && !cert.value && !address.value);
+  paste(ticket());
+  trust.checked = true;
+  await submit();
+  assert.ok(!dialog.open && !secret.value);
+  $('node-add').click();
+  paste(ticket());
+  paste(code);
+  assert.ok(!address.readOnly && !cert.readOnly && !http.disabled && !trust.required && !cert.value);
+  address.value = 'http://10.20.30.40:18090';
+  http.checked = true;
+  await submit();
+  assert.ok(calls[2].body.allow_http && !calls[2].body.ca_pem);
+  $('node-add').click();
+  paste(ticket());
+  enterAuthScreen('login', 'expired');
+  assert.ok(!secret.value && !held.dialog && !held.texts.size);
+  let saved;
+  URL.createObjectURL = blob => { saved = blob; return 'blob:local' };
+  $('a').onclick = () => {};
+  nodeCADownload({endpoint, ca_pem}).click();
+  assert.equal($('a').download, 'relay.example.org-ca.crt');
+  assert.equal(await saved.text(), ca_pem);
+})();
+""")
+
     def test_an_expired_session_keeps_forms_out_of_the_page(self):
         js = (WEB / "app.js").read_text("utf-8")
         self.run_node(DIALOGS + dialog_code(js) + r"""

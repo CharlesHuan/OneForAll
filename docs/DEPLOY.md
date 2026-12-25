@@ -557,7 +557,7 @@ python3 scripts/deploy.py status
 
 1. 在第二台服务器克隆同一个项目，在源码根目录运行 `sudo bash scripts/install.sh node`。选择下表中的入口。首次设置的**账号名须和主 Hub 的手机远控账号一致**，节点可用独立密码。已有配置时请使用原目录。重跑会保留已初始化的账号。
 2. 使用主 Hub、电脑和手机都能访问的节点入口。反向代理须保留原始 Host（包括非默认端口），支持 WebSocket 升级，并转发整个独立域名。先在 Hub 所在网络访问入口下的 `/health`，应返回 `{"status":"ok"}`。公网仅开放 HTTPS。使用内置 Caddy 时等待 DNS 生效及证书签发完成。
-3. 在主 Hub 的「远控管理 → 轻量中继节点」点「配对节点」，填入入口根地址和节点终端显示的一次性配对码。配对码有效期 10 分钟，仅使用一次。未完成配对时，过期可在节点上执行 `sudo bash scripts/install.sh pair`。不要把配对码写进命令行、配置、聊天或日志。
+3. 在主 Hub 的「远控管理 → 轻量中继节点」点「配对节点」。如果终端显示以 `OFA1.` 开头的整行配对信息，把整行粘贴进第一个输入框，核对域名、端口和来源后确认。主 Hub 会带入节点的公开 CA，先验证 HTTPS 和健康状态，再发送配对码。普通短码仍需手填入口根地址。两种方式都仅可用一次，10 分钟内有效，过期后在未配对的节点执行 `sudo bash scripts/install.sh pair`。请勿把配对信息写进命令行、配置、聊天或日志。
 4. 主 Hub 会为节点分配独立注册域。若同一节点还有其他入口，点「添加同节点线路」并确认沿用**该节点的注册域**。已批准且开启远控的电脑需要 **2.0.13 或更高版本**的远控引擎。更新后在 Windows 点「刷新状态与同步配置」，确认主线路和节点线路就绪。
 5. 新手机可用「手机扫码连接」带入线路。先在手机主线路核对并信任电脑指纹，再在「服务器与线路」选中独立节点并登录。若尚未导入，先把节点作为独立服务器添加。同一节点的其他地址放在同一注册域，设置优先级并开启自动切换。分别测试主线路和节点线路，核对连接的是同一台电脑。主 Hub 不可达时，已授权并保持在线的节点仍可提供远控，存档、凭据和新的授权变更需等主 Hub 恢复。节点断网时，撤销指令也要等到节点重新连通才能生效。
 
@@ -579,7 +579,7 @@ sudo bash scripts/install.sh upgrade
 | 入口 | 新装示例 |
 |---|---|
 | 内置 Caddy 自动 HTTPS | `sudo bash scripts/install.sh node --domain relay.example.org`。需有可达的 DNS、80 和 443 端口 |
-| 自备证书与自定义 HTTPS 端口 | `bash scripts/install.sh node --ip 10.10.1.20 --domain relay.example.org:8443`。交互安装选 1 直接填带端口的域名，或选 4 分项填写 |
+| 自定义 HTTPS 端口 | `sudo bash scripts/install.sh node --ip 10.10.1.20 --domain relay.example.org:8443`。交互安装选 1，填带端口的域名。没有自备证书时由节点自动签发，选 4 可手动指定证书文件 |
 | 已有 HTTPS 反向代理 | `sudo bash scripts/install.sh node --proxy-url https://remote.example.org:8443`。默认上游为宿主机 `127.0.0.1:18090` |
 | 仅隔离测试网或加密专网 | `sudo bash scripts/install.sh node --private-http --ip 10.10.1.20`。禁止将该 HTTP 端口映射到公网 |
 
@@ -587,20 +587,20 @@ sudo bash scripts/install.sh upgrade
 
 #### 自定义节点的 HTTPS 端口
 
-节点安装向导、`--domain` 和新版 Hub 的「配对节点」都接受 `relay.example.org`、`relay.example.org:8443` 和 `https://relay.example.org:8443`。省略协议时默认使用 HTTPS。仅填域名时新安装仍使用自动 HTTPS。带非标准端口时使用自备证书。已有 HTTPS 反向代理可选第 2 项或使用 `--proxy-url relay.example.org:8443`，由现有代理管理证书。
+仅填域名时走 80/443 公网证书流程。只有一个高端口可用时，直接填写 `relay.example.org:18090`。若已有 HTTPS 反向代理，可选择第 2 项或使用 `--proxy-url relay.example.org:8443`，由代理管理证书。
 
-端口可选 1–65535 范围内的可用 TCP 端口。以下以 18090 为例。将路由器的 TCP 18090 转发到节点私网 IP 的 TCP 18090。自备证书模式只发布这个 HTTPS 端口，Caddy 与中继通过 Docker 内部网络通信。宿主机无需另开 80 或 443。切换成功前请先关闭指向原明文 HTTP 端口的公网转发。
+以下以 TCP 18090 为例，需要 Docker Compose v2.24.4 或更新版本和 curl。自定义端口模式只对外提供 HTTPS，Caddy 通过 Docker 内部网络访问中继，无需另开 80 和 443。切换成功前请先关闭指向原明文 HTTP 端口的公网转发。
 
-1. 准备 Docker Compose v2.24.4 或更新版本、OpenSSL 和 curl。取得覆盖节点域名且受系统信任的证书，只有高端口可用时可用 DNS 验证签发。将完整证书链和配套的无口令 PEM 私钥分别放在 `config/tls/fullchain.pem` 和 `config/tls/privkey.pem`。限制私钥读取权限。也可用 `--tls-cert`、`--tls-key` 同时指定两份已有文件的绝对路径。Caddy 只读挂载文件，配置中仅保存路径。
-2. 已安装的节点先备份配置和数据卷，更新源码。若已配对且要更换入口，先按下文解除原配对。尚未配对、配对码过期都无需解除。用原用户在原目录执行以下命令。已有域名和监听地址可沿用，缺失时向导会询问。
+1. 先更新主 Hub 以支持整行配对信息。节点默认由 Caddy 自动签发、续期服务证书，私钥留在本节点的 `caddy_data` 卷中，请保留该卷。若想让安卓免装 CA，可在安装前提供受系统信任的公开证书链和配套的无口令 PEM 私钥，分别放入 `config/tls/fullchain.pem` 和 `config/tls/privkey.pem`，或用 `--tls-cert`、`--tls-key` 同时指定绝对路径。自备证书需安装 OpenSSL，限制私钥读取权限并自行续期。
+2. 已安装的节点先备份配置和数据卷，更新源码。若已配对且要更换入口或签发方式，先按下文解除原配对。尚未配对、配对码过期都无需解除。用原用户在原目录执行以下命令，首行仅作预检，可跳过。
 
 ```bash
 bash scripts/install.sh upgrade --domain relay.example.org:18090 --dry-run
 bash scripts/install.sh upgrade --domain relay.example.org:18090
 ```
 
-3. 保留原域名只改端口时，可以把上述 `--domain relay.example.org:18090` 换成 `--https-port 18090`。预检会验证证书、私钥和 Docker 端口映射。确认后会重建节点，取消旧的 HTTP 和自动 HTTPS 映射，沿用原账号及卷。切换后向导会直接验证本机 HTTPS。此时再启用路由器转发，从主 Hub 所在网络打开 `https://relay.example.org:18090/health`，将示例域名替换为实际域名。确认返回 `{"status":"ok"}` 后，在子节点运行 `bash scripts/install.sh pair`，主 Hub 配对地址填 `https://relay.example.org:18090`。手机和电脑也用带端口的域名。局域网无法回流时，可让内网 DNS 将同一域名解析到节点私网 IP。
-4. 自备证书需自行续期。更新原路径的文件后执行 `bash scripts/install.sh upgrade`，向导会重新校验并让 Caddy 加载新文件。日常维护用向导，以免遗漏专用 Compose 覆盖文件。
+3. 向导复用原账号和数据卷，关闭旧映射，校验本机 HTTPS。通过后再将路由器 TCP 18090 转发至节点私网 IP 的 TCP 18090。复制终端的整行配对信息去主 Hub 配对。没有显示或已过期时运行 `bash scripts/install.sh pair`。若局域网无法回流，在内网 DNS 将同一域名解析到节点私网 IP。公网 HTTPS 失败时请检查映射和证书，系统不会自动降级到 HTTP。
+4. Windows 刷新配置后会收到线路及其公开 CA。使用节点自动签发证书时，现有 Android 客户端还需在主 Hub 的对应线路点「下载 CA 证书」，核对来源后在安卓系统手动安装一次，再用带端口的域名添加独立节点并登录。这会影响设备上信任用户 CA 的其他应用，请只安装自己管理的节点证书。使用自备公网证书时，续期后执行 `bash scripts/install.sh upgrade` 重新加载证书。
 
 向导默认使用 `config/node.env`、Compose 项目 `eva-remote-node` 和数据卷 `eva-remote-node_relay_data`。不要与 `hub.env` 放在同一目录。使用 `--home` 指定外部目录时，后续操作都要沿用。查看和升级分别使用 `sudo bash scripts/install.sh status` 和 `sudo bash scripts/install.sh upgrade`，升级前请备份原配置和卷并更新源码。手动部署的独立中继按其原有流程维护，向导不会接管。
 

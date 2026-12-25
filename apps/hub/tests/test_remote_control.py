@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import secrets
+import ssl
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,36 @@ def _ca_pem() -> str:
         .sign(key, hashes.SHA256())
     )
     return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+class TestPairTransport(unittest.TestCase):
+    def test_https_pair_checks_before_disclosing_code(self):
+        endpoint = "https://relay.example.org:18090"
+        with patch.object(http.client, "HTTPSConnection") as secure, patch.object(http.client, "HTTPConnection") as plain:
+            conn = secure.return_value
+            conn.request.side_effect = ssl.SSLCertVerificationError()
+            with self.assertRaisesRegex(ValueError, "证书验证失败"):
+                relay_nodes._post(endpoint, _ca_pem(), "pair", {})
+            conn.request.assert_called_once_with("GET", "/health")
+            conn.request.side_effect = None
+            conn.request.reset_mock()
+            conn.getresponse.return_value.status = 302
+            with self.assertRaisesRegex(ValueError, "自检未通过"):
+                relay_nodes._post(endpoint, "", "pair", {})
+            conn.request.assert_called_once_with("GET", "/health")
+            plain.assert_not_called()
+
+    def test_https_pair_validates_health_and_checks_credentials(self):
+        with patch.object(http.client, "HTTPSConnection") as secure:
+            conn = secure.return_value
+            conn.getresponse.side_effect = [
+                SimpleNamespace(status=200, read=lambda limit: b'{"status":"ok"}'),
+                SimpleNamespace(status=401),
+            ]
+            with self.assertRaisesRegex(ValueError, "配对码无效"):
+                relay_nodes._post("https://relay.example.org:18090", "", "pair", {})
+            self.assertEqual([call.args[:2] for call in conn.request.call_args_list],
+                             [("GET", "/health"), ("POST", "/api/v1/node/pair")])
 
 
 class TestRemoteControl(unittest.TestCase):
