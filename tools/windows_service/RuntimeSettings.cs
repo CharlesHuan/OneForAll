@@ -101,7 +101,7 @@ namespace EvaHub.Remote
     internal sealed class RuntimeSettings
     {
         internal const string Name = "EvaHubRemoteService";
-        internal const string ClientVersion = "2.5.12";
+        internal const string ClientVersion = "2.5.13";
         // 2.5.7–2.5.9 advertise git_updates but cannot read a Gitee release.
         internal static readonly Version GiteeSupervisorVersion = new Version(2, 5, 10);
         internal static bool NeedsGitSupervisor(Map status)
