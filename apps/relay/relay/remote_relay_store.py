@@ -21,6 +21,9 @@ from .remote_relay_protocol import ApiError, parse_wire_json
 MAX_DEVICE_NAME_LENGTH = 128
 MAX_DEVICE_VERSION_LENGTH = 64
 MAX_AUTH_TOKEN_LENGTH = 8192
+REFRESH_PERIOD_MS = 30 * 86_400_000
+# A Host says hello as soon as it has received its credentials.
+ARRIVAL_GRACE_MS = 120_000
 _DEVICE_ID = re.compile(
     r"[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
     re.IGNORECASE | re.ASCII,
@@ -111,6 +114,9 @@ class RemoteRelayStore:
         self.db = db
         self.on_invalidate: Callable[[str], None] = lambda device_id: None
         self.on_host_revoke: Callable[[], None] = lambda: None
+        # Which enrollments belong to the same computer? Only the Hub knows. It answers for its own relay
+        # and tells its nodes (node.sync).
+        self.may_continue: Callable[[sqlite3.Connection, str, str], bool] = lambda conn, former_id, hub_device_id: False
 
     def get_account(self, conn: sqlite3.Connection | None = None) -> str:
         with nullcontext(conn) if conn is not None else self.db.connect() as db:
@@ -210,11 +216,15 @@ class RemoteRelayStore:
         device_id = descriptor["deviceId"]
         old = db.execute("SELECT * FROM relay_devices WHERE device_id=?", (device_id,)).fetchone()
         if old:
+            # A computer that enrolls again gets a new Hub ID but keeps its relay identity. Its grant takes over
+            # the suspended registration of its former enrollment, never a registration in use.
+            moved = bool(hub_id) and old["hub_device_id"] not in ("", hub_id)
             # A new Hub grant can undo a suspension, never an explicit relay revocation.
-            if old["revoked"] and not (old["revoked"] == 2 and hub_id and old["hub_device_id"] == hub_id):
+            if old["revoked"] and (old["revoked"] != 2 or not hub_id
+                                   or (moved and not self.may_continue(db, old["hub_device_id"], hub_id))):
                 raise ApiError("DEVICE_REVOKED", 403)
             if (old["identity_key"] != descriptor["identityKey"] or old["role"] != descriptor["role"]
-                    or (hub_id and old["hub_device_id"] not in ("", hub_id))):
+                    or (moved and not old["revoked"])):
                 raise ApiError("PEER_IDENTITY_MISMATCH", 409)
             hub_id = hub_id or old["hub_device_id"]
         if ((not old or old["revoked"])
@@ -258,10 +268,12 @@ class RemoteRelayStore:
             raise ApiError("RATE_LIMITED", 429)
         access_expires = now + 3_600_000
         if refresh_expires_ms is None:
-            refresh_expires_ms = now + 30 * 86_400_000
+            refresh_expires_ms = now + REFRESH_PERIOD_MS
         if previous:
             nonce = secrets.token_urlsafe(32)
             pair = successor(previous["token"], nonce, device_id)
+            # Its predecessor was only kept to repeat a lost reply. This bearer proves that the reply arrived.
+            db.execute("DELETE FROM relay_tokens WHERE device_id=? AND kind='refresh' AND used=1", (device_id,))
             changed = db.execute(
                 """UPDATE relay_tokens SET used=1,recovery_nonce=?,recovery_access_expires_ms=?
                    WHERE token_hash=? AND device_id=? AND kind='refresh' AND used=0""",
@@ -300,7 +312,7 @@ class RemoteRelayStore:
 
     def refresh(self, device_id: str, token: str) -> dict:
         with self.db.transaction() as db:
-            self._get(db, device_id)
+            is_host = self._get(db, device_id)["descriptor"]["role"] == "host"
             record = self._token(db, token)
             if not record or record["kind"] != "refresh" or record["device_id"] != device_id:
                 raise ApiError("AUTH_INVALID", 401)
@@ -308,6 +320,11 @@ class RemoteRelayStore:
             if expires <= _now_ms():
                 raise ApiError("TOKEN_EXPIRED", 401)
             if not record["used"]:
+                # A Host has nobody at the keyboard to sign in again, so its period restarts with every
+                # refresh and ends only after a long absence. A phone keeps the end date of its sign-in.
+                # Never move the end backwards: the clock of the relay may have been corrected.
+                if is_host:
+                    expires = max(expires, _now_ms() + REFRESH_PERIOD_MS)
                 # Commit consumption, recovery and both successors in the same transaction.
                 return self._issue(db, device_id, expires, {"token": token})
             if not record["recovery_nonce"]:
@@ -315,7 +332,7 @@ class RemoteRelayStore:
             pair = successor(token, record["recovery_nonce"], device_id)
             following = self._token(db, pair["refreshToken"])
             if (not following or following["kind"] != "refresh" or following["device_id"] != device_id
-                    or following["expires_ms"] != expires):
+                    or following["expires_ms"] < expires or (not is_host and following["expires_ms"] != expires)):
                 raise ApiError("INTERNAL_ERROR", 503)
             if following["used"]:
                 raise ApiError("AUTH_INVALID", 401)
@@ -327,7 +344,7 @@ class RemoteRelayStore:
                     (access and (access["kind"] != "access" or access["device_id"] != device_id
                                  or access["expires_ms"] != access_expires))):
                 raise ApiError("INTERNAL_ERROR", 503)
-            return {**pair, "accessTokenExpiresAt": access_expires, "refreshTokenExpiresAt": expires}
+            return {**pair, "accessTokenExpiresAt": access_expires, "refreshTokenExpiresAt": following["expires_ms"]}
 
     def invalidate(self, device_id: str) -> None:
         with self.db.transaction() as db:
@@ -398,25 +415,41 @@ class RemoteRelayStore:
                              (code_hash, _now_ms())).fetchone()
             if not row or (require_node and not row["hub_device_id"]):
                 raise ApiError("AUTH_INVALID", 401)
-            if require_node and db.execute(
-                """SELECT 1 FROM relay_devices WHERE hub_device_id=? AND role='host'
-                   AND revoked=0 AND device_id<>?""", (row["hub_device_id"], descriptor["deviceId"]),
-            ).fetchone():
-                raise ApiError("PEER_IDENTITY_MISMATCH", 409)
+            replaced = []
+            if require_node:
+                # One computer per enrollment. A former identity makes way once nobody can return with it.
+                replaced = [r[0] for r in db.execute(
+                    """SELECT device_id FROM relay_devices WHERE hub_device_id=? AND role='host'
+                       AND revoked=0 AND device_id<>?""", (row["hub_device_id"], descriptor["deviceId"]))]
+                if not set(replaced).isdisjoint(self._usable_hosts(db, row["hub_device_id"])):
+                    raise ApiError("PEER_IDENTITY_MISMATCH", 409)
+                db.executemany("UPDATE relay_devices SET revoked=2 WHERE device_id=?", [(h,) for h in replaced])
             pair = self._register(db, descriptor, row["hub_device_id"])
             db.execute("""UPDATE relay_register_codes SET consumed_at_ms=?,consumed_by_device_id=?
                           WHERE code_hash=?""", (_now_ms(), descriptor["deviceId"], code_hash))
-        self.on_invalidate(descriptor["deviceId"])
+        for device_id in (descriptor["deviceId"], *replaced):
+            self.on_invalidate(device_id)
         return pair
+
+    @staticmethod
+    def _usable_hosts(db: sqlite3.Connection, hub_device_id: str, host_device_id: str = "") -> list[str]:
+        """The Hosts that can return by themselves. A Host needs a new grant if its refresh token ran out, was
+        dropped by a password change, or got lost on the way. A token has arrived if the Host presented it (it
+        can be repeated until its successor is used) or said hello after it was issued."""
+        now = _now_ms()
+        issued = f"t.expires_ms-{REFRESH_PERIOD_MS}"
+        return [row[0] for row in db.execute(
+            f"""SELECT device_id FROM relay_devices d WHERE role='host' AND revoked=0 AND
+                ((hub_device_id<>'' AND hub_device_id=?) OR (hub_device_id='' AND device_id=?))
+                AND EXISTS (SELECT 1 FROM relay_tokens t WHERE t.device_id=d.device_id AND t.kind='refresh'
+                            AND t.expires_ms>? AND (t.recovery_nonce<>'' OR (t.used=0
+                            AND ({issued}<=d.last_seen_at OR {issued}>?))))""",
+            (hub_device_id, host_device_id, now, now - ARRIVAL_GRACE_MS))]
 
     def has_active_host_for_hub_device(self, hub_device_id: str, host_device_id: str = "",
                                        *, conn: sqlite3.Connection | None = None) -> bool:
         with nullcontext(conn) if conn is not None else self.db.connect() as db:
-            return db.execute(
-                """SELECT 1 FROM relay_devices WHERE role='host' AND revoked=0 AND
-                   ((hub_device_id<>'' AND hub_device_id=?) OR (hub_device_id='' AND device_id=?))""",
-                (hub_device_id, host_device_id),
-            ).fetchone() is not None
+            return bool(self._usable_hosts(db, hub_device_id, host_device_id))
 
     @staticmethod
     def suspend_hub_hosts(conn: sqlite3.Connection, hub_device_id: str, host_device_id: str = "") -> list[str]:

@@ -665,7 +665,7 @@
     <label class="field"><span>密码（至少 12 个字符）</span><input id="relay-password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
     <label class="field"><span>确认密码</span><input id="relay-password-again" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
     <div class="callout" id="relay-account-warning" hidden>
-      <p>修改密码会断开当前连接并使所有中继登录凭据失效。更换账号还会清空中继设备列表，所有设备都需要重新注册。</p>
+      <p>修改密码会断开当前连接，手机和自行登记的电脑需要用新密码重新登录。由 Hub 授权的电脑会自动重新授权，遗失或不再信任的请先在「设备网络」永久撤销。更换账号还会清空中继设备列表。</p>
       <label id="relay-account-reset" hidden><input type="checkbox" id="relay-reset-confirm"> 我确认更换账号并清空中继设备列表</label>
     </div>
     <p id="relay-account-error" class="err-msg" role="alert"></p>

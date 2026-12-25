@@ -79,6 +79,24 @@ export class HostServerApi {
     return stored !== undefined && stored.refreshTokenExpiresAt > Date.now()
   }
 
+  /**
+   * Ask the Server itself. A password change, a revocation or an emptied device
+   * list ends an authorization long before the expiry saved next to it.
+   */
+  async isStoredAuthorizationAccepted(): Promise<boolean> {
+    const stored = await this.store.load(this.credentialUrl, this.requireIdentity().deviceId)
+    if (stored === undefined || stored.refreshTokenExpiresAt <= Date.now()) return false
+    try {
+      await this.refreshCredentials(stored.accessToken)
+      return true
+    } catch (error) {
+      // Anything but an explicit protocol answer says nothing about the credentials.
+      if (error instanceof ServerApiError && REJECTED_AUTHORIZATION_CODES.has(error.code)
+        && error.reason !== 'invalid_error_envelope' && error.reason !== 'invalid_json') return false
+      throw error
+    }
+  }
+
   async clearAuthorization(): Promise<void>
   async clearAuthorization(revoked: ServerCredentials): Promise<boolean>
   async clearAuthorization(revoked?: ServerCredentials): Promise<boolean | void> {
@@ -465,6 +483,14 @@ const AUTHORIZATION_ERROR_CODES = new Set([
   'TOKEN_EXPIRED',
   'DEVICE_REVOKED',
   'DEVICE_OWNERSHIP_REQUIRED',
+])
+
+const REJECTED_AUTHORIZATION_CODES = new Set([
+  'ACCOUNT_AUTH_REQUIRED',
+  'AUTH_INVALID',
+  'TOKEN_EXPIRED',
+  'DEVICE_REVOKED',
+  'DEVICE_NOT_FOUND',
 ])
 
 function parseAuthorizedPeer(value: unknown): AuthorizedPeerDevice {

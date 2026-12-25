@@ -10,7 +10,7 @@ import uuid
 
 from . import __version__, node_update
 from .crypto import sha256_hex
-from .remote_relay_store import ApiError, RemoteRelayStore, valid_account_name
+from .remote_relay_store import ApiError, RemoteRelayStore, valid_account_name, valid_device_id
 
 PAIR_SECONDS = 600
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -83,12 +83,15 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
     """Apply the Hub's complete Host allowlist, optionally granting one Host enrollment."""
     allowed = body.get("allowed_device_ids")
     request = body.get("request_device_id")
+    hosts = body.get("request_host_ids", [])
     force = body.get("force", False)
-    if (body.keys() - {"allowed_device_ids", "request_device_id", "force"}
+    if (body.keys() - {"allowed_device_ids", "request_device_id", "request_host_ids", "force"}
             or not isinstance(allowed, list) or len(allowed) > 256
             or any(not isinstance(v, str) or not _HUB_ID.fullmatch(v) for v in allowed)
             or len(set(allowed)) != len(allowed) or not isinstance(request, str)
-            or (request and request not in allowed) or type(force) is not bool):
+            or (request and request not in allowed) or type(force) is not bool
+            or not isinstance(hosts, list) or len(hosts) > 256 or (hosts and not request)
+            or not all(valid_device_id(v) for v in hosts)):
         raise ApiError("INVALID_MESSAGE")
     disconnected = []
     with store.db.transaction() as db:
@@ -103,14 +106,20 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
         for hub_id, device_id in linked:
             if hub_id in allowed:
                 # Only real, active hosts have a device_id in this transaction.
-                # A pending registration code is not evidence of enrollment.
-                if device_id:
+                # Neither a pending registration code nor a registration without
+                # usable credentials is evidence of enrollment.
+                if device_id and store.has_active_host_for_hub_device(hub_id, conn=db):
                     registered_ids.add(hub_id)
                 continue
             if device_id:
                 disconnected.extend(store.suspend_hub_hosts(db, hub_id, device_id))
             else:
                 db.execute("DELETE FROM relay_register_codes WHERE hub_device_id=? AND consumed_at_ms=0", (hub_id,))
+        # The Hub already registered these identities for this enrollment, so it can continue them here as well.
+        db.executemany("UPDATE relay_devices SET hub_device_id=? WHERE device_id=? AND role='host' AND revoked=2",
+                       [(request, host) for host in hosts])
+        suspended = [row[0] for row in db.execute("""SELECT device_id FROM relay_devices
+                     WHERE role='host' AND revoked=2 ORDER BY last_seen_at DESC LIMIT 256""")]
         registered = request in registered_ids
         grant = {}
         if request and (force or not registered):
@@ -121,4 +130,4 @@ def sync(store: RemoteRelayStore, auth: str, body: dict) -> dict:
     return {"node_id": node_id, "node_version": __version__, "node_update": node_update.status(),
             "register_code": grant.get("code", ""),
             "expires_at": grant.get("expires_at", 0), "registered": registered,
-            "registered_device_ids": sorted(registered_ids)}
+            "registered_device_ids": sorted(registered_ids), "suspended_host_ids": suspended}

@@ -148,7 +148,8 @@ export class RemoteEngine {
     signal.throwIfAborted()
     const { api, identity } = this.transport(route)
     try {
-      if (await api.hasUsableStoredAuthorization()) return
+      // Keep credentials which still work. Otherwise this code is the only way back.
+      if (await api.isStoredAuthorizationAccepted()) return
       signal.throwIfAborted()
       // Once submitted, await durable storage even when a reload races the reply.
       await api.authorizeHostWithCode(identity, code)

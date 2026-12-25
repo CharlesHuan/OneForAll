@@ -217,9 +217,11 @@ class RelayNodes:
             raise ValueError("节点身份不匹配。")
         return result
 
-    def _send(self, row, allowed, device, force=False):
-        return self._request(row, "sync", {"allowed_device_ids": allowed,
-                             "request_device_id": device, "force": force})
+    def _send(self, row, allowed, device, force=False, hosts=()):
+        body = {"allowed_device_ids": allowed, "request_device_id": device, "force": force}
+        if hosts:
+            body["request_host_ids"] = hosts
+        return self._request(row, "sync", body)
 
     def _update(self, row, action, body):
         command = {"action": action}
@@ -277,6 +279,10 @@ class RelayNodes:
         active = snapshot.get("registered_device_ids")
         if not isinstance(active, list) or any(d not in allowed for d in active):
             raise ValueError("请更新中继节点以支持登记状态核对。")
+        # Older nodes do not report suspended registrations and cannot continue them.
+        suspended = snapshot.get("suspended_host_ids", [])
+        if not isinstance(suspended, list) or any(not isinstance(h, str) for h in suspended):
+            raise ValueError("节点授权响应无效。")
         targets = [d for d in allowed if force or d not in known or known[d]["binding"] != binding or
                    (known[d]["confirmed"] and d not in active) or
                    (not known[d]["confirmed"] and known[d]["retry_at"] <= now_ts())]
@@ -284,6 +290,9 @@ class RelayNodes:
             if self._snapshot(db, row) != (binding, allowed):
                 self._wake.set()
                 return
+            # A computer that enrolled again continues its registration. The built-in relay knows which one it is.
+            hosts = {d: [h[0] for h in db.execute("""SELECT device_id FROM relay_devices WHERE hub_device_id=?
+                         AND role='host' AND revoked=0""", (d,)) if h[0] in suspended] for d in targets}
             for old in known.keys() - set(allowed):
                 db.execute("DELETE FROM remote_node_hosts WHERE realm_id=? AND device_id=?", (realm, old))
                 db.execute("DELETE FROM remote_provisions WHERE realm_id=? AND device_id=?", (realm, old))
@@ -293,7 +302,7 @@ class RelayNodes:
                                (realm, device))
         for device in targets:
             reissue = force or (device in known and known[device]["binding"] != binding)
-            result = self._send(row, allowed, device, reissue)
+            result = self._send(row, allowed, device, reissue, hosts[device])
             with self.db.transaction() as db:
                 if self._snapshot(db, row) != (binding, allowed):
                     self._wake.set()
@@ -327,7 +336,7 @@ class RelayNodes:
                                   (device,)).fetchone()):
             return base
         ready = set()
-        for row in db.execute("""SELECT n.realm_id,h.binding,h.confirmed,h.retry_at,n.status FROM remote_nodes n
+        for row in db.execute("""SELECT n.realm_id,h.binding,h.confirmed,h.retry_at,n.status,n.synced_at FROM remote_nodes n
             LEFT JOIN remote_node_hosts h ON h.realm_id=n.realm_id AND h.device_id=? WHERE n.account=?""",
                               (device, m.relay_store.get_account(db))):
             realm = row[0]
@@ -338,7 +347,9 @@ class RelayNodes:
             # remain live while we confirm its status with the paired node.
             if binding == row[1]:
                 ready.add(realm)
-            if row[4] != "retry" and (binding != row[1] or (not row[2] and row[3] <= now_ts())):
+            # A confirmed registration can still run out on the node while its computer is away. Look again daily.
+            if row[4] != "retry" and (binding != row[1] or (not row[2] and row[3] <= now_ts())
+                                      or row[5] <= now_ts() - 86400):
                 self._schedule()
         return [dict(r, identity_realm=m.default_realm) if r["realm_id"] in ready else r
                 for r in routes if r["realm_id"] not in nodes or r["realm_id"] in ready]

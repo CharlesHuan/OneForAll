@@ -38,18 +38,34 @@ function realm(id) {
   const email = 'test@example.invalid'
   const password = randomUUID()
   const session = randomUUID()
-  const code = randomUUID().toUpperCase()
+  let code = randomUUID().toUpperCase()
   let consumed = false
   let loggedIn = false
-  const tokens = {
+  const issue = () => ({
     accessToken: randomBytes(32).toString('base64url'), accessTokenExpiresAt: Date.now() + 600000,
-    refreshToken: randomBytes(32).toString('base64url'), refreshTokenExpiresAt: Date.now() + 1200000,
-  }
+    refreshToken: randomBytes(32).toString('base64url'), refreshTokenExpiresAt: Date.now() + 30 * 86400000,
+  })
+  let tokens = issue()
   const registered = []
   const accepted = []
   const failures = []
   return {
-    id, registered, accepted, failures, email, password, code,
+    id, registered, accepted, failures, email, password, renewals: 0,
+    get code() { return code },
+    // A provision with a fresh code, as the Hub hands it out.
+    grant() {
+      code = randomUUID().toUpperCase()
+      consumed = false
+      return { id: randomUUID(), realm_id: id, register_code: code, expires_at: Math.floor(Date.now() / 1000) + 600 }
+    },
+    refresh(body) {
+      const request = JSON.parse(body)
+      const { status, code, page } = this.rejection ?? (request.refreshToken === tokens.refreshToken ? {} : { status: 401, code: 'AUTH_INVALID' })
+      if (status) return [status, page ?? { error: { code, message: 'Rejected', retryable: status >= 500 } }]
+      tokens = issue()
+      this.renewals++
+      return [200, tokens]
+    },
     login(body) {
       const request = JSON.parse(body)
       loggedIn = request.email === email && request.password === password
@@ -76,11 +92,13 @@ function realm(id) {
         return undefined
       }
       if (request.code !== undefined) consumed = true
+      this.rejection = undefined
       registered.push({ routeId, deviceId: device.deviceId, identityKey: device.identityKey })
       return tokens
     },
     acknowledge(socket, raw, routeId) {
       try {
+        if (this.rejection) return socket.close(4002, 'AUTH_INVALID')
         const frame = decodeControlFrame(raw.toString())
         if (frame.type !== 'hello' || frame.payload.role !== 'host' ||
             frame.payload.deviceId !== registered[0]?.deviceId || frame.payload.accessToken !== tokens.accessToken ||
@@ -121,7 +139,8 @@ function sharedAddress(groups) {
 async function endpoint(group, kind) {
   const id = group.id + '-' + kind
   const server = createServer(async (req, res) => {
-    const reply = (status, value = {}) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+    const reply = (status, value = {}) => res.writeHead(status, { 'content-type': 'application/json' })
+      .end(typeof value === 'string' ? value : JSON.stringify(value))
     if (req.url === '/health' && req.method === 'GET') return reply(listener.healthy ? 200 : 503)
     if (req.url === '/api/v1/auth/logout' && req.method === 'POST') {
       group.logout(req.headers.authorization)
@@ -136,6 +155,11 @@ async function endpoint(group, kind) {
           : group.register(body, id, req.headers.authorization)
         return reply(result ? 200 : 400, result)
       } catch { return reply(400) }
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/auth/refresh') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      return reply(...group.refresh(body))
     }
     const peer = group.getPeer(req.url, req.headers.authorization)
     if (peer) return reply(200, peer)
@@ -215,8 +239,8 @@ async function fixture(t) {
       assert.ok(!/password|token|email|register_code/i.test(disk))
     },
     async until(predicate) {
-      const deadline = Date.now() + 8000
-      while (Date.now() < deadline) {
+      const deadline = performance.now() + 8000
+      while (performance.now() < deadline) {
         if (await predicate()) return
         await wait(10)
       }
@@ -242,6 +266,84 @@ test('managed registration consumes one code, reconnects from disk and keeps the
   await configure([])
   await until(() => engine.status().state === 'online')
   assert.equal(engine.status().host_device_id, first)
+  assert.equal(managed.registered.length, 1)
+  assert.deepEqual(managed.failures, [])
+})
+
+test('a new code brings the Host back when the relay no longer accepts its saved credentials', async t => {
+  const { listen, engine, configure, verifyScrubbed, until } = await fixture(t)
+  const managed = realm('managed')
+  const lan = await listen(managed, 'lan')
+  const online = () => engine.status().state === 'online'
+  await configure([], true, [managed.grant()])
+  await until(online)
+  const first = engine.status().host_device_id
+
+  // Credentials that work are kept, whether or not the Hub offers another code.
+  await configure([], true, [managed.grant()])
+  assert.ok(online())
+  assert.equal(managed.registered.length, 1)
+
+  // The account password was changed while the Host was connected.
+  managed.rejection = { status: 401, code: 'AUTH_INVALID' }
+  lan.disconnect()
+  await until(() => !online())
+  await configure([], true, [managed.grant()])
+  await until(online)
+  assert.equal(managed.registered.length, 2)
+
+  // The computer was switched off while its authorization ended.
+  for (const [status, code] of [[401, 'TOKEN_EXPIRED'], [403, 'DEVICE_REVOKED'], [404, 'DEVICE_NOT_FOUND']]) {
+    await configure([], false)
+    managed.rejection = { status, code }
+    await configure([], true, [managed.grant()])
+    await until(online)
+    await verifyScrubbed()
+  }
+  assert.equal(managed.registered.length, 5)
+  assert.equal(engine.status().host_device_id, first)
+  assert.deepEqual(managed.failures, [])
+})
+
+test('a relay which cannot answer neither uses up the code nor replaces the credentials', async t => {
+  const { listen, engine, configure, verifyScrubbed, until } = await fixture(t)
+  const managed = realm('managed')
+  await listen(managed, 'lan')
+  const online = () => engine.status().state === 'online'
+  await configure([], true, [managed.grant()])
+  await until(online)
+  for (const rejection of [{ status: 503, code: 'INTERNAL_ERROR' }, { status: 404, page: '<h1>404 Not Found</h1>' }]) {
+    await configure([], false)
+    managed.rejection = rejection
+    await configure([], true, [managed.grant()])
+    assert.ok(!online())
+    assert.equal(managed.registered.length, 1)
+  }
+  managed.rejection = { status: 401, code: 'AUTH_INVALID' }
+  await until(async () => {
+    await engine.routes.checkNow()
+    return online()
+  })
+  await verifyScrubbed()
+  assert.equal(managed.registered.length, 2)
+  assert.deepEqual(managed.failures, [])
+})
+
+test('a Host which stays connected for weeks renews its credentials in time', async t => {
+  const { listen, engine, configure, until } = await fixture(t)
+  const managed = realm('managed')
+  const lan = await listen(managed, 'lan')
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() })
+  await configure([], true, [managed.grant()])
+  await until(() => engine.status().state === 'online')
+  for (const renewals of [1, 2, 3]) {
+    t.mock.timers.tick(13 * 86400000)
+    await until(() => managed.renewals === renewals)
+  }
+  assert.equal(managed.accepted.length, 1)
+  // More than 30 days after its registration it comes back without another code.
+  lan.disconnect()
+  await until(() => managed.accepted.length === 2)
   assert.equal(managed.registered.length, 1)
   assert.deepEqual(managed.failures, [])
 })
