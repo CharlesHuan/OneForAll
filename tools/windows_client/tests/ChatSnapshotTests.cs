@@ -327,9 +327,87 @@ static class ChatSnapshotTests
         Reject<InvalidDataException>(() => GitRelease.AssetRedirect("gitea", cdn));
     }
 
+    static void HubOrigins()
+    {
+        const string a = "a.example.invalid", b = "b.example.invalid";
+        const string hubA = "https://" + a + ":19095", hubB = "https://" + b + ":29095";
+        const string webB = "https://" + b + ":29096";
+        // Enrollment stores the working console, even when it was the second choice.
+        var settings = new DeviceConfig {
+            web = webB, endpoints = new List<string> { hubA + "/mcp", hubB + "/mcp" }
+        };
+        foreach (bool reverse in new[] { false, true })
+        {
+            if (reverse) settings.endpoints.Reverse();
+            Check(HubCore.ConfiguredOrigin(a, settings, true) == "https://" + a + ":18096");
+            Check(HubCore.ConfiguredOrigin(b, settings, true) == webB);
+            Check(HubCore.ConfiguredOrigin(a, settings, false) == hubA);
+            Check(HubCore.ConfiguredOrigin(b, settings, false) == hubB);
+        }
+
+        // A separate reverse-proxy hostname belongs to the first MCP endpoint only.
+        settings.web = "https://console.example.invalid:8443";
+        Check(HubCore.ConfiguredOrigin(b, settings, true) == settings.web);
+        Check(HubCore.ConfiguredOrigin(b, settings, false) == hubB);
+        Check(HubCore.ConfiguredOrigin(a, settings, true) == "https://" + a + ":18096");
+    }
+
+    static void HubProbes()
+    {
+        const string a = "a.example.invalid", b = "b.example.invalid";
+        const string webA = "https://" + a + ":18096", webB = "https://" + b + ":19096";
+        const string hubA = "https://" + a + ":18095", hubB = "https://" + b + ":19095";
+        const string device = "0123456789abcdef";
+        var settings = new DeviceConfig {
+            web = webB, endpoints = new List<string> { hubA + "/mcp", hubB + "/mcp" }
+        };
+        var calls = new List<string>();
+        Func<string, bool> bootstrap = web => { calls.Add(web); return true; };
+        Func<string, string, string> status = (hub, id) => {
+            calls.Add(hub);
+            return id == device && hub == hubB ? "approved" : "";
+        };
+
+        // A reachable console alone cannot confirm an enrolled device.
+        var route = HubCore.ProbeRoutes(a, b, settings, device, bootstrap, status);
+        Check(calls.SequenceEqual(new[] { webA, hubA, webB, hubB }));
+        Check(route != null && route.Web == webB && route.Hub == hubB &&
+            route.Label == "备用线路" && route.Status == "approved");
+
+        calls.Clear();
+        route = HubCore.ProbeRoutes(a, b, settings, "", bootstrap, status);
+        Check(calls.SequenceEqual(new[] { webA }));
+        Check(route != null && route.Web == webA && route.Hub == hubA &&
+            route.Label == "首选线路" && route.Status == "");
+
+        // Authorization decisions are authoritative, even when the backup would approve.
+        foreach (string decision in new[] { "pending", "paused", "revoked", "denied", "expired" })
+        {
+            calls.Clear();
+            route = HubCore.ProbeRoutes(a, b, settings, device, bootstrap, (hub, id) => {
+                calls.Add(hub);
+                return hub == hubA ? decision : "approved";
+            });
+            Check(calls.SequenceEqual(new[] { webA, hubA }));
+            Check(route != null && route.Hub == hubA && route.Status == decision);
+        }
+
+        calls.Clear();
+        Check(HubCore.ProbeRoutes(a, b, settings, device, web => {
+            calls.Add(web); return false;
+        }, status) == null);
+        Check(calls.SequenceEqual(new[] { webA, webB }));
+        Check(HubCore.ProbeRoutes(a, b, settings, device, bootstrap, (hub, id) => "") == null);
+        route = HubCore.ProbeRoutes(a, b, settings, device, bootstrap, (hub, id) => "approved");
+        Check(route != null && route.Web == webA && route.Hub == hubA &&
+            route.Label == "首选线路" && route.Status == "approved");
+    }
+
     public static void Run()
     {
         GiteeRelease();
+        HubOrigins();
+        HubProbes();
         string directory = AppDomain.CurrentDomain.BaseDirectory;
         var web = "https://hub.example.invalid:19096";
         var mcp = "https://hub.example.invalid:19095/mcp";

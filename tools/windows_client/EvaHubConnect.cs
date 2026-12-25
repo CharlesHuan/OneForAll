@@ -63,6 +63,11 @@ namespace EvaHubConnect
         public string web = "";
     }
 
+    sealed class HubRoute
+    {
+        public string Web, Hub, Label, Status;
+    }
+
     sealed class OtaInfo
     {
         public bool Checked = false;
@@ -332,13 +337,9 @@ namespace EvaHubConnect
         {
             string fallback = Origin(host, web ? DefaultWebPort : DefaultMcpPort);
             if (fallback == "" || settings == null) return fallback;
-            // A reverse proxy can use separate DNS names for the console and MCP.
-            // Use the explicit console only for the configured primary pair.
-            bool primary = false;
-            Uri first;
-            if (web && settings.endpoints != null && settings.endpoints.Count != 0
-                && Uri.TryCreate(settings.endpoints[0], UriKind.Absolute, out first))
-                primary = first.Host.Equals(host, StringComparison.OrdinalIgnoreCase);
+            // Enrollment remembers the last working console, which may belong
+            // to the backup. Only a separate reverse proxy belongs to the primary.
+            var hosts = web ? ConfiguredHosts(settings) : null;
             IEnumerable<string> values = web ? (IEnumerable<string>)new[] { settings.web }
                 : (settings.endpoints ?? new List<string>());
             foreach (string url in values)
@@ -346,11 +347,56 @@ namespace EvaHubConnect
                 Uri saved;
                 if (Uri.TryCreate(url, UriKind.Absolute, out saved) && saved.Scheme == "https"
                     && saved.UserInfo == "" && saved.Query == "" && saved.Fragment == "" && saved.Port > 0
-                    && (primary || saved.Host.Equals(host, StringComparison.OrdinalIgnoreCase))
+                    && (saved.Host.Equals(host, StringComparison.OrdinalIgnoreCase)
+                        || (web && hosts.Count > 0 && hosts[0].Equals(host, StringComparison.OrdinalIgnoreCase)
+                            && !hosts.Contains(saved.Host)))
                     && (saved.AbsolutePath == "/" || (!web && saved.AbsolutePath.TrimEnd('/') == "/mcp")))
                     return saved.GetLeftPart(UriPartial.Authority);
             }
             return fallback;
+        }
+
+        internal static HubRoute ProbeRoutes(string primary, string backup, DeviceConfig settings,
+            string deviceId, Func<string, bool> bootstrap, Func<string, string, string> status)
+        {
+            foreach (string host in new[] { primary, backup })
+            {
+                string web = ConfiguredOrigin(host, settings, true);
+                string hub = ConfiguredOrigin(host, settings, false);
+                if (web == "" || hub == "" || !bootstrap(web)) continue;
+                string state = "";
+                if (!String.IsNullOrEmpty(deviceId))
+                {
+                    state = status(hub, deviceId);
+                    if (String.IsNullOrEmpty(state)) continue;
+                }
+                return new HubRoute { Web = web, Hub = hub, Status = state,
+                    Label = host == primary ? "首选线路" : "备用线路" };
+            }
+            return null;
+        }
+
+        internal static string ReadDeviceStatus(string hub, string deviceId)
+        {
+            var ser = JsonUtil.NewSerializer();
+            var reply = HttpCall(hub + "/api/device/status", "POST", ser.Serialize(new { id = deviceId }), null, 6000);
+            if (!reply.Ok) return "";
+            try
+            {
+                var data = ser.Deserialize<Dictionary<string, object>>(reply.Body);
+                object id, status;
+                if (data == null || !data.TryGetValue("id", out id) || !deviceId.Equals(id)
+                    || !data.TryGetValue("status", out status)) return "";
+                switch (status as string)
+                {
+                    case "unregistered": case "approved": case "pending": case "paused":
+                    case "revoked": case "denied": case "expired":
+                        return (string)status;
+                }
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return "";
         }
 
         public static string FormatDeviceId(string id)
@@ -841,7 +887,8 @@ namespace EvaHubConnect
 
         private string _activeWeb = "";
         private string _activeHub = "";
-        private string _activeNetLabel = "探测中…";
+        private bool _retryOnActivate;
+        private bool _pollingStatus;
         private DeviceConfig _cfg;
         private DeviceConfig _addresses;
         private string _remoteStatus = "unregistered";
@@ -986,11 +1033,14 @@ namespace EvaHubConnect
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 3500;
-            _pollTimer.Tick += (s, e) => PollStatusAsync(silent: true);
+            _pollTimer.Tick += (s, e) => PollStatusAsync();
+            Disposed += delegate { _pollTimer.Dispose(); };
 
             SwitchTab(initialTab);
             if (!offline) Shown += (s, e) =>
             {
+                // Tray restore does not raise Shown again. Retry on demand, not on a heartbeat.
+                Activated += delegate { if (_retryOnActivate) ProbeHubAsync(); };
                 ProbeHubAsync();
                 ScanLocalChatsAsync(silent: initialTab != 1);
             };
@@ -3307,66 +3357,88 @@ namespace EvaHubConnect
             }
         }
 
-        private void ProbeHubAsync()
+        private async void ProbeHubAsync()
         {
-            string zt = _txtZtHost.Text.Trim();
-            string lan = _txtLanHost.Text.Trim();
-            ThreadPool.QueueUserWorkItem(_ =>
+            if (_busy || _updatingOta) return;
+            string primary = _txtZtHost.Text.Trim(), backup = _txtLanHost.Text.Trim();
+            string id = _cfg == null ? "" : _cfg.id;
+            bool enrolled = !String.IsNullOrEmpty(id);
+            _retryOnActivate = false;
+            _pollTimer.Stop();
+            SetBusy(true);
+            _activeWeb = _activeHub = "";
+            _lblConn.Text = "正在连接服务器…";
+            Pixel.Tone(_lblConn, "info");
+            _lblCertPin.Text = "待连接";
+            if (enrolled)
+            {
+                _lblStatusBadge.Text = "状态核对中…";
+                Pixel.Tone(_lblStatusBadge, "idle");
+            }
+            bool reachedWeb = false;
+            try
             {
                 HubCore.InitTls();
                 HubCore.ExpectedCertSha256 = _addresses.cert_sha256 ?? "";
-                HubCore.AllowTofuCert = _cfg == null && string.IsNullOrEmpty(HubCore.ExpectedCertSha256);
-
-                var pairs = new List<string[]>();
-                foreach (string host in new[] { zt, lan })
+                HubCore.AllowTofuCert = _cfg == null && String.IsNullOrEmpty(HubCore.ExpectedCertSha256);
+                HubRoute route;
+                try
                 {
-                    string web = HubCore.ConfiguredOrigin(host, _addresses, true);
-                    if (web == "") continue;
-                    string hub = HubCore.ConfiguredOrigin(host, _addresses, false);
-                    pairs.Add(new[] { host == zt ? "首选线路" : "备用线路", web, hub });
+                    route = await Task.Run(() => HubCore.ProbeRoutes(primary, backup, _addresses, id,
+                        web => {
+                            if (HubCore.HttpCall(web + "/api/bootstrap/state", "GET", null, null, 5000).Status != 200)
+                                return false;
+                            reachedWeb = true;
+                            return true;
+                        }, HubCore.ReadDeviceStatus));
                 }
-
-                string foundWeb = "", foundHub = "", netLabel = "未连接";
-                foreach (var p in pairs)
+                finally { HubCore.AllowTofuCert = false; }
+                if (IsDisposed) return;
+                if (primary != _txtZtHost.Text.Trim() || backup != _txtLanHost.Text.Trim())
                 {
-                    var r = HubCore.HttpCall(p[1] + "/api/bootstrap/state", "GET", null, null, 5000);
-                    if (r.Status == 200)
-                    {
-                        netLabel = p[0];
-                        foundWeb = p[1];
-                        foundHub = p[2];
-                        break;
-                    }
+                    ShowHubFailure("地址已修改，请点击「重连 Hub」重新核对。", false);
+                    return;
                 }
-                HubCore.AllowTofuCert = false;
-                _activeWeb = foundWeb;
-                _activeHub = foundHub;
-                _activeNetLabel = netLabel;
-
-                BeginInvoke((Action)(() =>
+                if (route == null)
                 {
-                    if (!string.IsNullOrEmpty(_activeWeb))
-                    {
-                        _lblConn.Text = "已连接 · " + _activeNetLabel;
-                        Pixel.Tone(_lblConn, "ok");
-                        string pin = HubCore.ObservedCertSha256;
-                        _lblCertPin.Text = pin.Length > 16 ? pin.Substring(0, 16) + "…" : pin;
-                        Log("已连接服务器 (" + _activeNetLabel + "): " + _activeWeb);
-                        if (_cfg != null && !string.IsNullOrEmpty(_cfg.id))
-                        {
-                            HubCore.PrimeReleaseSource(_activeWeb, _cfg.cert_sha256);
-                            PollStatusAsync(silent: false);
-                            FetchCloudChatsAsync(silent: _activeTab != 2);
-                        }
-                    }
-                    else
-                    {
-                        _lblConn.Text = "未连接服务器";
-                        Pixel.Tone(_lblConn, "bad");
-                        Log("请填写可达的 Hub 主机名或 IP（首选和备用主机任选一个），然后点击「重连 Hub」。");
-                    }
-                }));
-            });
+                    ShowHubFailure(reachedWeb
+                        ? "控制台可达，但无法核对设备状态。请检查 Hub 的 MCP 端口和证书，再点击「重连 Hub」。"
+                        : "无法连接 Hub 控制台。请检查主机地址、网络和证书，再点击「重连 Hub」。", enrolled);
+                    return;
+                }
+                _activeWeb = route.Web;
+                _activeHub = route.Hub;
+                _lblConn.Text = "已连接 · " + route.Label;
+                Pixel.Tone(_lblConn, "ok");
+                string pin = HubCore.ObservedCertSha256;
+                _lblCertPin.Text = pin.Length > 16 ? pin.Substring(0, 16) + "…" : pin;
+                Log("已连接服务器 (" + route.Label + "): " + _activeWeb);
+                if (enrolled)
+                {
+                    HubCore.PrimeReleaseSource(_activeWeb, _cfg.cert_sha256);
+                    await ApplyDeviceStatusAsync(route.Status);
+                    if (!IsDisposed && _remoteStatus == "approved")
+                        FetchCloudChatsAsync(silent: _activeTab != 2);
+                }
+            }
+            finally { if (!IsDisposed) SetBusy(false); }
+        }
+
+        private void ShowHubFailure(string message, bool retry)
+        {
+            _activeWeb = _activeHub = "";
+            _retryOnActivate = retry;
+            _pollTimer.Stop();
+            _lblConn.Text = "未连接服务器";
+            Pixel.Tone(_lblConn, "bad");
+            _lblCertPin.Text = "待连接";
+            if (_cfg != null && !String.IsNullOrEmpty(_cfg.id))
+            {
+                _lblStatusBadge.Text = "暂无法核对，请重连 Hub";
+                Pixel.Tone(_lblStatusBadge, "todo");
+                _idCard.Pose = "alert";
+            }
+            Log(message);
         }
 
         private void RunEnrollAndConfigureAsync(string[] targetClients)
@@ -3494,35 +3566,40 @@ namespace EvaHubConnect
             });
         }
 
-        private void PollStatusAsync(bool silent)
+        private async Task ApplyDeviceStatusAsync(string status)
         {
-            if (_cfg == null || string.IsNullOrEmpty(_cfg.id) || string.IsNullOrEmpty(_activeHub)) return;
-            string devId = _cfg.id;
-            string prev = _remoteStatus;
-            ThreadPool.QueueUserWorkItem(_ =>
+            string previous = _remoteStatus;
+            UpdateStatusBadge(status);
+            _pollTimer.Enabled = status == "pending";
+            if (status == "approved" && previous != "approved")
             {
-                var ser = JsonUtil.NewSerializer();
-                var r = HubCore.HttpCall(_activeHub + "/api/device/status", "POST", ser.Serialize(new { id = devId }), null, 6000);
-                if (!r.Ok) return;
-                try
+                Log("后台已批准本机接入！正在自动测试统一 MCP 通道...");
+                await Task.Run((Action)ExecuteSelfTestCore);
+            }
+            else if (status != previous) Log("本机当前后台状态: " + status);
+        }
+
+        private async void PollStatusAsync()
+        {
+            if (_busy || _pollingStatus || _cfg == null || String.IsNullOrEmpty(_activeHub)) return;
+            string hub = _activeHub, id = _cfg.id;
+            _pollingStatus = true;
+            try
+            {
+                string state = await Task.Run(() => HubCore.ReadDeviceStatus(hub, id));
+                if (IsDisposed || _busy || hub != _activeHub || id != _cfg.id || !_pollTimer.Enabled) return;
+                if (state == "")
                 {
-                    var obj = ser.Deserialize<Dictionary<string, object>>(r.Body);
-                    string st = Convert.ToString(obj["status"]);
-                    UpdateStatusBadge(st);
-                    if (st == "approved" && prev != "approved")
-                    {
-                        BeginInvoke((Action)(() => _pollTimer.Stop()));
-                        Log("后台已批准本机接入！正在自动测试统一 MCP 通道...");
-                        ExecuteSelfTestCore();
-                    }
-                    else if (!silent)
-                    {
-                        Log("本机当前后台状态: " + st);
-                        if (st == "pending") BeginInvoke((Action)(() => _pollTimer.Start()));
-                    }
+                    // Lost the pending route. Check both pairs once before reporting a disconnect.
+                    ProbeHubAsync();
+                    return;
                 }
-                catch { }
-            });
+                if (state == _remoteStatus) return;
+                SetBusy(true);
+                try { await ApplyDeviceStatusAsync(state); }
+                finally { if (!IsDisposed) SetBusy(false); }
+            }
+            finally { _pollingStatus = false; }
         }
 
         private void RunSelfTestAsync()
