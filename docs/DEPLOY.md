@@ -362,6 +362,8 @@ PY
 
 **在管理后台添加发布源**
 
+**切换至 Gitee** 时，请使用 [Gitee 正式版](https://gitee.com/charlesharry/oneforall/releases) 随附的 `updates.json`，先核对发布公钥。保存后，Windows 客户端、远控引擎和 Android 会在下一次联网检查时读取同一发布源。Windows 早于 2.5.10、Android 早于 0.6.9-clean.9 时，建议先用原来的源更新，或从 Hub 下载新版覆盖安装。此设置不会更改主节点系统更新器已确认的源码仓库。
+
 **谁负责公钥？** 使用别人发布的安装包时，不需要自己生成密钥。维护者首次签名时生成密钥对，保管私钥。发布工具从私钥导出公钥，写入 `updates.json` 和配套脚本。Hub 用公钥验证发布清单，再按清单核对两个安装包。自行填写其他公钥无法通过验证。
 
 从 Release 下载 `updates.json` 后，通过独立可信渠道核对维护者提供的文件摘要。Linux 可用 `sha256sum updates.json`，Windows PowerShell 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\updates.json`。这一步核对的是配置文件的来源，手动固定版本时需要的则是 `clients.json` 的摘要。
