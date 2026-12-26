@@ -810,6 +810,7 @@ docker compose --env-file ../config/relay.env up -d
 | 现象 | 先检查 |
 | --- | --- |
 | 访问健康页失败 | 核对域名解析、防火墙、证书和端口。运行 `docker compose --env-file ../config/relay.env ps`、`docker compose --env-file ../config/relay.env logs --tail=50 relay`，HTTPS 模式还要检查 `https` 服务。 |
+| Windows 客户端无法连接 Hub | 运行日志会写明每个地址的原因。连接超时、无法到达或拒绝连接时，先在同一台电脑的浏览器打开 `https://<Hub 主机>:18096`，确认已连入同一局域网或 ZeroTier 且 Hub 正在运行。网段不允许时，把电脑所在网段加入 `EVA_HUB_ALLOWED_NETS`。证书与本机保存的不一致，且重装过 Hub 或更换过证书时，点「重连 Hub」核对新指纹，再重新申请接入。 |
 | 可以登录但没有电脑 | 电脑应显示在线，双方必须使用相同的中继和账号。检查是否把 `127.0.0.1` 误填到了手机上。 |
 | 登录后反复选路 | 确认主地址与外部来源一致，反向代理支持 `/ws/v1/connect` 升级且没有重定向。先关闭可选线路再测。 |
 | 有电脑但工作区为空 | 检查 Host 是否在正确的 Windows 用户会话中，是否带了 `--no-backends`，本地 Agent 是否已经登录且能看到项目。 |

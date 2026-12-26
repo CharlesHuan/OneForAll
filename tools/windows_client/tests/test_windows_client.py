@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -147,6 +148,25 @@ else if (args.includes('--json')) console.log(%s)
                     source, manifest, "/download/remote/eva-remote-bundle.zip", source, manifest,
                     source, manifest, "/download/runtime/node-win-x64.zip",
                 ])
+
+    def test_connection_failures_name_the_cause(self):
+        exe = self.root / "WindowsHubConnection.exe"
+        build_windows_tests(exe, main="WindowsHubConnection")
+        config = HubConfig(data_dir=self.root / "hub", bind_host="127.0.0.1", web_port=0, mcp_port=0, use_tls=True)
+        hub = EvaHubServer(config)
+        port, web_port = hub.start()
+        self.addCleanup(hub.stop)
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            closed_port = unused.getsockname()[1]
+        for mode in ("open", "forbidden", "closed", "device"):
+            cfg = dict(web=f"https://127.0.0.1:{closed_port if mode == 'closed' else web_port}",
+                       endpoints=[f"https://127.0.0.1:{closed_port if mode == 'device' else port}/mcp"],
+                       cert_sha256=_cert_sha256(config.effective_cert_path))
+            with self.subTest(mode=mode), patch.object(HubConfig, "ip_allowed", lambda *_: mode != "forbidden"):
+                result = subprocess.run([exe, mode], input=json.dumps(cfg).encode(), capture_output=True,
+                                        cwd=self.root, timeout=30)
+                self.assertEqual(result.returncode, 0, "Connection check failed at the indicated stage")
 
     def test_git_releases(self):
         exe = self.root / "WindowsReleaseHttps.exe"

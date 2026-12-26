@@ -16,6 +16,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -51,6 +52,44 @@ namespace EvaHubConnect
         public int Status;
         public string Body;
         public string Error;
+        public WebException Failure; // Only without an answer, when the status is 0.
+    }
+
+    // Why no address of the Hub works, one reason per address.
+    sealed class HubProbe
+    {
+        // The certificate that did not match, and the address that showed it.
+        public string OtherPin = "", OtherFrom = "";
+        private readonly List<string> _reasons = new List<string>();
+        private bool _reachedWeb, _forbidden;
+
+        internal void Failed(string origin, HttpReply reply)
+        {
+            string address = new Uri(origin).Authority, reason = address + " " + HubCore.FailureReason(reply);
+            if (!_reasons.Contains(reason)) _reasons.Add(reason);
+            _forbidden |= reply.Status == 403;
+            if (OtherPin != "" || reply.Failure == null || reply.Failure.Status != WebExceptionStatus.TrustFailure) return;
+            OtherPin = HubCore.ObservedCertSha256;
+            OtherFrom = address;
+        }
+
+        internal bool Reached(string web, HttpReply reply)
+        {
+            if (reply.Status != 200) { Failed(web, reply); return false; }
+            return _reachedWeb = true;
+        }
+
+        internal string Message
+        {
+            get
+            {
+                if (_reasons.Count == 0) return "还没有可用的主机地址。请在「首选主机」填写主机名或 IP，再点击「重连 Hub」。";
+                return (_reachedWeb ? "控制台可达，但无法核对设备状态：" : "无法连接 Hub 控制台：") + String.Join("；", _reasons) + "。"
+                    + (OtherPin != "" ? "如果重装过 Hub 或更换过证书，请点击「重连 Hub」核对。"
+                        : _forbidden ? "请在 Hub 的 EVA_HUB_ALLOWED_NETS 中加入本机网段，再点击「重连 Hub」。"
+                        : "请确认 Hub 正在运行，且本机已连入它所在的局域网或 ZeroTier，再点击「重连 Hub」。");
+            }
+        }
     }
 
     sealed class DeviceConfig
@@ -376,10 +415,59 @@ namespace EvaHubConnect
             return null;
         }
 
+        // Without a saved certificate, only a computer that has not applied yet may look at an unknown one.
+        internal static HubRoute FindHub(string primary, string backup, DeviceConfig settings, string deviceId, HubProbe probe)
+        {
+            ExpectedCertSha256 = settings.cert_sha256 ?? "";
+            AllowTofuCert = String.IsNullOrEmpty(deviceId) && ExpectedCertSha256 == "";
+            try
+            {
+                return ProbeRoutes(primary, backup, settings, deviceId,
+                    web => probe.Reached(web, HttpCall(web + "/api/bootstrap/state", "GET", null, null, 5000)),
+                    (hub, id) => {
+                        HttpReply reply;
+                        string state = ReadDeviceStatus(hub, id, out reply);
+                        if (state == "") probe.Failed(hub, reply);
+                        return state;
+                    });
+            }
+            finally { AllowTofuCert = false; }
+        }
+
+        // For the log. Requests with a device token have their own words for 401 and 403.
+        internal static string FailureReason(HttpReply reply)
+        {
+            switch (reply.Status)
+            {
+                case 0: break;
+                case 200: return "返回的内容无法识别";
+                case 403: return "不允许本机所在的网段访问";
+                case 429: return "请求过于频繁，请稍后再试";
+                default: return "返回 HTTP " + reply.Status;
+            }
+            switch (reply.Failure == null ? WebExceptionStatus.UnknownError : reply.Failure.Status)
+            {
+                case WebExceptionStatus.TrustFailure: return "的证书与本机保存的不一致";
+                case WebExceptionStatus.Timeout: return "连接超时";
+                case WebExceptionStatus.NameResolutionFailure: return "找不到主机名";
+                case WebExceptionStatus.SecureChannelFailure: return "无法建立加密连接";
+                case WebExceptionStatus.ConnectFailure:
+                    var socket = reply.Failure.GetBaseException() as SocketException;
+                    return socket != null && socket.SocketErrorCode == SocketError.ConnectionRefused ? "拒绝连接" : "无法到达";
+                default: return "连接中断";
+            }
+        }
+
         internal static string ReadDeviceStatus(string hub, string deviceId)
         {
+            HttpReply reply;
+            return ReadDeviceStatus(hub, deviceId, out reply);
+        }
+
+        private static string ReadDeviceStatus(string hub, string deviceId, out HttpReply reply)
+        {
             var ser = JsonUtil.NewSerializer();
-            var reply = HttpCall(hub + "/api/device/status", "POST", ser.Serialize(new { id = deviceId }), null, 6000);
+            reply = HttpCall(hub + "/api/device/status", "POST", ser.Serialize(new { id = deviceId }), null, 6000);
             if (!reply.Ok) return "";
             try
             {
@@ -488,7 +576,7 @@ namespace EvaHubConnect
                         return new HttpReply { Ok = false, Status = (int)hr.StatusCode, Body = sr.ReadToEnd(), Error = ex.Message };
                     }
                 }
-                return new HttpReply { Ok = false, Status = 0, Body = "", Error = ex.Message };
+                return new HttpReply { Ok = false, Status = 0, Body = "", Error = ex.Message, Failure = ex };
             }
             catch (Exception ex)
             {
@@ -993,7 +1081,9 @@ namespace EvaHubConnect
         private string _activeWeb = "";
         private string _activeHub = "";
         private bool _retryOnActivate;
+        private bool _probeAsked;
         private bool _pollingStatus;
+        private int _cloudReads;
         private DeviceConfig _cfg;
         private DeviceConfig _addresses;
         private string _remoteStatus = "unregistered";
@@ -1554,7 +1644,7 @@ namespace EvaHubConnect
                 Font = UiFont("Microsoft YaHei UI", 8.5f),
                 Margin = SP(0, 0, 0, 3)
             });
-            _lblDeviceId = Badge("点击下方客户端按钮自动生成", "info");
+            _lblDeviceId = Badge(NoDeviceId, "info");
             _lblDeviceId.Margin = Padding.Empty;
             ShowDeviceId();
             idLeft.Controls.Add(_lblDeviceId);
@@ -1782,7 +1872,7 @@ namespace EvaHubConnect
 
             var btnReprobe = MakeBtn("重连 Hub", FaceCol, InkCol, 90);
             btnReprobe.Margin = SP(0, 0, 0, 6);
-            btnReprobe.Click += (s, e) => ProbeHubAsync();
+            btnReprobe.Click += (s, e) => ProbeHubAsync(true);
 
             actFlow.Controls.AddRange(new Control[] { _btnTest, btnReprobe });
             stack.Controls.Add(actFlow);
@@ -2887,6 +2977,7 @@ namespace EvaHubConnect
                 if (_btnCloudRefresh != null) _btnCloudRefresh.Enabled = false;
             }
             string hub = _activeHub;
+            _cloudReads++;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
@@ -2894,6 +2985,7 @@ namespace EvaHubConnect
                     var res = ChatSyncEngine.FetchCloudChats(_cfg, hub, 1000);
                     BeginInvoke((Action)(() =>
                     {
+                        _cloudReads--;
                         _cloudChats = res.Items;
                         lock (_cloudOwnedByKey)
                         {
@@ -2928,6 +3020,7 @@ namespace EvaHubConnect
                 {
                     BeginInvoke((Action)(() =>
                     {
+                        _cloudReads--;
                         if (_btnCloudRefresh != null) _btnCloudRefresh.Enabled = !_downloadingCloud;
                         if (_lblCloudCount != null) _lblCloudCount.Text = "加载失败";
                         if (_cloudChats.Count == 0) _cloudHint.Say("没能读取云端对话。\n检查网络后，点「刷新云端」重试。", "alert");
@@ -3277,9 +3370,16 @@ namespace EvaHubConnect
             }
         }
 
+        private const string NoDeviceId = "点击下方客户端按钮自动生成";
+
         private void ShowDeviceId()
         {
-            if (_cfg == null || string.IsNullOrEmpty(_cfg.id)) return;
+            if (_cfg == null || string.IsNullOrEmpty(_cfg.id))
+            {
+                _lblDeviceId.Text = NoDeviceId;
+                Pixel.Tone(_lblDeviceId, "info");
+                return;
+            }
             _lblDeviceId.Text = HubCore.FormatDeviceId(_cfg.id);
             _lblDeviceId.BackColor = Pixel.Code;
             _lblDeviceId.ForeColor = InkCol;
@@ -3462,9 +3562,11 @@ namespace EvaHubConnect
             }
         }
 
-        private async void ProbeHubAsync()
+        private async void ProbeHubAsync(bool asked = false)
         {
-            if (_busy || _updatingOta) return;
+            // Activating the window starts a retry. The click that activated it arrives while that retry runs.
+            if (_busy || _updatingOta) { _probeAsked |= asked; return; }
+            _probeAsked = asked;
             string primary = _txtZtHost.Text.Trim(), backup = _txtLanHost.Text.Trim();
             string id = _cfg == null ? "" : _cfg.id;
             bool enrolled = !String.IsNullOrEmpty(id);
@@ -3480,24 +3582,11 @@ namespace EvaHubConnect
                 _lblStatusBadge.Text = "状态核对中…";
                 Pixel.Tone(_lblStatusBadge, "idle");
             }
-            bool reachedWeb = false;
+            var probe = new HubProbe();
             try
             {
                 HubCore.InitTls();
-                HubCore.ExpectedCertSha256 = _addresses.cert_sha256 ?? "";
-                HubCore.AllowTofuCert = _cfg == null && String.IsNullOrEmpty(HubCore.ExpectedCertSha256);
-                HubRoute route;
-                try
-                {
-                    route = await Task.Run(() => HubCore.ProbeRoutes(primary, backup, _addresses, id,
-                        web => {
-                            if (HubCore.HttpCall(web + "/api/bootstrap/state", "GET", null, null, 5000).Status != 200)
-                                return false;
-                            reachedWeb = true;
-                            return true;
-                        }, HubCore.ReadDeviceStatus));
-                }
-                finally { HubCore.AllowTofuCert = false; }
+                HubRoute route = await Task.Run(() => HubCore.FindHub(primary, backup, _addresses, id, probe));
                 if (IsDisposed) return;
                 if (primary != _txtZtHost.Text.Trim() || backup != _txtLanHost.Text.Trim())
                 {
@@ -3506,9 +3595,10 @@ namespace EvaHubConnect
                 }
                 if (route == null)
                 {
-                    ShowHubFailure(reachedWeb
-                        ? "控制台可达，但无法核对设备状态。请检查 Hub 的 MCP 端口和证书，再点击「重连 Hub」。"
-                        : "无法连接 Hub 控制台。请检查主机地址、网络和证书，再点击「重连 Hub」。", enrolled);
+                    ShowHubFailure(probe.Message, enrolled);
+                    // Only on request. A retry in the background must not open a window.
+                    if (_probeAsked && probe.OtherPin != "" && AcceptCertificate(probe))
+                        BeginInvoke((Action)(() => ProbeHubAsync()));
                     return;
                 }
                 _activeWeb = route.Web;
@@ -3527,6 +3617,30 @@ namespace EvaHubConnect
                 }
             }
             finally { if (!IsDisposed) SetBusy(false); }
+        }
+
+        // A reinstalled Hub has a new certificate, but so has a stranger at the same address. Only a person can tell.
+        // The saved token never goes to the new certificate: this computer applies again with a new one, and the
+        // saved record stays in place until that application has arrived.
+        private bool AcceptCertificate(HubProbe probe)
+        {
+            if (_syncingChats || _downloadingCloud || _cloudReads > 0)
+            {
+                Log("对话正在传输，请在结束后点击「重连 Hub」核对新证书。");
+                return false;
+            }
+            if (MessageBox.Show(this, probe.OtherFrom + " 的证书与本机保存的不一致。如果没有重装过 Hub，也没有更换过证书，"
+                    + "请选「否」，对方可能在冒充 Hub。\n\n否则请与服务端显示的 SHA-256 指纹逐位核对。\n\n" + probe.OtherPin
+                    + "\n\n指纹完全匹配后才可选「是」。本机随后需要重新申请接入。", "核对新的 Hub 证书",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return false;
+            _addresses = new DeviceConfig {
+                web = _addresses.web, endpoints = _addresses.endpoints, cert_sha256 = probe.OtherPin
+            };
+            _cfg = null;
+            UpdateStatusBadge("unregistered");
+            Log("已改用新证书，请重新申请接入。");
+            return true;
         }
 
         private void ShowHubFailure(string message, bool retry)
@@ -3607,7 +3721,7 @@ namespace EvaHubConnect
                     var reply = HubCore.HttpCall(_activeHub + "/api/device/apply", "POST", applyJson, null, 12000);
                     if (!reply.Ok)
                     {
-                        Log("提交申请失败 (" + reply.Status + ")，请检查设备接入设置。");
+                        Log("提交申请失败：" + new Uri(_activeHub).Authority + " " + HubCore.FailureReason(reply) + "。");
                         return;
                     }
                     var data = ser.Deserialize<Dictionary<string, object>>(reply.Body);
@@ -3745,7 +3859,7 @@ namespace EvaHubConnect
             {
                 if (who.Status == 401) { UpdateStatusBadge("pending"); Log("自检提示 (401)：后台尚未批准或已撤销，请核对编号 " + HubCore.FormatDeviceId(_cfg.id) + "。"); }
                 else if (who.Status == 403) { UpdateStatusBadge("paused"); Log("自检提示 (403)：本机在后台已被暂停，请在「设备网络」点恢复启用。"); }
-                else Log("自检失败 (" + who.Status + ")，请检查本机授权。");
+                else Log("自检失败：" + new Uri(_activeHub).Authority + " " + HubCore.FailureReason(who) + "。");
                 return;
             }
             UpdateStatusBadge("approved");

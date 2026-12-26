@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -403,6 +405,40 @@ static class ChatSnapshotTests
             route.Label == "首选线路" && route.Status == "approved");
     }
 
+    // The log names every address and its own cause. Only another certificate offers the comparison.
+    static void HubFailures()
+    {
+        const string a = "https://a.example.invalid:18096", b = "https://b.example.invalid:19096";
+        Func<WebExceptionStatus, SocketError, HttpReply> lost = (status, code) => new HttpReply {
+            Failure = new WebException("", code == SocketError.Success ? null : new SocketException((int)code), status, null)
+        };
+        Func<HubProbe, string[], bool> says = (probe, parts) => parts.All(probe.Message.Contains);
+        Check(says(new HubProbe(), new[] { "首选主机" }));
+
+        var closed = new HubProbe();
+        closed.Failed(a, lost(WebExceptionStatus.Timeout, SocketError.Success));
+        closed.Failed(b, lost(WebExceptionStatus.ConnectFailure, SocketError.ConnectionRefused));
+        closed.Failed(b, lost(WebExceptionStatus.ConnectFailure, SocketError.ConnectionRefused));
+        Check(says(closed, new[] { "无法连接", "a.example.invalid:18096 连接超时；b.example.invalid:19096 拒绝连接。", "ZeroTier" }));
+        Check(closed.OtherPin == "");
+
+        var forbidden = new HubProbe();
+        Check(!forbidden.Reached(a, new HttpReply { Status = 403, Body = "{}" }));
+        Check(says(forbidden, new[] { "无法连接", "a.example.invalid:18096 不允许本机所在的网段访问", "EVA_HUB_ALLOWED_NETS" }));
+
+        var device = new HubProbe();
+        Check(device.Reached(a, new HttpReply { Ok = true, Status = 200, Body = "{}" }));
+        device.Failed(a, new HttpReply { Status = 502, Body = "" });
+        Check(says(device, new[] { "控制台可达", "a.example.invalid:18096 返回 HTTP 502" }));
+
+        HubCore.ObservedCertSha256 = new string('A', 64);
+        var changed = new HubProbe();
+        changed.Failed(a, lost(WebExceptionStatus.Timeout, SocketError.Success));
+        changed.Failed(b, lost(WebExceptionStatus.TrustFailure, SocketError.Success));
+        Check(changed.OtherPin == new string('A', 64) && changed.OtherFrom == "b.example.invalid:19096");
+        Check(says(changed, new[] { "a.example.invalid:18096 连接超时", "b.example.invalid:19096 的证书与本机保存的不一致", "重连 Hub" }));
+    }
+
     static void CodexConfig()
     {
         const string exe = @"C:\Users\$1\EVA-Hub-Connect.exe";
@@ -483,6 +519,7 @@ static class ChatSnapshotTests
         GiteeRelease();
         HubOrigins();
         HubProbes();
+        HubFailures();
         string directory = AppDomain.CurrentDomain.BaseDirectory;
         var web = "https://hub.example.invalid:19096";
         var mcp = "https://hub.example.invalid:19095/mcp";
@@ -612,6 +649,50 @@ static class WindowsReleaseHttps
             string node = Path.Combine(root, "test-node.zip");
             HubCore.DownloadNodeRuntimeToFile(path, node, out version, out sha);
             return File.ReadAllText(node) == "node" && version == "24.1.0" ? 0 : stage;
+        }
+        catch (Exception) { return stage; }
+    }
+}
+
+// The real Hub on a loopback address, seen by new, enrolled and mismatched computers.
+static class WindowsHubConnection
+{
+    public static int Main(string[] args)
+    {
+        int stage = 1;
+        try
+        {
+            var cfg = JsonUtil.NewSerializer().Deserialize<DeviceConfig>(Console.In.ReadToEnd());
+            var uri = new Uri(cfg.web);
+            if (uri.Scheme != "https" || uri.Host != "127.0.0.1" || cfg.cert_sha256.Length != 64) return stage;
+            HubCore.InitTls();
+            HubProbe probe = null;
+            Func<string, string, HubRoute> find = (pin, id) => HubCore.FindHub(uri.Host, "",
+                new DeviceConfig { web = cfg.web, endpoints = cfg.endpoints, cert_sha256 = pin }, id, probe = new HubProbe());
+            const string device = "0123456789abcdef";
+            if (args[0] != "open")
+            {
+                // The certificate is the saved one. Another cause must not offer the comparison.
+                bool enrolled = args[0] == "device";
+                if (find(cfg.cert_sha256, enrolled ? device : "") != null || probe.OtherPin != "") return stage;
+                return probe.Message.StartsWith(
+                    enrolled ? "控制台可达，但无法核对设备状态：" + new Uri(cfg.endpoints[0]).Authority + " 拒绝连接。"
+                    : "无法连接 Hub 控制台：" + uri.Authority + (args[0] == "closed" ? " 拒绝连接。" : " 不允许"),
+                    StringComparison.Ordinal) ? 0 : 2;
+            }
+            // An enrolled computer never looks past its own certificate, not even without a saved one.
+            stage = 3;
+            foreach (string pin in new[] { "", new string('0', 64) })
+            {
+                if (find(pin, device) != null || probe.OtherPin != cfg.cert_sha256 || probe.OtherFrom != uri.Authority) return stage;
+                stage++;
+            }
+            // A new computer sees the certificate before it has saved one, also after a refused application.
+            var route = find("", "");
+            if (route == null || route.Web != cfg.web || HubCore.ObservedCertSha256 != cfg.cert_sha256 || HubCore.AllowTofuCert) return stage;
+            stage = 6;
+            route = find(cfg.cert_sha256, device);
+            return route != null && route.Status == "unregistered" ? 0 : stage;
         }
         catch (Exception) { return stage; }
     }
