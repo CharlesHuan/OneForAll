@@ -1281,7 +1281,8 @@ function bindNodeProbe(button, status, target) {
     status.className = 'sub node-probe-result';
     status.textContent = '主 Hub 正在访问节点 /health…';
     try {
-      const {ok, message, latency_ms} = await api('/api/admin/remote/nodes/probe', target()) || {};
+      // The Hub alone may need 20 s to find out that its name server does not answer.
+      const {ok, message, latency_ms} = await api('/api/admin/remote/nodes/probe', target(), {timeout: 40000}) || {};
       if (request !== sequence) return;
       if (typeof ok !== 'boolean' || typeof message !== 'string' || !message || !Number.isInteger(latency_ms) || latency_ms < 0)
         throw new Error('主 Hub 没有返回有效的测试结果。');
