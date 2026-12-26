@@ -283,7 +283,7 @@ const el = tag => $(tag);
                  + js[js.index("function nodeJob("):js.index("let remoteLoadSeq")])
         self.run_node(DIALOGS + dialog_code(js) + panel + r"""
 const calls = [], path = '/api/admin/remote/nodes/probe';
-const api = (path, body) => new Promise((resolve, reject) => calls.push({path, body, resolve, reject}));
+const api = (path, body, opts) => new Promise((resolve, reject) => calls.push({path, body, opts, resolve, reject}));
 const el = (tag, className, textContent) => ({tag, className, textContent, dataset: {}, children: [],
   append(...items) { this.children.push(...items) }, setAttribute(name, value) { this[name] = value }});
 const endpoint = 'https://relay.example.org:8443', ca_pem = require('node:tls').rootCertificates[0].trim();
@@ -310,6 +310,8 @@ process.on('beforeExit', () => assert.ok(completed, 'all probe responses handled
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, path);
   assert.deepEqual(calls[0].body, {endpoint: 'relay.example.org:8443', ca_pem: '', allow_http: false});
+  // Otherwise the page gives up before the Hub knows that its name server does not answer (20 s).
+  assert.ok(calls[0].opts.timeout > 25000);
   assert.ok(button.disabled && !$('node-save').disabled);
   address.value = endpoint;
   address.oninput();

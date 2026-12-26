@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import http.client
 import json
@@ -86,6 +87,33 @@ class TestPairTransport(unittest.TestCase):
                 conn.request.assert_called_once_with("GET", "/health")
             conn.getresponse.side_effect = TimeoutError()
             self.assertIn("响应超时", relay_nodes._probe("https://relay.example.org", "")["message"])
+
+    def test_probe_names_the_cause_at_the_address_that_the_hub_can_reach(self):
+        # In a Docker network without IPv6, the AAAA record of a node is tried last and always fails.
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 8443)),
+                     (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::10", 8443, 0, 0))]
+        no_ipv6 = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        for cause, message in [(ConnectionRefusedError(), "拒绝连接"), (TimeoutError(), "连接超时"),
+                               (OSError(errno.EHOSTUNREACH, "No route to host"), "连接异常")]:
+            for causes in ([cause, no_ipv6], [no_ipv6, cause]):
+                with self.subTest(message=message, first=causes[0]), \
+                        patch.object(socket, "getaddrinfo", return_value=addresses), \
+                        patch.object(socket, "socket") as tcp:
+                    tcp.return_value.connect.side_effect = causes
+                    result = relay_nodes._probe("https://relay.example.org:8443", "")
+                    self.assertFalse(result["ok"])
+                    self.assertIn(message, result["message"])
+
+    def test_probe_connects_to_an_ipv6_address_without_a_port(self):
+        for endpoint, address in [
+            ("https://[2001:db8::10]", ("2001:db8::10", 443)), ("http://[fd00::10]", ("fd00::10", 80)),
+            ("https://[2001:db8::10]:8443", ("2001:db8::10", 8443)),
+            ("https://relay.example.org", ("relay.example.org", 443)),
+        ]:
+            with self.subTest(endpoint=endpoint), \
+                    patch.object(socket, "create_connection", side_effect=ConnectionRefusedError()) as connect:
+                self.assertIn("拒绝连接", relay_nodes._probe(endpoint, "")["message"])
+                self.assertEqual(connect.call_args.args[0], address)
 
     def test_https_pair_checks_before_disclosing_code(self):
         endpoint = "https://relay.example.org:18090"
