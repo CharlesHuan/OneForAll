@@ -706,6 +706,11 @@
     <label class="field"><span>节点名称</span><input id="node-name" maxlength="96" required placeholder="如 办公室"></label>
     <label class="field"><span>Hub 和电脑都能访问的中继地址（域名可带端口，默认 HTTPS）</span><input id="node-endpoint" type="text" inputmode="url" required maxlength="2048" placeholder="relay.example.org:8443" spellcheck="false"></label>
     <label class="remote-status" id="node-review" hidden><input id="node-trust" type="checkbox"> 我已核对 <strong id="node-origin"></strong>，确认配对信息来自我管理的节点终端，并信任该节点的自建 CA。</label>
+    <div class="btn-group node-probe">
+      <button type="button" class="sm" id="node-probe">测试连通性</button>
+      <p class="sub">只填地址即可测试主 Hub 到节点的 /health，无需配对码。手机和电脑的连接需另行确认。</p>
+    </div>
+    <p id="node-probe-result" class="sub" role="status"></p>
     <label class="field"><span>优先级（数字小的优先）</span><input id="node-priority" type="number" min="0" max="10000" required value="20"></label>
     <details><summary>自定义证书或加密专网</summary>
       <label class="field"><span>CA 公开证书（PEM，选填）</span><textarea id="node-ca" rows="3" maxlength="65536" spellcheck="false"></textarea></label>

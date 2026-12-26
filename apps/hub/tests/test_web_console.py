@@ -275,6 +275,108 @@ const el = tag => $(tag);
 })();
 """)
 
+    def test_node_probes_are_manual_and_bound_to_the_current_target(self):
+        html = (WEB / "index.html").read_text("utf-8")
+        self.assertRegex(html, r'<button type="button"[^>]*id="node-probe">测试连通性</button>')
+        js = (WEB / "app.js").read_text("utf-8")
+        panel = (js[js.index("function publicNodeCA("):js.index("// Poll only a running check")]
+                 + js[js.index("function nodeJob("):js.index("let remoteLoadSeq")])
+        self.run_node(DIALOGS + dialog_code(js) + panel + r"""
+const calls = [], path = '/api/admin/remote/nodes/probe';
+const api = (path, body) => new Promise((resolve, reject) => calls.push({path, body, resolve, reject}));
+const el = (tag, className, textContent) => ({tag, className, textContent, dataset: {}, children: [],
+  append(...items) { this.children.push(...items) }, setAttribute(name, value) { this[name] = value }});
+const endpoint = 'https://relay.example.org:8443', ca_pem = require('node:tls').rootCertificates[0].trim();
+const ticket = 'OFA1.' + Buffer.from(JSON.stringify({endpoint, ca_pem})).toString('base64url') + '.' + 'x'.repeat(43);
+const address = $('node-endpoint'), ca = $('node-ca'), trust = $('node-trust'), http = $('node-http');
+const button = $('node-probe'), result = $('node-probe-result');
+const success = {ok: true, latency_ms: 24, message: 'HTTPS 正常'};
+const failure = {ok: false, latency_ms: 1250, message: 'TLS 握手超时'};
+$('node-name').dataset = {};
+http.checked = false;
+// An unresolved promise alone would let Node exit successfully.
+let completed = false;
+process.on('beforeExit', () => assert.ok(completed, 'all probe responses handled'));
+(async () => {
+  $('node-add').click();
+  await button.click();
+  assert.match(result.textContent, /地址/);
+  assert.equal(calls.length, 0);
+  address.value = ' relay.example.org:8443 ';
+  address.oninput();
+  const first = button.click();
+  await $('node-form').onsubmit(new Event('submit'));
+  await button.click();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, path);
+  assert.deepEqual(calls[0].body, {endpoint: 'relay.example.org:8443', ca_pem: '', allow_http: false});
+  assert.ok(button.disabled && !$('node-save').disabled);
+  address.value = endpoint;
+  address.oninput();
+  const second = button.click();
+  calls[0].resolve(failure);
+  await first;
+  assert.ok(button.disabled && !result.textContent.includes(failure.message));
+  calls[1].resolve(success);
+  await second;
+  assert.match(result.textContent, /主 Hub.*节点.*\/health.*24 ms.*HTTPS 正常/);
+  assert.ok(!button.disabled);
+  ca.value = ca_pem;
+  ca.oninput();
+  assert.equal(result.textContent, '');
+  $('node-code').value = ticket;
+  $('node-code').oninput();
+  await button.click();
+  assert.match(result.textContent, /信任/);
+  trust.checked = true;
+  trust.onchange();
+  http.checked = true;
+  await button.click();
+  assert.equal(calls.length, 2);
+  http.checked = false;
+  http.onchange();
+  const trusted = button.click();
+  assert.deepEqual(calls[2].body, {endpoint, ca_pem, allow_http: false});
+  calls[2].resolve(failure);
+  await trusted;
+  assert.match(result.textContent, /1250 ms.*TLS 握手超时/);
+  assert.equal($('node-code').value, ticket);
+  const previous = button.click();
+  $('node-cancel').click();
+  $('node-add').click();
+  calls[3].resolve(success);
+  await previous;
+  assert.ok(!button.disabled && !result.textContent);
+
+  const node = {realm_id: 'branch', name: 'Branch', endpoint, update: {state: 'legacy'}};
+  const draw = (item = node) => {
+    const info = nodeRow(item, true).children[0].children;
+    return [info.find(c => c.textContent === '测试连通性'), info.find(c => c.role === 'status')];
+  };
+  let [check, status] = draw();
+  assert.equal(calls.length, 4);
+  const paired = check.onclick();
+  [check, status] = draw();
+  assert.ok(check.disabled);
+  await check.onclick();
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4].path, path);
+  assert.deepEqual(calls[4].body, {realm_id: 'branch'});
+  calls[4].reject(new Error('主 Hub 暂时不可达'));
+  await paired;
+  assert.equal(status.textContent, '主 Hub 暂时不可达');
+  assert.ok(!check.disabled);
+  const retry = check.onclick();
+  calls[5].resolve(success);
+  await retry;
+  assert.match(draw()[1].textContent, /24 ms.*HTTPS 正常/);
+  assert.ok(!draw({...node, endpoint: 'https://new.example.org'})[1].textContent);
+  assert.equal(calls.length, 6);
+  assert.equal(timers.length, 0);
+  completed = true;
+})().catch(error => { console.error(error); process.exitCode = 1 });
+""")
+
     def test_an_expired_session_keeps_forms_out_of_the_page(self):
         js = (WEB / "app.js").read_text("utf-8")
         self.run_node(DIALOGS + dialog_code(js) + r"""

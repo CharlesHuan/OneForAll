@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import secrets
+import socket
 import ssl
 import tempfile
 import time
@@ -43,6 +44,49 @@ def _ca_pem() -> str:
 
 
 class TestPairTransport(unittest.TestCase):
+    def test_probe_distinguishes_transport_failures_without_disclosing_data(self):
+        endpoint = "https://relay.example.org:18090"
+        for exc, tcp, message in [
+            (socket.gaierror(), False, "DNS"),
+            (ConnectionRefusedError(), False, "拒绝连接"),
+            (TimeoutError(), False, "连接超时"),
+            (TimeoutError(), True, "TLS 握手超时"),
+            (ssl.SSLError(), True, "TLS 握手失败"),
+            (ssl.SSLCertVerificationError(), True, "证书验证失败"),
+        ]:
+            with self.subTest(message=message), patch.object(http.client, "HTTPSConnection") as secure, \
+                    patch.object(http.client, "HTTPConnection") as plain:
+                conn = secure.return_value
+                conn.sock = object() if tcp else None
+                conn.connect.side_effect = exc
+                result = relay_nodes._probe(endpoint, "")
+                self.assertFalse(result["ok"])
+                self.assertIn(message, result["message"])
+                conn.request.assert_not_called()
+                conn.close.assert_called_once()
+                plain.assert_not_called()
+
+    def test_probe_only_accepts_expected_health_without_redirects_or_body_echo(self):
+        with patch.object(http.client, "HTTPSConnection") as secure:
+            conn = secure.return_value
+            for status, body, message in [
+                (302, b"", "HTTP 302"),
+                (503, b"", "HTTP 503"),
+                (200, b"upstream-error", "响应与中继服务不符"),
+                (200, b'{"status":"ok","extra":"upstream-error"}', "响应与中继服务不符"),
+                (200, b'{"status":"ok"}'.ljust(1025), "响应与中继服务不符"),
+            ]:
+                conn.reset_mock()
+                conn.getresponse.return_value.status = status
+                conn.getresponse.return_value.read.return_value = body
+                result = relay_nodes._probe("https://relay.example.org", "")
+                self.assertFalse(result["ok"])
+                self.assertIn(message, result["message"])
+                self.assertNotIn("upstream-error", result["message"])
+                conn.request.assert_called_once_with("GET", "/health")
+            conn.getresponse.side_effect = TimeoutError()
+            self.assertIn("响应超时", relay_nodes._probe("https://relay.example.org", "")["message"])
+
     def test_https_pair_checks_before_disclosing_code(self):
         endpoint = "https://relay.example.org:18090"
         with patch.object(http.client, "HTTPSConnection") as secure, patch.object(http.client, "HTTPConnection") as plain:
@@ -281,7 +325,36 @@ class TestRemoteControl(unittest.TestCase):
         route, = self.hub.remote.list_routes()
         self.assertEqual((route["id"], route["endpoint"], route["allow_http"]), ("primary", url, False))
 
-    def start_node(self) -> tuple[Path, int, str]:
+    def test_node_probe_is_admin_only_and_uses_pairing_transport_policy(self):
+        args = {"endpoint": "relay.example.org:18090", "ca_pem": _ca_pem(), "allow_http": False}
+        path = "/api/admin/remote/nodes/probe"
+        with patch.object(http.client, "HTTPSConnection") as secure:
+            self.request(self.web, path, args, self.ui, 401)
+            self.request(self.web, path, args, {"Cookie": self.admin["Cookie"]}, 403)
+            for invalid in (
+                {}, {"realm_id": "unknown"}, {"endpoint": "http://relay.example.org", "allow_http": True},
+                {"endpoint": "http://10.0.0.10"}, {"endpoint": "https://relay.example.org/other"},
+                {"endpoint": "https://relay.example.org?query=1"}, {**args, "ca_pem": "invalid"},
+                {**args, "realm_id": "other"}, {**args, "code": "unnecessary"}, {**args, "allow_http": "true"},
+            ):
+                self.web_post("nodes/probe", invalid, 400)
+            secure.assert_not_called()
+            conn = secure.return_value
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.return_value = b'{"status":"ok"}'
+            result = self.web_post("nodes/probe", args)
+            self.assertEqual(set(result), {"ok", "latency_ms", "message"})
+            self.assertTrue(result["ok"])
+            self.assertGreaterEqual(result["latency_ms"], 0)
+            self.assertEqual(secure.call_args.args, ("relay.example.org", 18090))
+            context = secure.call_args.kwargs["context"]
+            self.assertTrue(context.check_hostname)
+            self.assertIn(ssl.PEM_cert_to_DER_cert(args["ca_pem"]), context.get_ca_certs(binary_form=True))
+            conn.request.assert_called_once_with("GET", "/health")
+            self.assertEqual(self.hub.remote.nodes.list(), [])
+            self.assertEqual(self.hub.remote.list_routes(), [])
+
+    def start_node(self, *, probe_first=False) -> tuple[Path, int, str]:
         """Pair a second relay with this Hub. It has its own directory and database."""
         from relay import node_update
         from relay.config import RelayConfig
@@ -299,9 +372,26 @@ class TestRemoteControl(unittest.TestCase):
         relay = RemoteRelayServer(cfg, store)
         self.addCleanup(relay.stop)
         port = relay.start(0)
-        pair = self.web_post("nodes/pair", {"endpoint": f"http://127.0.0.1:{port}", "name": "Branch",
-                                            "code": create_pair_code(store)})
+        endpoint = f"http://127.0.0.1:{port}"
+        code = create_pair_code(store)
+        if probe_first:
+            self.assertTrue(self.web_post("nodes/probe", {"endpoint": endpoint, "allow_http": True})["ok"])
+        pair = self.web_post("nodes/pair", {"endpoint": endpoint, "name": "Branch", "code": code})
         return root, port, pair["realm_id"]
+
+    def test_probe_does_not_consume_code_or_change_node_state(self):
+        self.hub.relay_store.set_account("mobile", secrets.token_urlsafe(25))
+        self.hub.remote.upsert_route(name="Main", endpoint="https://main.example.org")
+        nodes = self.hub.remote.nodes
+        # Keep the asynchronous grant sync triggered by pairing out of this state comparison.
+        with patch.object(nodes, "changed"):
+            _, _, realm = self.start_node(probe_first=True)
+        before = nodes.list()
+        with patch.object(nodes, "_request", side_effect=AssertionError("Unexpected authenticated request")):
+            self.web_post("nodes/probe", {"realm_id": realm, "endpoint": "https://other.example.org"}, 400)
+            result = self.web_post("nodes/probe", {"realm_id": realm})
+        self.assertTrue(result["ok"])
+        self.assertEqual(before, nodes.list())
 
     def test_node_admin_to_loopback_relay_and_worker_mailbox(self):
         from relay import node_update

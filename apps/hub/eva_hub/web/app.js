@@ -1238,6 +1238,7 @@ function parseNodeTicket(value) {
 }
 
 function fillNodeTicket(ticket) {
+  clearNodeProbe();
   const endpoint = $('node-endpoint'), ca = $('node-ca'), name = $('node-name');
   if (endpoint.readOnly) {
     if (name.value === name.dataset.suggested) name.value = '';
@@ -1256,6 +1257,59 @@ function fillNodeTicket(ticket) {
   if (!name.value.trim()) name.value = name.dataset.suggested;
 }
 
+function nodeTransport(ticket) {
+  const endpoint = $('node-endpoint').value.trim(), ca_pem = $('node-ca').value.trim();
+  const allow_http = $('node-http').checked;
+  if (ticket) {
+    if (!$('node-trust').checked) throw new Error('请先核对来源和地址，再勾选信任节点的自建 CA。');
+    if ($('node-origin').textContent !== ticket.endpoint || endpoint !== ticket.endpoint || ca_pem !== ticket.ca || allow_http)
+      throw new Error('请重新核对配对信息的来源、地址和证书。');
+  } else if ($('node-endpoint').readOnly) {
+    throw new Error('请重新粘贴完整配对信息。');
+  }
+  if (!endpoint) throw new Error('请先填写中继地址。');
+  return {endpoint, ca_pem, allow_http};
+}
+
+function bindNodeProbe(button, status, target) {
+  let sequence = 0;
+  button.title = '仅测试主 Hub 到节点 /health 的连接，不检查手机或电脑的远控连接。';
+  button.onclick = async () => {
+    if (button.disabled) return;
+    const request = ++sequence;
+    button.disabled = true;
+    status.className = 'sub node-probe-result';
+    status.textContent = '主 Hub 正在访问节点 /health…';
+    try {
+      const {ok, message, latency_ms} = await api('/api/admin/remote/nodes/probe', target()) || {};
+      if (request !== sequence) return;
+      if (typeof ok !== 'boolean' || typeof message !== 'string' || !message || !Number.isInteger(latency_ms) || latency_ms < 0)
+        throw new Error('主 Hub 没有返回有效的测试结果。');
+      status.className += ok ? ' ok' : ' node-error';
+      status.textContent = `主 Hub → 节点 /health · ${latency_ms} ms · ${message}`;
+    } catch (error) {
+      if (request !== sequence) return;
+      status.className += ' node-error';
+      status.textContent = error.message;
+    } finally {
+      if (request === sequence) button.disabled = false;
+    }
+  };
+  return () => {
+    ++sequence;
+    status.textContent = '';
+    button.disabled = false;
+  };
+}
+
+const resetNodeProbe = bindNodeProbe($('node-probe'), $('node-probe-result'),
+  () => nodeTransport(parseNodeTicket($('node-code').value.trim())));
+function clearNodeProbe() {
+  resetNodeProbe();
+  $('node-probe').disabled = $('node-save').disabled;
+}
+$('node-endpoint').oninput = $('node-ca').oninput = clearNodeProbe;
+$('node-http').onchange = $('node-trust').onchange = clearNodeProbe;
 $('node-code').oninput = () => {
   $('node-error').textContent = '';
   try { fillNodeTicket(parseNodeTicket($('node-code').value.trim())); }
@@ -1266,6 +1320,7 @@ $('node-code').oninput = () => {
 };
 $('node-add').onclick = () => {
   $('node-error').textContent = '';
+  clearNodeProbe();
   openForm($('dlg-node'));
 };
 $('node-cancel').onclick = () => $('dlg-node').close();
@@ -1280,18 +1335,13 @@ $('node-form').onsubmit = async event => {
   $('node-error').textContent = '';
   try {
     const input = $('node-code').value.trim(), ticket = parseNodeTicket(input);
-    const endpoint = $('node-endpoint').value.trim(), ca_pem = $('node-ca').value.trim();
-    const allow_http = $('node-http').checked;
-    if (ticket) {
-      if (!$('node-trust').checked || $('node-origin').textContent !== ticket.endpoint ||
-          endpoint !== ticket.endpoint || ca_pem !== ticket.ca || allow_http)
-        throw new Error('请重新核对配对信息的来源、地址和证书。');
-    } else if ($('node-endpoint').readOnly || !/^[A-Za-z0-9_-]{32,128}$/.test(input)) {
+    const transport = nodeTransport(ticket);
+    if (!ticket && !/^[A-Za-z0-9_-]{32,128}$/.test(input)) {
       throw new Error('请填写节点生成的一次性配对码。');
     }
     $('node-save').disabled = $('node-cancel').disabled = true;
     const request = api('/api/admin/remote/nodes/pair', {
-      name: $('node-name').value.trim(), endpoint, ca_pem, allow_http,
+      name: $('node-name').value.trim(), ...transport,
       priority: $('node-priority').valueAsNumber, kind: 'relay', code: ticket?.code || input,
     });
     $('node-code').value = '';
@@ -1302,12 +1352,18 @@ $('node-form').onsubmit = async event => {
     await loadRemote();
   } catch (error) {
     $('node-error').textContent = error.message + ($('node-save').disabled ? ' 请重新粘贴配对信息后再试。' : '');
-  } finally { $('node-save').disabled = $('node-cancel').disabled = false; }
+  } finally {
+    if ($('node-save').disabled) $('node-save').disabled = $('node-cancel').disabled = $('node-probe').disabled = false;
+  }
 };
 
 // Poll only a running check or upgrade. Re-rendering the remote list must
 // neither send another command nor start an extra polling loop.
 const nodeJobs = new Map();
+function nodeJob(id) {
+  if (!nodeJobs.has(id)) nodeJobs.set(id, {});
+  return nodeJobs.get(id);
+}
 const nodeBusy = info => ['checking', 'updating'].includes(info.state);
 function nodeUpdateMessage(info) {
   const step = {
@@ -1386,8 +1442,7 @@ function nodeUpdatePanel(node) {
   const upgrade = el('button', 'sm primary', '升级');
   buttons.append(check, upgrade);
   panel.append(versions, status, buttons);
-  const job = nodeJobs.get(node.realm_id) || {};
-  nodeJobs.set(node.realm_id, job);
+  const job = nodeJob(node.realm_id);
   if (!job.running) job.info = node.update || {};
   job.draw = () => {
     const u = job.info;
@@ -1456,6 +1511,17 @@ function nodeRow(node, managed) {
   });
   actions.append(...(managed ? [] : [add]), sync, renew, remove);
   info.append(el('p', 'sub', node.synced_at ? '上次同步 ' + fmtTime(node.synced_at) : '等待首次同步'));
+  // Reuse these controls across overview refreshes, but only for the same node.
+  const {realm_id, endpoint} = node, job = nodeJob(realm_id);
+  if (!job.probe || job.probe.endpoint !== endpoint) {
+    const button = el('button', 'sm node-probe', '测试连通性');
+    button.type = 'button';
+    const status = el('p', 'sub');
+    status.setAttribute('role', 'status');
+    bindNodeProbe(button, status, () => ({realm_id}));
+    job.probe = {endpoint, button, status};
+  }
+  info.append(job.probe.button, job.probe.status);
   row.append(info, nodeUpdatePanel(node), actions);
   return row;
 }

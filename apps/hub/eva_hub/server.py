@@ -1068,6 +1068,9 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
                 return
             if path.startswith("/api/admin/remote/nodes/"):
                 action = path.removeprefix("/api/admin/remote/nodes/")
+                if action == "probe" and self.runtime.limiter.exceeded((ip, "node_probe"), 20, 60):
+                    self._send_json(429, {"error": "节点测试过于频繁，请稍后重试。"})
+                    return
                 self._send_json(200, self.runtime.remote.nodes.admin(action, body, ip))
                 return
             if path.startswith("/api/admin/remote/relay/"):

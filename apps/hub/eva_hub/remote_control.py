@@ -122,6 +122,17 @@ def _transport_ok(route: dict) -> bool:
             or (first == 100 and 64 <= second <= 127) or address.is_link_local)
 
 
+def _route_transport(values: dict, *, enabled: bool = True) -> dict:
+    transport = {
+        "endpoint": _endpoint(values.get("endpoint", "")),
+        "allow_http": _flag(values.get("allow_http", False), "allow_http"),
+        "ca_pem": _ca_pem(values.get("ca_pem", "")),
+    }
+    if enabled and not _transport_ok(transport):
+        raise ValueError("请使用 HTTPS。仅可信私网 IP 可显式允许 HTTP，且不可设置 CA 证书。")
+    return transport
+
+
 def _route_binding(routes: list[dict], realm: str) -> str:
     # A realm can have multiple trusted paths. Priority/name changes are harmless,
     # but changing any destination or trust anchor invalidates a pending code.
@@ -307,22 +318,18 @@ class RemoteControlManager:
         kind = values.get("kind", "lan")
         if kind not in ROUTE_KINDS:
             raise ValueError("未知线路类型。")
-        row = {
+        enabled = _flag(values.get("enabled", True), "enabled")
+        return {
             "id": _identifier(values.get("id"), "id"),
-            "allow_http": _flag(values.get("allow_http", False), "allow_http"),
             "name": _text(values.get("name", ""), "name", 96, required=True),
             "realm_id": _identifier(values.get("realm_id", self.default_realm), "realm_id"),
             "kind": kind,
-            "endpoint": _endpoint(values.get("endpoint", "")),
+            **_route_transport(values, enabled=enabled),
             "priority": _integer(values.get("priority", 10), "priority", 0, 10000),
             "force_relay": _flag(values.get("force_relay", True), "force_relay"),
-            "ca_pem": _ca_pem(values.get("ca_pem", "")),
-            "enabled": _flag(values.get("enabled", True), "enabled"),
+            "enabled": enabled,
             "notes": _text(values.get("notes", ""), "notes", 1024),
         }
-        if row["enabled"] and not _transport_ok(row):
-            raise ValueError("请使用 HTTPS；仅可信私网 IP 可显式允许 HTTP，且不可设置 CA 证书。")
-        return row
 
     def _read_routes(self, path: Path) -> list[dict]:
         # External routes are authoritative. Never copy or merge them into the user-managed database.

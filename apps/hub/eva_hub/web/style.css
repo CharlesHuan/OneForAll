@@ -387,8 +387,11 @@ summary::marker{color:var(--muted)}
 #node-list .remote-route>.btn-group{justify-content:flex-end}
 #node-review{display:block;cursor:pointer}
 #node-form [readonly]{background:var(--soft)}
-.node-update .btn-group{margin-top:8px}
-.node-update .node-error{color:var(--bad)}
+.node-update .btn-group,.node-probe{margin-top:8px}
+.node-probe .sub{flex:1 1 180px;margin-top:0}
+.node-probe-result{overflow-wrap:anywhere}
+.node-probe-result.ok{color:var(--ok)}
+.node-error{color:var(--bad)}
 #dlg-route .field,#dlg-remote-provision .field{min-width:0}
 #dlg-route textarea{resize:vertical}
 

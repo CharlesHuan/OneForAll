@@ -10,8 +10,10 @@ import http.client
 import json
 import re
 import secrets
+import socket
 import ssl
 import threading
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -30,6 +32,67 @@ class _LegacyNode(Exception):
     pass
 
 
+def _connection(url, ca):
+    if url.scheme == "https":
+        context = ssl.create_default_context(cadata=ca or None)
+        return http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=4)
+    # Plain HTTP requires a validated private route. Never retry failed TLS in cleartext.
+    if url.scheme != "http" or ca:
+        raise ValueError("节点地址或证书配置无效。")
+    return http.client.HTTPConnection(url.hostname, url.port, timeout=4)
+
+
+def _health_error(conn):
+    """Only the relay's small, literal health response is accepted. Never follow redirects."""
+    conn.request("GET", "/health")
+    response = conn.getresponse()
+    if response.status != 200:
+        return f"/health 返回 HTTP {response.status}，请检查中继地址和反向代理。"
+    data = response.read(1025)
+    try:
+        if len(data) <= 1024 and json.loads(data) == {"status": "ok"}:
+            return ""
+    except (ValueError, RecursionError):
+        pass
+    return "/health 响应与中继服务不符，请确认端口指向正确的服务。"
+
+
+def _probe(endpoint, ca):
+    url = urlsplit(endpoint)
+    if url.path:
+        raise ValueError("请填写中继根地址。")
+    start = time.monotonic()
+    conn = None
+    connected = False
+    try:
+        conn = _connection(url, ca)
+        conn.connect()
+        connected = True
+        error = _health_error(conn)
+    except socket.gaierror:
+        error = "主 Hub 无法解析域名，请检查域名和 DNS 设置。"
+    except ConnectionRefusedError:
+        error = "节点拒绝连接，请检查监听端口和端口转发。"
+    except ssl.SSLCertVerificationError:
+        error = "证书验证失败，请核对域名、有效期和节点 CA。自签节点可粘贴完整配对信息。"
+    except ssl.SSLError:
+        error = "TLS 握手失败，请确认该端口提供 HTTPS 并已配置证书。"
+    except TimeoutError:
+        if connected:
+            error = "已连接节点，但 /health 响应超时，请检查中继服务和反向代理。"
+        elif conn and conn.sock is not None and url.scheme == "https":
+            error = "端口已连通，但 TLS 握手超时，请确认该端口提供 HTTPS。"
+        else:
+            error = "连接超时，请检查主 Hub 到节点的网络、端口转发和防火墙。"
+    except (http.client.HTTPException, OSError, ValueError):
+        error = "节点连接异常，请检查中继服务、网络和端口配置。"
+    finally:
+        if conn:
+            conn.close()
+    return {"ok": not error, "latency_ms": round((time.monotonic() - start) * 1000),
+            "message": error or f"{url.scheme.upper()} 正常"}
+
+
 def _post(endpoint, ca, action, body, token=""):
     url = urlsplit(endpoint)
     if url.path or action not in ("pair", "sync", "update"):
@@ -37,20 +100,13 @@ def _post(endpoint, ca, action, body, token=""):
     conn = None
     failure = "节点请求失败，请核对地址、证书、账号和配对状态。"
     try:
-        if url.scheme == "https":
-            context = ssl.create_default_context(cadata=ca or None)
-            conn = http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=4)
-            if action == "pair":
-                # Verify the endpoint from the Hub's network before sending the one-time code.
-                failure = "中继 HTTPS 自检未通过，请确认端口和反向代理支持 /health。"
-                conn.request("GET", "/health")
-                health = conn.getresponse()
-                if health.status != 200 or json.loads(health.read(1025)) != {"status": "ok"}:
-                    raise ValueError
-                failure = "节点已连通，但配对失败。请核对远控账号和一次性配对码。"
-        else:
-            # Caller validates an explicit literal private address + opt-in.
-            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=4)
+        conn = _connection(url, ca)
+        if url.scheme == "https" and action == "pair":
+            # A previous probe never substitutes for a fresh check before sending a code.
+            failure = "中继 HTTPS 自检未通过，请确认端口和反向代理支持 /health。"
+            if _health_error(conn):
+                raise ValueError
+            failure = "节点已连通，但配对失败。请核对远控账号和一次性配对码。"
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
@@ -181,9 +237,26 @@ class RelayNodes:
         self.changed()
         return realm
 
+    def probe(self, body):
+        from .remote_control import _identifier, _route_transport
+        if set(body) == {"realm_id"}:
+            realm = _identifier(body["realm_id"], "realm_id")
+            # Use only the saved management address and CA, never credentials or route aliases.
+            with self.db.connect() as db:
+                route = db.execute("SELECT endpoint,ca_pem FROM remote_nodes WHERE realm_id=?", (realm,)).fetchone()
+            if not route:
+                raise ValueError("中继节点不存在。")
+        elif "endpoint" in body and set(body) <= {"endpoint", "ca_pem", "allow_http"}:
+            route = _route_transport(body)
+        else:
+            raise ValueError("测试时请仅提供节点地址及证书设置，或选择已配对的节点。")
+        return _probe(route["endpoint"], route["ca_pem"])
+
     def admin(self, action, body, ip):
         from .remote_control import _identifier
         m = self.manager
+        if action == "probe":
+            return self.probe(body)
         if action == "pair":
             realm = self.pair(body)
         elif action in ("sync", "remove", "forget", "status", "check", "upgrade"):
