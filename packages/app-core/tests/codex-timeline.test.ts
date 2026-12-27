@@ -7,13 +7,16 @@ import type { ChatItem, ChatMessage } from '../src/types'
 const SESSION = 'codex:t1'
 const record = (type: string, data: Record<string, unknown>): CodexTimelineRecord => ({ type: 'event', event: { type, time: 1, data } })
 
-/** A turn as the Host sends it: `You: words` or `You#prompt-1: words` for prompts, `$ command` for commands, anything else is an answer. */
-function turn(index: number, lines: string[], end?: 'completed' | 'interrupted'): CodexTimelineTurn {
+/**
+ * A turn as the Host sends it: `You: words` or `You#prompt-1: words` for prompts, `$ command` for commands, anything else is an answer.
+ * Items have other `ids` after they were read from the disk.
+ */
+function turn(index: number, lines: string[], end?: 'completed' | 'interrupted', ids = 'item'): CodexTimelineTurn {
   const turnId = `turn-${index}`
   return { turnId, index, from: 0, records: [
     record('turn/start', { turn: turnId, nativeTurnId: turnId }),
     ...lines.map((line, at): CodexTimelineRecord => {
-      const id = `${turnId}:item-${at}`
+      const id = `${turnId}:${ids}-${at}`
       const [, rpcId, words] = /^You(?:#(\S+))?: (.*)$/u.exec(line) ?? []
       if (words !== undefined) return record('user/message', {
         id, role: 'user', content: [{ type: 'text', text: words }], source: { kind: 'user', ...(rpcId === undefined ? {} : { rpcId }) },
@@ -38,6 +41,10 @@ const prompt = (id: string, text: string, more: Partial<ChatMessage> = {}): Chat
   kind: 'message', id: `local:${id}`, sessionId: SESSION, role: 'user', text, createdAt: 1, requestRpcId: id, codexTurnOpener: true, ...more,
 })
 const texts = (rows: ChatItem[]) => rows.map(row => row.kind === 'message' ? `${row.text}${row.sendState ? ` (${row.sendState})` : ''}` : row.kind === 'tool' ? `$ ${row.arguments}` : row.kind)
+
+const file = (name: string) => ({ path: `uploads/${name}`, name, source: 'upload' as const })
+/** The files of all prompts. */
+const filesOf = (rows: ChatItem[]) => rows.flatMap(row => row.kind === 'message' && row.role === 'user' ? [row.files?.map(({ name }) => name).join() ?? 'none'] : [])
 
 /** An open chat of which nothing was shown before. */
 function openChat(turns: CodexTimelineTurn[], options?: Parameters<typeof snapshot>[2]) {
@@ -100,6 +107,87 @@ describe('rows of an ordered CodeX chat', () => {
     const shown = chat.rows([...rows, unknown, named, accepted])
     snapshot(chat, [turn(0, ['You: One', 'First'], 'completed'), turn(1, ['You: Go on', 'Yes', 'You: Go on'], 'completed')])
     expect(texts(chat.rows(shown))).toEqual(['One', 'First', 'Go on (unconfirmed)', 'Go on', 'Yes', 'Go on'])
+  })
+
+  // `Go +a` is a prompt with the words `Go` and the file `a`. The phone still has the last ones, as many as `kept`, and `from` is the first that is loaded now.
+  it.each([
+    { name: 'each its own', shown: ['Go +a', 'Go +b'], now: ['Go', 'Go'], files: ['a', 'b'] },
+    { name: 'none if it had none', shown: ['Go', 'Go +b', 'Go'], now: ['Go', 'Go', 'Go'], files: ['none', 'b', 'none'] },
+    { name: 'none for those of another device', shown: ['Go +a', 'Go +b'], now: ['Go', 'Go', 'Go'], files: ['a', 'b', 'none'] },
+    { name: 'also if the phone has not kept all, and only one place fits', shown: ['Start', 'Go', 'Go +b', 'Yes'], kept: 2, now: ['Start', 'Go', 'Go', 'Yes', 'Go'], files: ['none', 'none', 'b', 'none', 'none'] },
+    { name: 'none if several places fit', shown: ['Start', 'Go +a', 'Go +b'], kept: 1, now: ['Start', 'Go', 'Go'], files: ['none', 'none', 'none'] },
+    { name: 'none if its place may not be loaded', shown: ['Start', 'Go +a'], kept: 1, now: ['Start', 'Go', 'Go'], from: 2, files: ['none'] },
+    { name: 'none if the words are others', shown: ['Start', 'Go +a'], now: ['Start', 'Stop'], files: ['none', 'none'] },
+    { name: 'also if an earlier Host did not say which one began the turn', shown: ['Go', 'Go +b'], opener: undefined, now: ['Go', 'Go'], files: ['none', 'b'] },
+  ])('after a restart of the PC program equal words in a turn keep their files: $name', ({ shown, kept = shown.length, now, from = 0, files, ...more }) => {
+    const lines = (prompts: string[]) => prompts.map(words => `You: ${words.split(' +')[0]}`)
+    const rows = openChat([turn(0, lines(shown), 'completed', 'live')]).rows.map((row, at) => {
+      const name = shown[at]!.split(' +')[1]
+      return { ...row, ...(name === undefined ? {} : { files: [file(name)] }), ...('opener' in more ? { codexTurnOpener: more.opener } : {}) } as ChatItem
+    })
+    const whole = turn(0, lines(now), 'completed')
+    // The first record is the beginning of the turn.
+    const loaded = from === 0 ? whole : { ...whole, from: from + 1, records: whole.records.slice(from + 1) }
+    const chat = new CodexChat(SESSION)
+    chat.open()
+    snapshot(chat, [loaded], { epoch: 'two', hasMore: from > 0 })
+    const after = chat.rows(rows.slice(-kept))
+    expect(filesOf(after)).toEqual(files)
+    expect(chat.rows(after)).toBe(after)
+  })
+
+  it('a prompt that the PC has not shown yet is not taken for the same words of another device in its turn', () => {
+    const { chat, rows } = openChat([turn(0, ['You: Start', 'You: Go'], undefined, 'live')])
+    const added = prompt('prompt-1', 'Go', { codexTurnOpener: false, codexTurnId: 'turn-0', files: [file('a')] })
+    const waiting = chat.rows([...rows, added])
+    expect([texts(waiting), filesOf(waiting)]).toEqual([['Start', 'Go', 'Go'], ['none', 'none', 'a']])
+    snapshot(chat, [turn(0, ['You: Start', 'You: Go', 'Working'], undefined, 'live')])
+    expect(filesOf(chat.rows(waiting))).toEqual(['none', 'none', 'a'])
+    // It arrives with its number.
+    snapshot(chat, [turn(0, ['You: Start', 'You: Go', 'Working', 'You#prompt-1: Go'], undefined, 'live')])
+    expect(filesOf(chat.rows(waiting))).toEqual(['none', 'none', 'a'])
+    // Another device was faster. As long as the PC knows the prompts of this run, the own one will have its number.
+    const { chat: other, rows: first } = openChat([turn(0, ['You: Start'], undefined, 'live')])
+    const sent = other.rows([...first, added])
+    snapshot(other, [turn(0, ['You: Start', 'You: Go'], undefined, 'live')])
+    expect(filesOf(other.rows(sent))).toEqual(['none', 'none'])
+  })
+
+  it('a prompt that the PC has not shown yet is found again by its place after a restart of the PC program', () => {
+    const after = (shown: ChatItem[], lines: string[]) => {
+      const chat = new CodexChat(SESSION)
+      chat.open()
+      snapshot(chat, [turn(0, lines, 'interrupted')], { epoch: 'two' })
+      return filesOf(chat.rows(shown))
+    }
+    const own = (name: string, codexTurnOpener: boolean) => prompt(`prompt-${name}`, 'Go', { codexTurnOpener, codexTurnId: 'turn-0', files: [file(name)] })
+    const { rows } = openChat([turn(0, ['You: Start', 'You: Go'], undefined, 'live')])
+    expect(after([...rows, own('a', false)], ['You: Start', 'You: Go', 'Working', 'You: Go'])).toEqual(['none', 'none', 'a'])
+    expect(after([own('a', true), own('b', false)], ['You: Go', 'You: Go'])).toEqual(['a', 'b'])
+    // CodeX had not taken it up when it ended.
+    expect(after([...rows, own('a', false)], ['You: Start', 'You: Go', 'Working'])).toEqual(['none', 'none'])
+    // Nothing on the PC can be the second one, so it stays as it was sent.
+    expect(after([own('a', true), own('b', false)], ['You: Go'])).toEqual(['a', 'b'])
+    // The phone has not kept what stood before it, so this can be an earlier one.
+    expect(after([own('a', false)], ['You: Start', 'You: Go'])).toEqual(['none', 'none'])
+  })
+
+  it('prompts that still have their ids show where the others stand', () => {
+    const { rows } = openChat([turn(0, ['You: Start', 'You: Go', 'You: Go'], undefined, 'item')])
+    const [, known, changed] = rows as ChatMessage[]
+    const shown = [{ ...known!, files: [file('a')] }, { ...changed!, id: 'turn-0:live-9', files: [file('b')] }]
+    const chat = new CodexChat(SESSION)
+    chat.open()
+    snapshot(chat, [turn(0, ['You: Start', 'You: Go', 'You: Go', 'You: Go'], 'completed')])
+    expect(filesOf(chat.rows(shown))).toEqual(['none', 'a', 'b', 'none'])
+  })
+
+  it('a prompt that has arrived without an answer gives its files only to the one prompt that it can be', () => {
+    for (const [turns, files] of [[1, ['none', 'a']], [2, ['none', 'none', 'none']]] as const) {
+      const { chat, rows } = openChat([turn(0, ['You: Start'], 'completed')])
+      snapshot(chat, [turn(0, ['You: Start'], 'completed'), ...Array.from({ length: turns }, (_, at) => turn(at + 1, ['You: Go'], 'completed'))])
+      expect(filesOf(chat.rows([...rows, prompt('prompt-1', 'Go', { queuedAdopted: true, files: [file('a')] })]))).toEqual(files)
+    }
   })
 
   it('a prompt that fails stays where it was sent, and one that was taken back disappears', () => {

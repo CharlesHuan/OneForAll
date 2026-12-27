@@ -41,14 +41,18 @@ export function replacePlaceholders(page: ChatItem[], shown: readonly ChatItem[]
   const prompts = page.filter(isPrompt)
   const sent = new Map<ChatItem, ChatMessage>()
   const found = new Set<ChatItem>()
+  const isEqual = (prompt: ChatMessage, item: ChatMessage) => capText(prompt.text) === capText(item.text) && inTurnOf(item, turnsOf(prompt))
   for (const matches of [
     (prompt: ChatMessage, item: ChatMessage) => prompt.id === idOf(item),
-    (prompt: ChatMessage, item: ChatMessage) => capText(prompt.text) === capText(item.text) && inTurnOf(item, turnsOf(prompt)) && canBeSamePictures(prompt, item),
+    (prompt: ChatMessage, item: ChatMessage) => isEqual(prompt, item) && canBeSamePictures(prompt, item),
   ]) for (const item of shown) {
     if (!isPrompt(item) || !isReplaced(item) || found.has(item)) continue
     const index = prompts.findIndex(prompt => matches(prompt, item))
     if (index >= 0) { sent.set(prompts.splice(index, 1)[0]!, item); found.add(item) }
   }
+  // If one side has more equal prompts of a turn, it is not certain which of them was shown. No files are better than wrong ones.
+  const others = [...prompts, ...shown.filter(isPrompt).filter(item => isReplaced(item) && !found.has(item))]
+  for (const [prompt, item] of sent) if (prompt.id !== idOf(item) && others.some(other => isEqual(item, other))) sent.delete(prompt)
   const ids = new Set(page.map(({ id }) => id))
   const turns = page.flatMap(turnsOf)
   const end = page.at(-1)

@@ -14,7 +14,7 @@ import {
 } from '@dsh-remote/protocol'
 import type { PendingPrompt } from '../lib/pending-prompts'
 import { capText } from '../services/browse-memory'
-import type { ChatFile, ChatItem, ChatMessage, HistoryEntry } from '../types'
+import type { ChatItem, ChatMessage, HistoryEntry } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { isSettledEphemeralInteraction, reuseUnchangedChatItems } from './message-helpers'
 import { record, stringValue } from './session-state'
@@ -22,8 +22,8 @@ import { record, stringValue } from './session-state'
 /** Every record has a number: its turn, and its place in the turn. */
 const TURN_SEQ = 1_000_000
 
-/** The row of the PC after which a row of this phone was added. */
-interface Anchor { row: string; turn: string | undefined; index: number | undefined }
+/** The row of the PC after which a row of this phone stands. `first` is the one after which it was added. */
+interface Anchor { row: string; turn: string | undefined; index: number | undefined; first?: string | undefined }
 
 export interface CodexChatStep {
   /** Turns that have ended according to this update. */
@@ -139,15 +139,20 @@ export class CodexChat {
   rows(shown: ChatItem[], pending: readonly PendingPrompt[] = []): ChatItem[] {
     if (this.view === undefined) return shown
     const stored = this.stored()
+    const same = samePrompts(shown, stored)
     const own = this.ownRows(shown, pending)
     this.anchorRows(shown, own)
     const places = new Map<number, ChatItem[]>()
-    const echoed = new Map<string, ChatMessage>()
+    const echoed = new Set<string>()
     for (const row of own) {
-      const echo = row.kind === 'message' ? this.echoOf(row, stored, echoed) : undefined
-      if (echo !== undefined) {
-        echoed.set(echo.id, row as ChatMessage)
-        this.rememberPictures(row as ChatMessage, echo)
+      const found = row.kind === 'message' ? this.echoOf(row, stored, same, echoed) : undefined
+      if (found !== undefined) {
+        const { echo, isCertain } = found
+        echoed.add(echo.id)
+        if (isCertain) {
+          same.set(echo.id, row as ChatMessage)
+          this.rememberPictures(row as ChatMessage, echo)
+        }
         continue
       }
       // The PC has said that it has this prompt, and nothing runs that could still take it up: it was taken back.
@@ -155,9 +160,9 @@ export class CodexChat {
       const place = this.placeOf(row, stored)
       places.set(place, [...places.get(place) ?? [], row])
       // If it fails, it stays where it is now.
-      if (isOnItsWay(row)) this.anchors.set(row.id, stored.length === 0 ? undefined : anchorAt(stored.at(-1)!))
+      if (isOnItsWay(row)) this.anchors.set(row.id, stored.length === 0 ? undefined : { ...anchorAt(stored.at(-1)!), first: this.anchors.get(row.id)?.first })
     }
-    const enriched = this.withLocalParts(stored, shown, echoed)
+    const enriched = this.withLocalParts(stored, same)
     const next = places.size === 0 ? enriched
       : [...places.get(-1) ?? [], ...enriched.flatMap((row, index) => [row, ...places.get(index) ?? []])]
     return reuseUnchangedChatItems(shown, next)
@@ -196,7 +201,7 @@ export class CodexChat {
     let before: Anchor | undefined
     for (const row of shown) {
       if (!isOwn(row)) before = anchorAt(row, before)
-      else if (kept.has(row.id) && !this.anchors.has(row.id)) this.anchors.set(row.id, before)
+      else if (kept.has(row.id) && !this.anchors.has(row.id)) this.anchors.set(row.id, before && { ...before, first: before.row })
     }
   }
 
@@ -221,19 +226,25 @@ export class CodexChat {
     return index === undefined ? -1 : stored.findLastIndex(({ nativeSeq }) => nativeSeq !== undefined && nativeSeq < (index + 1) * TURN_SEQ)
   }
 
-  /** The PC's row for a prompt of this phone. */
-  private echoOf(row: ChatMessage, stored: readonly ChatItem[], echoed: ReadonlyMap<string, ChatMessage>): ChatMessage | undefined {
+  /** The PC's row for a prompt of this phone. If it is not certain, it could also be another one with the same words. */
+  private echoOf(
+    row: ChatMessage, stored: readonly ChatItem[], same: ReadonlyMap<string, ChatMessage>, echoed: ReadonlySet<string>,
+  ): { echo: ChatMessage; isCertain: boolean } | undefined {
     const prompts = stored.filter(isPrompt)
-    const numbered = prompts.find(({ requestRpcId }) => requestRpcId !== undefined && requestRpcId === row.requestRpcId)
-    if (numbered !== undefined || row.sendState !== undefined || !isConfirmed(row)) return numbered
+    const known = prompts.find(({ requestRpcId }) => requestRpcId !== undefined && requestRpcId === row.requestRpcId)
+      ?? prompts.find(({ id }) => same.get(id)?.id === row.id)
+    if (known !== undefined) return { echo: known, isCertain: true }
+    if (row.sendState !== undefined || !isConfirmed(row)) return undefined
     // The PC forgets the numbers when its program starts again. For a prompt that has arrived, its turn decides then, or the same text.
-    const others = prompts.filter(prompt => prompt.requestRpcId === undefined && !echoed.has(prompt.id)
+    const first = stored.findIndex(({ id }) => id === this.anchors.get(row.id)?.first)
+    const others = prompts.filter(prompt => prompt.requestRpcId === undefined && stored.indexOf(prompt) > first
       && (prompt.codexTurnOpener ?? true) === (row.codexTurnOpener ?? true))
-    if (row.codexTurnId !== undefined) {
-      return others.find(prompt => prompt.codexTurnId === row.codexTurnId && (row.codexTurnOpener !== false || prompt.text === row.text))
-    }
     const place = this.placeOf(row, stored)
-    return others.find(prompt => prompt.text === row.text && stored.indexOf(prompt) > place)
+    const possible = row.codexTurnId !== undefined
+      ? others.filter(prompt => prompt.codexTurnId === row.codexTurnId && (row.codexTurnOpener !== false || haveSameText(row, prompt)))
+      : others.filter(prompt => haveSameText(row, prompt) && stored.indexOf(prompt) > place)
+    const echo = possible.find(({ id }) => !echoed.has(id))
+    return echo && { echo, isCertain: row.codexTurnId === undefined && possible.length === 1 }
   }
 
   private rememberPictures(sent: ChatMessage, echo: ChatMessage): void {
@@ -246,20 +257,14 @@ export class CodexChat {
   }
 
   /** Files and pictures that were picked on this phone. The PC names the files only in the text, and sends no pictures. */
-  private withLocalParts(stored: ChatItem[], shown: readonly ChatItem[], echoed: ReadonlyMap<string, ChatMessage>): ChatItem[] {
-    const files = new Map<string, ChatFile[]>()
-    // The ids of rows can change when the PC program starts again.
-    const words = (row: ChatMessage) => JSON.stringify([row.codexTurnId, capText(row.text)])
-    for (const row of shown) if (isPrompt(row) && !isOwn(row) && row.files?.length) files.set(row.id, row.files).set(words(row), row.files)
-    for (const [id, row] of echoed) if (row.files?.length) files.set(id, row.files)
-    if (files.size === 0 && this.pictures.size === 0) return stored
+  private withLocalParts(stored: readonly ChatItem[], same: ReadonlyMap<string, ChatMessage>): ChatItem[] {
     return stored.map(row => {
       if (!isPrompt(row)) return row
-      const picked = row.files ?? files.get(row.id) ?? files.get(words(row))
+      const files = row.files ?? same.get(row.id)?.files
       const local = row.images?.some(({ attachmentId }) => this.pictures.has(attachmentId ?? '')) === true
-      if (picked === row.files && !local) return row
+      if (files === row.files && !local) return row
       return {
-        ...row, ...(picked === undefined ? {} : { files: picked }),
+        ...row, ...(files === undefined ? {} : { files }),
         ...(!local ? {} : { images: row.images!.map(image => ({ ...image, uri: this.pictures.get(image.attachmentId ?? '') ?? image.uri })) }),
       }
     })
@@ -274,6 +279,47 @@ const isAdopted = (row: ChatMessage): boolean => row.sendState === undefined && 
 const isConfirmed = (row: ChatMessage): boolean => row.codexTurnId !== undefined || row.queuedAdopted === true
 const isOnItsWay = (item: ChatItem): boolean => item.kind === 'message' && item.sendState === undefined && item.queuedAdopted !== true
 const turnOf = (item: ChatItem): string | undefined => (item.kind === 'message' ? item.codexTurnId : undefined) ?? item.turn
+/** The phone keeps only the first part of a long text on its disk. */
+const haveSameText = (left: ChatMessage, right: ChatMessage): boolean => capText(left.text) === capText(right.text)
+
+/**
+ * The rows that were shown for the prompts of the PC, by the ids these have now. The id or the number of a prompt decides.
+ * The PC can forget both when its program starts again. The same words can stand in several prompts of a turn, so then all
+ * of them are compared in their order, one with one. Without certainty a prompt has no row: no files are better than wrong ones.
+ */
+function samePrompts(shown: readonly ChatItem[], stored: readonly ChatItem[]): Map<string, ChatMessage> {
+  const before = shown.filter(isPrompt)
+  const now = stored.filter(isPrompt)
+  const known = new Map(before.flatMap(row => [[row.id, row], [row.requestRpcId, row]] as const))
+  const same = new Map<string, ChatMessage>()
+  for (const { id, requestRpcId } of now) {
+    const row = known.get(requestRpcId ?? id) ?? known.get(id)
+    if (row !== undefined) same.set(id, row)
+  }
+  const found = new Set(same.values())
+  for (const turn of new Set(before.filter(row => !found.has(row)).map(turnOf))) {
+    const prompts = now.filter(({ codexTurnId }) => codexTurnId === turn)
+    // Where the beginning is not loaded, a prompt that was shown can be missing.
+    if (prompts[0]?.codexTurnOpener !== true) continue
+    const rows = before.filter(row => turnOf(row) === turn)
+    // If the PC still knows one of them, it will also know those of this phone that it has not shown yet.
+    const remembers = rows.some(row => found.has(row))
+    const compared = rows.filter(row => !isOwn(row) || !remembers && row.sendState === undefined)
+    const places = [...prompts.keys(), prompts.length].filter(place => compared.every((row, at) => {
+      const prompt = prompts[place + at]
+      // A prompt that was added may have got lost before CodeX took it up.
+      if (prompt === undefined) return isOwn(row) && row.codexTurnOpener === false
+      if (found.has(row) || same.has(prompt.id)) return same.get(prompt.id) === row
+      return haveSameText(row, prompt) && (row.codexTurnOpener ?? prompt.codexTurnOpener) === prompt.codexTurnOpener
+    }))
+    if (places.length !== 1) continue
+    for (const [at, row] of compared.entries()) {
+      const prompt = prompts[places[0]! + at]
+      if (prompt !== undefined) same.set(prompt.id, row)
+    }
+  }
+  return same
+}
 
 const anchorAt = (row: ChatItem, before?: Anchor): Anchor =>
   ({ row: row.id, turn: turnOf(row), index: row.nativeSeq === undefined ? before?.index : Math.floor(row.nativeSeq / TURN_SEQ) })

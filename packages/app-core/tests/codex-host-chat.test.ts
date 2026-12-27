@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatImage, ChatMessage } from '../src/types'
 import { image, png, text } from './helpers/codex-pc.mjs'
-import { app, picked, SESSION, settle, setUp, startApp, useTestPc } from './helpers/codex-phone'
+import { app, picked, SESSION, settle, setUp, startApp, useTestPc, type Phone } from './helpers/codex-phone'
 
 // The real Host and the whole state of the real app in one process.
 vi.setConfig({ testTimeout: 60_000 })
@@ -10,6 +10,14 @@ useTestPc()
 const bytesSent = () => app.pc.sent.reduce((total, [, bytes]) => total + bytes, 0)
 const largest = () => Math.max(...app.pc.sent.map(([, bytes]) => bytes))
 const promptsAtCodex = () => app.pc.codex.calls.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
+
+const sendFile = async (phone: Phone, words: string, name?: string) => {
+  const sending = phone.get().sendMessage(words, [], undefined, name === undefined ? [] : [{ path: `uploads/${name}`, name, source: 'upload' }])
+  await settle(phone)
+  return sending
+}
+/** The name of the file of every prompt. */
+const filesOf = (phone: Phone) => phone.rows().flatMap(row => row.kind === 'message' && row.role === 'user' ? [row.files?.map(({ name }) => name).join()] : [])
 
 // The second Host does not keep the order. There the app still joins what it has with pages of the history.
 const HOSTS = [['the order of the PC', { timeline: true }], ['a Host of an earlier version', { timeline: false }]] as const
@@ -134,6 +142,69 @@ describe('order', () => {
       await phone.show()
       expect(shown()).toEqual(expected)
     }
+  })
+
+  it.each(HOSTS)('with %s every prompt of a turn keeps its own files, also among equal words', async (_name, options) => {
+    // Of the long ones the phone keeps only a part that is the same.
+    const long = 'A'.repeat(33_000)
+    for (const words of [['Go on', 'Go on'], [`${long}0`, `${long}1`]]) for (const names of [['first.txt', 'second.txt'], [undefined, 'second.txt']]) {
+      await setUp(options)
+      let phone = await startApp()
+      await phone.show()
+      for (const [at, name] of names.entries()) {
+        expect(await sendFile(phone, words[at]!, name)).toBe('sent')
+        app.pc.codex.say(`Answer ${at}`)
+        await settle(phone)
+        expect(filesOf(phone)).toEqual(names.slice(0, at + 1))
+      }
+      app.pc.codex.finish()
+      await settle(phone)
+      expect(filesOf(phone)).toEqual(names)
+      for (const restart of [() => app.pc.restart(), async () => {}, () => app.pc.restart()]) {
+        phone = await phone.startAgain()
+        await restart()
+        await phone.show()
+        expect(filesOf(phone)).toEqual(names)
+      }
+      await app.pc.restart()
+      await phone.show()
+      expect(filesOf(phone)).toEqual(names)
+    }
+  })
+
+  it.each(HOSTS)('with %s a prompt has no files rather than those of another one, if the phone has not kept the whole turn', async (_name, options) => {
+    await setUp(options)
+    let phone = await startApp()
+    await phone.show()
+    await sendFile(phone, 'Start')
+    await sendFile(phone, 'Go on', 'first.txt')
+    for (let at = 0; at < 30; at += 1) app.pc.codex.say(`Answer ${at}`)
+    await sendFile(phone, 'Go on', 'second.txt')
+    app.pc.codex.finish()
+    await settle(phone)
+    expect(filesOf(phone)).toEqual([undefined, 'first.txt', 'second.txt'])
+    phone = await phone.startAgain()
+    await app.pc.restart()
+    await phone.show()
+    expect(filesOf(phone)).toEqual([undefined, undefined, undefined])
+  })
+
+  it('equal words of another device in the same turn have no files', async () => {
+    let phone = await startApp()
+    await phone.show()
+    await sendFile(phone, 'Start')
+    app.pc.codex.steer([text('Go on')])
+    await settle(phone)
+    await sendFile(phone, 'Go on', 'mine.txt')
+    app.pc.codex.say('Answer')
+    await settle(phone)
+    expect(filesOf(phone)).toEqual([undefined, undefined, 'mine.txt'])
+    phone = await phone.startAgain()
+    app.pc.codex.steer([text('Go on')])
+    app.pc.codex.finish()
+    await app.pc.restart()
+    await phone.show()
+    expect(filesOf(phone)).toEqual([undefined, undefined, 'mine.txt', undefined])
   })
 
   it.each(HOSTS)('with %s an answer that ends while the phone is away is there once', async (_name, options) => {
