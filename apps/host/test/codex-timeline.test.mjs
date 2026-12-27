@@ -347,15 +347,21 @@ test('reported turns stand in the right place, although only the end of the chat
   assert.deepEqual(spoken(phone.view), talk(4, 5))
   assert.deepEqual(spoken(await phone.all()), talk(1, 5))
 
-  // CodeX only knows the second in which a turn began.
-  const quick = await codexFixture({ pageTurns: 1 })
-  t.after(() => quick.close())
-  for (let turn = 1; turn <= 2; turn += 1) quick.turn([text(`Q${turn}`)], `A${turn}`)
-  quick.turns[1].startedAt = quick.turns[0].startedAt
-  const other = timelinePhone(quick)
-  await other.open()
-  await other.all()
-  assert.deepEqual(spoken(await other.take()), talk(1, 2))
+  // Another program goes on after two reported turns. Only its last ones are read with the first page.
+  for (const sameSecond of [false, true]) {
+    const both = await codexFixture({ pageTurns: 2 })
+    t.after(() => both.close())
+    for (let turn = 1; turn <= 2; turn += 1) both.turn([text(`Q${turn}`)], `A${turn}`)
+    for (let turn = 3; turn <= 6; turn += 1) both.elsewhere([text(`Q${turn}`)], `A${turn}`)
+    // CodeX only knows the second in which a turn began. Then the order is certain when the turns before were read.
+    if (sameSecond) for (const turn of both.turns) turn.startedAt = both.turns[0].startedAt
+    const other = timelinePhone(both)
+    await other.open()
+    if (!sameSecond) assert.deepEqual(spoken(other.view), talk(5, 6))
+    await other.all()
+    await other.take()
+    assert.deepEqual(spoken(await other.all()), talk(1, 6))
+  }
 })
 
 test('what another program has written or taken back is found without reading the whole chat', async t => {
@@ -403,7 +409,10 @@ test('a page that arrives after its turns were taken back is not shown', async t
   disk.release()
   await older
   assert.deepEqual(spoken(await phone.take()), talk(1, 6))
-  assert.deepEqual(spoken(await fresh(codex)), talk(1, 6))
+  // Nor does another phone see it at first.
+  const other = codex.connect('second', 'second')
+  await other.peer.openStream({ streamId: 'stream', threadId: THREAD, timeline: {} })
+  assert.deepEqual(spoken(applyCodexTimelineUpdate(undefined, other.frames()[0].params)), talk(1, 6))
 })
 
 test('a phone gets what was read for one that has left, and one that comes back the part it had', async t => {

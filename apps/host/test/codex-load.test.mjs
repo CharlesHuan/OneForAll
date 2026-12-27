@@ -13,7 +13,7 @@ import { codexFixture, image, png, text, THREAD } from './codex-fixture.mjs'
 const PROBE_TIMEOUT_MS = 1_500
 /**
  * Time passes with the work that is done, not with the speed of this computer. So long it takes to look at one part
- * of a chat, or to write so many characters as JSON.
+ * of a chat or at the bytes of a picture, or to write so many characters as JSON.
  */
 const WORK_MS = 1
 const CHARACTERS = 2_000
@@ -73,8 +73,10 @@ function countWork(t, codex) {
   const watch = value => {
     if (typeof value !== 'object' || value === null) return
     for (const child of Object.values(value)) watch(child)
-    const { type } = value
-    if (typeof type === 'string') Object.defineProperty(value, 'type', { enumerable: true, get() { work += WORK_MS; return type } })
+    for (const name of ['type', 'url', 'data']) {
+      const part = value[name]
+      if (typeof part === 'string') Object.defineProperty(value, name, { enumerable: true, get() { work += WORK_MS; return part } })
+    }
   }
   const { call } = codex.app
   codex.app.call = async (...request) => {
