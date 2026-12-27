@@ -622,18 +622,29 @@ describe('fast browsing without changing writer ownership', () => {
     expect(client.request.mock.calls.filter(([method]) => method === 'thread/read')).toHaveLength(1)
   })
 
-  it('does not reopen an abandoned conversation after a delayed reconnect', async () => {
+  it.each([
+    ['connected', true], ['connected', false], ['connecting', true], ['connecting', false],
+  ] as const)('does not reopen an abandoned conversation after a delayed reconnect (%s, CodeX: %s)', async (phase, codex) => {
     const reconnect = deferred<boolean>(), timeout = Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' })
     client.checkHealth.mockResolvedValue(false)
+    const answer = async (method: string, args: { threadId: string }) => method === 'thread/read' ? { thread: thread(args.threadId) } : page(args.threadId)
     client.request.mockRejectedValue(timeout)
-    state.reconnect = vi.fn(() => reconnect.promise)
-    const old = state.openSession(session('a'))
+    proxy.sessionHistory.mockRejectedValueOnce(timeout)
+    state.reconnect = vi.fn(() => {
+      state.connection = { phase } as never
+      return reconnect.promise
+    })
+    const old = state.openSession(session('a', codex))
     await vi.waitFor(() => expect(state.reconnect).toHaveBeenCalledOnce())
-    client.request.mockImplementation(async (method, args) => method === 'thread/read' ? { thread: thread(args.threadId) } : page(args.threadId))
-    expect(await state.openSession(session('b'))).toBe(true)
+    client.request.mockImplementation(answer)
+    expect(await state.openSession(session('b', codex))).toBe(true)
+    state.connection = { phase: 'connected' } as never
     reconnect.resolve(true); expect(await old).toBe(false)
-    expect(state.selectedSession?.sessionId).toBe('codex:b')
-    expect(client.subscribe.mock.calls.map(c => c[0])).toEqual(['b'])
+    expect(state.selectedSession?.sessionId).toBe(session('b', codex).sessionId)
+    // Without a connection the chat is read when there is one. That is up to the reconnect.
+    const read = codex ? client.subscribe.mock.calls.map(c => c[0]) : proxy.sessionHistory.mock.calls.map(c => c[0]).slice(1)
+    expect(read).toEqual(phase === 'connected' ? ['b'] : [])
+    expect(state.error).toBeUndefined()
   })
 })
 

@@ -490,6 +490,109 @@ describe('opening', () => {
     expect(openStreams()).toBe(0)
   })
 
+  describe('a chat that is chosen while the phone connects again', () => {
+    /** The first connection does not open the other chat, and answers no probe. The next one is only made when `connect` is called. */
+    async function connectsAgain() {
+      await setUp({ others: ['thread-2'] })
+      const phone = await startApp()
+      app.pc.codex.turn([text('Question')], 'Answer')
+      await phone.show()
+      const asked: string[] = []
+      app.pc.before = (method, params) => {
+        if (method === 'codex.app.stream.open') asked.push(String(params.threadId))
+        const isAnswered = app.pc.connections > 1 || !['codex.app.stream.open', 'harness.transport.describe'].includes(method)
+        return isAnswered ? Promise.resolve(undefined) : new Promise(() => {})
+      }
+      const { dial } = app.pc
+      let connect!: (error?: Error) => void
+      const answered = new Promise<void>((resolve, reject) => { connect = error => error === undefined ? resolve() : reject(error) })
+      app.pc.dial = vi.fn(() => answered.then(() => dial()))
+      const slow = phone.open('thread-2')
+      await vi.advanceTimersByTimeAsync(46_000)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connecting' }, selectedSession: { sessionId: 'codex:thread-2' } })
+      // Meanwhile both chats go on. The phone only learns this when it reads them.
+      app.pc.codex.turn([text('Next')], 'Next answer')
+      return { phone, asked, slow, connect, dial }
+    }
+    /** The chat is on the screen, and only this one is read. The first one goes on live. */
+    async function expectOpen(phone: Phone, threadId: string) {
+      const sessionId = `codex:${threadId}`
+      expect(phone.get()).toMatchObject({
+        connection: { phase: 'connected' }, selectedSession: { sessionId }, codexReadySessionId: sessionId, busyAction: undefined, error: undefined,
+      })
+      expect([openStreams('thread-1'), openStreams('thread-2')]).toEqual(threadId === 'thread-1' ? [1, 0] : [0, 1])
+      const texts = () => (phone.get().messages[sessionId] ?? []).map(row => row.kind === 'message' && row.text)
+      expect(texts()).toEqual(['Question', 'Answer', 'Next', 'Next answer'])
+      if (threadId !== 'thread-1') return
+      app.pc.codex.turn([text('Live')], 'Live answer')
+      await settle(phone)
+      expect(texts().slice(-3)).toEqual(['Next answer', 'Live', 'Live answer'])
+    }
+
+    it.each([
+      ['another one', ['thread-1']], ['the same one', ['thread-2']],
+      ['another one and then the first', ['thread-1', 'thread-2']], ['the first and then another one', ['thread-2', 'thread-1']],
+    ])('is read, once, and stays: %s', async (_name, choices) => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      const chosen = choices.at(-1)!
+      for (const threadId of choices) expect(await phone.open(threadId)).toBe(true)
+      expect(phone.get().selectedSession?.sessionId).toBe(`codex:${chosen}`)
+      connect()
+      await settle(phone)
+      await slow
+      await expectOpen(phone, chosen)
+      expect(asked).toEqual(['thread-2', chosen])
+      expect(app.pc.connections).toBe(2)
+    })
+
+    it('shows what the phone has kept if there is no connection, and is read with the next one', async () => {
+      const { phone, asked, slow, connect, dial } = await connectsAgain()
+      expect(await phone.open()).toBe(true)
+      connect(Object.assign(new Error('Not reachable'), { code: 'CONNECTION_FAILED' }))
+      await settle(phone)
+      expect(await slow).toBe(false)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'offline' }, selectedSession: { sessionId: SESSION }, busyAction: undefined })
+      // Only the failure of the connection is shown, not that of the chat that was left.
+      expect(phone.get().error).toBe(phone.get().connection.error)
+      expect(phone.seen()).toEqual(['Question', 'Answer'])
+      expect(asked).toEqual(['thread-2'])
+      app.pc.dial = dial
+      const again = phone.get().reconnect()
+      await settle(phone)
+      expect(await again).toBe(true)
+      await expectOpen(phone, 'thread-1')
+      expect(asked).toEqual(['thread-2', 'thread-1'])
+    })
+
+    it('is read once if it is chosen in the moment in which the connection is there', async () => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      const { useAppStore } = await import('../src/state/store')
+      let opened: Promise<boolean> | undefined
+      const stop = useAppStore.subscribe(({ connection }) => {
+        if (connection.phase !== 'connected') return
+        stop()
+        opened = phone.open()
+      })
+      connect()
+      await settle(phone)
+      expect([await slow, await opened]).toEqual([false, true])
+      await expectOpen(phone, 'thread-1')
+      expect(asked).toEqual(['thread-2', 'thread-1'])
+    })
+
+    it('is not read any more on another PC', async () => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      expect(await phone.open()).toBe(true)
+      const next = phone.get().connectDevice({ ...phone.get().selectedDevice!, deviceId: 'pc-2', identityKey: 'pc-2-key' })
+      connect()
+      await settle(phone)
+      expect([await slow, await next]).toEqual([false, true])
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connected' }, selectedDevice: { deviceId: 'pc-2' }, busyAction: undefined, error: undefined })
+      expect(phone.get().selectedSession).toBeUndefined()
+      expect(asked).toEqual(['thread-2'])
+    })
+  })
+
   it('a chat that is left while the PC reads it is given up at once, and the next one opens', async () => {
     await setUp({ others: ['thread-2'] })
     const phone = await startApp()

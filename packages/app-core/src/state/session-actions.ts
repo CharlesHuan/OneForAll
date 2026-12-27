@@ -551,6 +551,14 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
         if (detected !== undefined) recordHandoffOrigin(memoryScope, session.sessionId, detected)
       }
 
+      // The latest choice ends every earlier one, also one that waits for a new connection.
+      runtime.clearCodexRecoveryTimer()
+      runtime.clearCursorRecoveryTimer()
+      runtime.sessionReadAbort?.abort()
+      const readAbort = new AbortController()
+      runtime.sessionReadAbort = readAbort
+      const loadGeneration = ++runtime.sessionLoadGeneration
+
       if (get().connection.phase !== 'connected') {
         runtime.offlineOnlySessionIds.add(session.sessionId)
         syncHandoffOrigin(preservedMessages)
@@ -621,12 +629,6 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             ? [item] : []
         })
       }
-      runtime.clearCodexRecoveryTimer()
-      runtime.clearCursorRecoveryTimer()
-      runtime.sessionReadAbort?.abort()
-      const readAbort = new AbortController()
-      runtime.sessionReadAbort = readAbort
-      const loadGeneration = ++runtime.sessionLoadGeneration
       const connectionGeneration = runtime.connectionGeneration
       const current = () => loadGeneration === runtime.sessionLoadGeneration
         && connectionGeneration === runtime.connectionGeneration && !readAbort.signal.aborted
