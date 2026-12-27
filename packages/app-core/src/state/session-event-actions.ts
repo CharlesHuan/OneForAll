@@ -1,4 +1,5 @@
 import { reduceCodexTimelineFrame } from '@dsh-remote/client-core'
+import { CODEX_TIMELINE_METHOD } from '@dsh-remote/protocol'
 import { friendlyError } from '../lib/errors'
 import { strings as zhCN } from '../locales/i18n'
 import {
@@ -11,6 +12,8 @@ import {
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { applyCursorFrame, cursorNativeId, normalizeAcpTodos } from '../services/cursor'
 import type { ChatItem, RemoteSession } from '../types'
+import { codexChatState, restartCodexChat, saveCodexRows, settleArrivedPrompts } from './codex-chat-actions'
+import { syncActiveCodexTurn } from './codex-reconcile'
 import { applyMuxFrameToMessages, sessionRunningForMuxFrame, settleOrphanedQueuedItems } from './event-reducer'
 import { inboxRpcIds, reconcileUserQuestionsProjection, reconcileCodexEchoes } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
@@ -19,8 +22,9 @@ import { isHarnessPromptStarted, isRecord, record, stringValue } from './session
 import type { AppState } from './store-state'
 
 /** SessionEvent actions use the store's single connection/session runtime. */
-export function createSessionEventActions({ get, set, runtime }: SessionAccess): Pick<AppState,
+export function createSessionEventActions(access: SessionAccess): Pick<AppState,
   'handleMuxFrame' | 'handleCodexFrame' | 'handleCodexFrames' | 'handleCursorFrame'> {
+  const { get, set, runtime } = access
   return {
     handleMuxFrame(frame) {
       if (frame.payload.type === 'session/catalog-changed') {
@@ -274,9 +278,26 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
     handleCodexFrames(frames) {
       const timeline = runtime.activeCodexTimeline
       if (timeline === undefined) return
+      const chat = runtime.activeCodexChat
       let next = timeline
+      let received = false
+      let turnOver = false
       let framePermission: ReturnType<typeof codexPermissionPresetFromResponse>
       for (const frame of frames) {
+        if (chat !== undefined && frame.method === CODEX_TIMELINE_METHOD) {
+          const wasLoaded = chat.loaded
+          const step = chat.receive(frame.params, next.activeTurnId)
+          if (step === undefined) { restartCodexChat(access, wasLoaded); return }
+          received = true
+          for (const turnId of step.ended) runtime.markCodexTurnCompleted(next.session.nativeId, turnId)
+          if (step.over !== undefined) {
+            turnOver = true
+            next = reduceCodexTimelineFrame(next, { method: 'turn/completed', params: { turn: { ...step.over, items: [] } } })
+          }
+          // The answer to a prompt can name a new turn before the timeline has it.
+          if (chat.loaded) next = syncActiveCodexTurn(next, chat.activeTurnId ?? next.activeTurnId)
+          continue
+        }
         framePermission = codexPermissionPresetFromResponse(frame.params) ?? framePermission
         if (frame.method === 'turn/completed') {
           const turnId = stringValue(record(record(frame.params).turn).id)
@@ -289,9 +310,14 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         }
         next = reduceCodexTimelineFrame(next, frame)
       }
+      // Only a turn can run. A request that was left over from an ended one does not.
+      if (chat?.loaded && next.activeTurnId === undefined) next = syncActiveCodexTurn(next, undefined)
       // Unknown notifications (usage, heartbeats, etc.) do not invalidate the
       // list. Publish an ordered burst once rather than synchronously per delta.
-      if (next === timeline && framePermission === undefined) return
+      if (next === timeline && framePermission === undefined && !received) return
+      if (chat !== undefined && !next.session.preview?.trim()) {
+        next = { ...next, session: { ...next.session, preview: chat.preview() } }
+      }
       runtime.activeCodexTimeline = next
       const previousItems = new Map(timeline.items.map(item => [item.id, item]))
       const live = codexItemsToChat(next.items.filter(item => previousItems.get(item.id) !== item))
@@ -300,6 +326,14 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
           ?? state.selectedSession
         if (current?.backend !== 'codex' || current.sessionId !== next.session.id) return {}
         const rows = state.messages[current.sessionId] ?? []
+        const session = framePermission === undefined
+          ? updateCodexSession(current, next.session)
+          : withCodexPermission(updateCodexSession(current, next.session), framePermission)
+        const sessionState = {
+          sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
+          selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
+        }
+        if (chat !== undefined) return { ...sessionState, ...codexChatState(state, chat, mergeCodexLive(rows, live)) }
         // A replay may arrive in separate completed frames. Count all replies
         // from those closed turns so a single historical row cannot swallow
         // two distinct, identical replies. Streaming deltas bypass this work.
@@ -317,18 +351,17 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
           || row.role !== 'assistant' || !row.streaming || row.images?.length || row.files?.length || row.reasoning
           || row.nativeSeq !== undefined || row.nativeOrderSeq !== undefined || keepIds.has(row.id)
           || !live.some(item => item.id === row.id && item.turn === row.turn))
-        const session = framePermission === undefined
-          ? updateCodexSession(current, next.session)
-          : withCodexPermission(updateCodexSession(current, next.session), framePermission)
         return {
-          sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
-          selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
+          ...sessionState,
           ...(fresh.length === 0 && history === rows && rows.length === currentRows.length ? {} : { messages: {
             ...state.messages,
             [session.sessionId]: mergeCodexLive(currentRows, fresh),
           } }),
         }
       })
+      if (chat === undefined) return
+      settleArrivedPrompts(access, chat)
+      if (turnOver) saveCodexRows(access, chat.sessionId)
     },
 
     handleCursorFrame(frame) {

@@ -290,12 +290,14 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
   const sessionId = history[0]?.sessionId
   if (!sessionId?.startsWith('codex:') || !incoming.some(codexLiveMessageTurn)) return { history, live: incoming }
   const completed = new Set<string>()
+  const opened = new Set<string>()
   const ordered = new Map<string, ChatMessage>()
   for (const row of history) {
     if (row.kind !== 'message' || row.sessionId !== sessionId || !row.codexTurnId
       || (row.nativeSeq === undefined && row.nativeOrderSeq === undefined)) continue
     if (row.role === 'user' || row.role === 'assistant') ordered.set(row.id, row)
     if (row.turnEnd) completed.add(row.codexTurnId)
+    if (row.role === 'user' && row.codexTurnOpener) opened.add(row.codexTurnId)
   }
   if (!ordered.size) return { history, live: incoming }
   // On prepend, the ordered reply and its turn/end can already be visible
@@ -318,8 +320,9 @@ export function reconcileCodexEchoes(history: ChatItem[], incoming: ChatItem[]) 
     if (row.kind !== 'message' || row.sessionId !== sessionId || !turn || !completed.has(turn) || ordered.has(row.id)) return true
     for (const prompt of ordered.values()) {
       if (prompt.codexTurnId !== turn || prompt.role !== row.role || claimed.has(prompt.id)) continue
+      // The phone only believes that its prompt has begun a turn. If the page shows another one there, it was added.
       if (row.codexTurnOpener !== undefined && prompt.codexTurnOpener !== undefined
-        && row.codexTurnOpener !== prompt.codexTurnOpener) continue
+        && row.codexTurnOpener !== prompt.codexTurnOpener && !(row.codexTurnOpener && opened.has(turn))) continue
       // Codex disk reconstruction emits item-N IDs. Two distinct native
       // assistant IDs may legitimately carry the same text in a single turn.
       if (row.role === 'assistant' && (!prompt.turnEnd || !/^item-\d+$/u.test(prompt.id)
@@ -936,6 +939,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
         && a.codexTurnId === b.codexTurnId
         && a.codexTurnOpener === b.codexTurnOpener
         && a.reasoning === b.reasoning
+        && sameRemoteDetail(a.remoteDetail, b.remoteDetail)
         && a.streaming === b.streaming
         && a.streamingPhase === b.streamingPhase
         && a.requestRpcId === b.requestRpcId
@@ -956,6 +960,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
       return a.toolName === b.toolName
         && a.toolKey === b.toolKey
         && a.state === b.state
+        && a.testExitCode === b.testExitCode
         && a.arguments === b.arguments
         && a.summary === b.summary
         && sameToolDetail(a.callDetail, b.callDetail)

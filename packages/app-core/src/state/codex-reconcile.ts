@@ -1,9 +1,10 @@
 import type { CodexTimelineState } from '@dsh-remote/client-core'
-import { browseKey, browseScope, saveSessionMessagesSnapshot } from '../services/browse-memory'
+import { browseKey, browseScope, capText, legacyCodexNativeId, saveSessionMessagesSnapshot } from '../services/browse-memory'
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
-import type { ChatItem, RemoteSession } from '../types'
+import type { ChatItem, ChatMessage, RemoteSession } from '../types'
+import { refreshCodexChat } from './codex-chat-actions'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
+import { codexLivePromptTurn, isPendingInteraction, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { withActiveCodexTurn } from './session-state'
 
@@ -24,6 +25,55 @@ export function reconcileCodexSessionIfNeeded(
     void reconcileActiveCodexSession(access, selected, runtime.connectionGeneration)
   }
 }
+
+/**
+ * The first page after rows that only filled the screen: they were kept on the disk of the phone, or have the numbers of
+ * a newer Host. The page replaces them. It lacks only what CodeX has not stored yet, and what was added on this phone.
+ */
+export function replacePlaceholders(page: ChatItem[], shown: readonly ChatItem[], placeholders: ReadonlySet<string>): ChatItem[] {
+  const isPrompt = (item: ChatItem): item is ChatMessage => item.kind === 'message' && item.role === 'user'
+  const idOf = (item: ChatItem) => legacyCodexNativeId(item) ?? item.id
+  const turnsOf = (item: ChatItem) => [item.turn, item.kind === 'message' ? item.codexTurnId : undefined].filter(turn => turn !== undefined)
+  const inTurnOf = (item: ChatItem, turns: readonly string[]) => turnsOf(item).some(turn => turns.includes(turn))
+  const isReplaced = (item: ChatItem) => placeholders.has(item.id) && !isPendingInteraction(item)
+    && (!item.id.startsWith('local:') || isPrompt(item) && item.sendState === undefined && item.codexTurnId !== undefined)
+  // Each prompt of the page accounts for one that was shown. The PC does not send its files, and pictures only by reference.
+  const prompts = page.filter(isPrompt)
+  const sent = new Map<ChatItem, ChatMessage>()
+  const found = new Set<ChatItem>()
+  const isEqual = (prompt: ChatMessage, item: ChatMessage) => capText(prompt.text) === capText(item.text) && inTurnOf(item, turnsOf(prompt))
+  for (const matches of [
+    (prompt: ChatMessage, item: ChatMessage) => prompt.id === idOf(item),
+    (prompt: ChatMessage, item: ChatMessage) => isEqual(prompt, item) && canBeSamePictures(prompt, item),
+  ]) for (const item of shown) {
+    if (!isPrompt(item) || !isReplaced(item) || found.has(item)) continue
+    const index = prompts.findIndex(prompt => matches(prompt, item))
+    if (index >= 0) { sent.set(prompts.splice(index, 1)[0]!, item); found.add(item) }
+  }
+  // If one side has more equal prompts of a turn, it is not certain which of them was shown. No files are better than wrong ones.
+  const others = [...prompts, ...shown.filter(isPrompt).filter(item => isReplaced(item) && !found.has(item))]
+  for (const [prompt, item] of sent) if (prompt.id !== idOf(item) && others.some(other => isEqual(item, other))) sent.delete(prompt)
+  const ids = new Set(page.map(({ id }) => id))
+  const turns = page.flatMap(turnsOf)
+  const end = page.at(-1)
+  const last = end !== undefined && shown.some(item => idOf(item) === end.id || inTurnOf(item, turnsOf(end)))
+    ? shown.findLastIndex(item => ids.has(idOf(item)) || inTurnOf(item, turns)) : shown.length
+  const kept = shown.flatMap((item, index): ChatItem[] => {
+    if (!isReplaced(item)) return [item]
+    const isNewer = index > last && legacyCodexNativeId(item) === undefined
+    if (found.has(item) || !isNewer && !(isPrompt(item) && inTurnOf(item, turns))) return []
+    return [{ ...item, nativeSeq: undefined, nativeOrderSeq: undefined, nativeRevisionSeq: undefined }]
+  })
+  return mergeHistoryAndLive(page.map(item => {
+    const { files, images } = sent.get(item) ?? {}
+    return !isPrompt(item) || !files && !images ? item
+      : { ...item, ...(files && { files: item.files ?? files }), ...(images && { images: item.images ?? images }) }
+  }), kept)
+}
+
+/** Not every Host says enough about its pictures to compare them. */
+const canBeSamePictures = ({ images: left = [] }: ChatMessage, { images: right = [] }: ChatMessage) => left.length === right.length
+  && left.every(({ contentSha256 }, index) => (contentSha256 ?? right[index]!.contentSha256) === (right[index]!.contentSha256 ?? contentSha256))
 
 /** Synchronize both activeTurnId and idle status on a Codex timeline. */
 export function syncActiveCodexTurn(
@@ -47,11 +97,13 @@ export function syncActiveCodexTurn(
  * otherwise healthy encrypted transport and subscription open.
  */
 export async function reconcileActiveCodexSession(
-  { get, set, runtime }: SessionAccess,
+  access: SessionAccess,
   target: RemoteSession,
   expectedGeneration: number,
 ): Promise<void> {
+  const { get, set, runtime } = access
   if (target.backend !== 'codex' || !runtime.connection.hasCodex()) return
+  if (runtime.activeCodexChat !== undefined) return refreshCodexChat(access, runtime.activeCodexChat, target)
   runtime.flushPendingCodexFrames()
   const stream = runtime.activeCodexStream
   if (stream === undefined) return

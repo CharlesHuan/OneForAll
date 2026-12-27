@@ -1,3 +1,4 @@
+import { isCanonicalBase64 } from '@dsh-remote/protocol'
 import type { ChatImage } from '../types'
 import { imagePreviewMetadata, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from './image-preview-metadata'
 import { MAX_PREVIEW_BYTES } from './workspace-file-preview'
@@ -23,6 +24,9 @@ export function chatImageAttachmentReference(image: ChatImage): Record<string, u
     ...(typeof image.name === 'string' ? { name: image.name } : {}),
   }
 }
+
+/** Whether the id names the content. The ids of earlier CodeX Hosts count items, and Codex counts again after a rollback. */
+export const hasContentId = (image: ChatImage): boolean => /^codex-image:[A-Za-z0-9_-]{43}$/u.test(image.attachmentId ?? '')
 
 /** All Host reads stay on the captured authenticated connection. No URL fetching or disk cache. */
 export function createChatImageLoader(sources: {
@@ -52,6 +56,8 @@ export function createChatImageLoader(sources: {
       if (image.bytes !== undefined && typeof echoed.bytes === 'number' && echoed.bytes !== image.bytes) throw invalidImage('invalid')
       if (image.width !== undefined && typeof echoed.width === 'number' && echoed.width !== image.width) throw invalidImage('invalid')
       if (image.height !== undefined && typeof echoed.height === 'number' && echoed.height !== image.height) throw invalidImage('invalid')
+      // An id saved from an earlier Host may meanwhile belong to another picture of the same size.
+      if (image.contentSha256 !== undefined && typeof result.contentSha256 === 'string' && result.contentSha256 !== image.contentSha256) throw invalidImage('invalid')
       const mediaType = typeof echoed.mediaType === 'string' ? echoed.mediaType
         : typeof image.mediaType === 'string' ? image.mediaType
           : typeof result.mediaType === 'string' ? result.mediaType : undefined
@@ -137,7 +143,7 @@ export function validatedImageDataUri(uri: string): string {
   if (payload.length > MAX_BASE64_PAYLOAD_LENGTH) {
     throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
   }
-  if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(payload)) {
+  if (!isCanonicalBase64(payload)) {
     throw invalidImage('invalid')
   }
   let binary: string
@@ -173,7 +179,7 @@ export function validatedImageDataUri(uri: string): string {
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-function invalidImage(reason: ChatImageFailureReason, details?: Record<string, unknown>): Error {
+export function invalidImage(reason: ChatImageFailureReason, details?: Record<string, unknown>): Error {
   return Object.assign(new Error('Image unavailable or outside preview limits'), {
     code: 'INVALID_IMAGE',
     details: { reason, ...details },

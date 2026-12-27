@@ -239,6 +239,7 @@ export function completedProcessTitle(ranked: ProcessActivity[]): string {
 }
 
 export function toolDisplayName(tool: ToolActivity): string {
+  if (tool.toolKey === 'codex.plan') return strings.chat.codexPlan
   // Keep Host-provided titles; localize only the built-in raw tool keys.
   if (tool.toolKey !== undefined && tool.toolName !== tool.toolKey) return tool.toolName
   const names: Partial<Record<string, string>> = strings.chatProcess.toolTitles

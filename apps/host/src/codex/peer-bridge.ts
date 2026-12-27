@@ -11,6 +11,7 @@ import type {
 } from '@dsh-remote/protocol'
 import {
   CODEX_APP_TRANSFER_CHUNK_BYTES,
+  CODEX_TIMELINE_METHOD,
   createEvent,
   encodeMessage,
   MAX_ACTIVE_TRANSFERS_PER_DIRECTION,
@@ -23,22 +24,31 @@ import type { PeerConnectionContext } from '../connection-controller.js'
 import type { SafeLogger } from '../logging.js'
 import { RpcError } from '../safe-error.js'
 import { MAX_BUFFERED_CODEX_FRAMES, type CodexRemoteDomain } from './domain.js'
+import { codexTimelineCursorSchema } from './method-policy.js'
 import { createTransferSchemas, PeerTransferStore } from '../virtual-peer-transfer.js'
+import { isTimelineCompanion, type CodexFrame, type CodexTimelineFollower } from './timeline-follower.js'
 
 export type PublishCodexFrame = (
   event: 'codex.app.frame' | 'codex.app.stream.closed',
   data: CodexAppFrameData | CodexAppStreamClosedData,
 ) => Promise<void>
 
-interface OpeningStream {
+interface OpenStream {
   threadId: string
-  queue: Array<{ method: string; params: unknown }>
+  /** With a timeline the phone gets ordered updates in place of the turn and item notifications. */
+  timeline: boolean
+  follower?: CodexTimelineFollower
+}
+
+interface OpeningStream extends OpenStream {
+  queue: CodexFrame[]
   truncated: boolean
 }
 
 const streamOpenSchema = z.object({
   streamId: z.string().min(1).max(128),
   threadId: z.string().min(1).max(256),
+  timeline: z.union([z.object({}).strict(), codexTimelineCursorSchema]).optional(),
 }).strict()
 const streamCloseSchema = z.object({ streamId: z.string().min(1).max(128) }).strict()
 const {
@@ -48,6 +58,7 @@ const {
   read: transferReadSchema,
 } = createTransferSchemas(MAX_CODEX_APP_TRANSFER_BYTES, Math.ceil(CODEX_APP_TRANSFER_CHUNK_BYTES / 3) * 4)
 
+const COMPACTED_METHODS = ['dsh/sessionHistory', CODEX_TIMELINE_METHOD]
 const MAX_ACTIVE_STREAMS = MAX_ALPHA_STREAMS_PER_CONNECTION
 const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 
@@ -55,7 +66,7 @@ const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 export class CodexPeerBridge {
   receipts?: import('../prompt-receipts.js').PeerPromptReceipts
   compactHistoryEnabled = false
-  private readonly streams = new Map<string, string>()
+  private readonly streams = new Map<string, OpenStream>()
   private readonly openingStreams = new Map<string, OpeningStream>()
   private readonly pendingOpens = new Map<string, { threadId: string; cancelled: boolean }>()
   readonly transfers = new PeerTransferStore({
@@ -64,6 +75,8 @@ export class CodexPeerBridge {
     maxBytes: MAX_CODEX_APP_TRANSFER_BYTES,
     maxActiveTransfers: MAX_ACTIVE_TRANSFERS,
   })
+  /** Transferred requests that Codex is answering. */
+  private readonly answering = new Set<string>()
   private closed = false
 
   constructor(
@@ -80,9 +93,10 @@ export class CodexPeerBridge {
   private async callDomain(input: unknown, logFailure: boolean): Promise<unknown> {
     this.requireOpen()
     try {
-      const call = (value: unknown) => this.domain.call(this.context.connectionId, value)
+      const { clientPromptId } = isRecord(input) && isRecord(input.params) ? input.params : {}
+      const call = (value: unknown) => this.domain.call(this.context.connectionId, value, typeof clientPromptId === 'string' ? clientPromptId : undefined)
       const result = await previewCall(this, input, value => this.receipts ? this.receipts.invoke('codex', value, call) : call(value))
-      return this.compactHistoryEnabled && safeMethod(input) === 'dsh/sessionHistory' ? compactHistory(result) : result
+      return this.compactHistoryEnabled && COMPACTED_METHODS.includes(safeMethod(input)) ? compactHistory(result) : result
     } catch (error) {
       if (logFailure) {
         this.logger?.warn('Codex call failed', {
@@ -99,7 +113,7 @@ export class CodexPeerBridge {
     return this.domain.respond(this.context.connectionId, input)
   }
 
-  async openStream(input: unknown): Promise<{ opened: true; streamId: string; threadId: string; replayTruncated?: true }> {
+  async openStream(input: unknown): Promise<{ opened: true; streamId: string; threadId: string; replayTruncated?: true; timeline?: true }> {
     this.requireOpen()
     const params = streamOpenSchema.parse(input)
     if (this.streams.has(params.streamId) || this.openingStreams.has(params.streamId) || this.pendingOpens.has(params.streamId)) {
@@ -128,9 +142,16 @@ export class CodexPeerBridge {
         if (this.streams.size + this.openingStreams.size + this.pendingOpens.size >= MAX_ACTIVE_STREAMS) {
           throw new RpcError('RATE_LIMITED', 'Too many Codex streams are active for this connection.', undefined, true)
         }
-        const opening: OpeningStream = { threadId: params.threadId, queue: [], truncated: false }
+        const opening: OpeningStream = { threadId: params.threadId, timeline: params.timeline !== undefined, queue: [], truncated: false }
         this.openingStreams.set(params.streamId, opening)
         try {
+          if (params.timeline !== undefined) {
+            opening.follower = await this.domain.followTimeline(this.context.connectionId, params.threadId,
+              codexTimelineCursorSchema.safeParse(params.timeline).data, {
+                publish: frame => this.publishFrame(params.streamId, frame),
+                compact: () => this.compactHistoryEnabled,
+              })
+          }
           const replay = typeof this.domain.replayBufferedFrames === 'function'
             ? await this.domain.replayBufferedFrames(this.context.connectionId, params.streamId, params.threadId)
             : { replayed: 0, truncated: false }
@@ -174,8 +195,9 @@ export class CodexPeerBridge {
           }
           if (opening.truncated) replayTruncated = true
           this.openingStreams.delete(params.streamId)
-          this.streams.set(params.streamId, params.threadId)
+          this.streams.set(params.streamId, { threadId: params.threadId, timeline: opening.timeline, follower: opening.follower })
         } catch (error) {
+          opening.follower?.close()
           if (this.openingStreams.get(params.streamId) === opening) {
             this.openingStreams.delete(params.streamId)
           }
@@ -194,7 +216,7 @@ export class CodexPeerBridge {
       opened: true,
       streamId: params.streamId,
       threadId: params.threadId,
-      ...(replayTruncated ? { replayTruncated: true as const } : {}),
+      ...(params.timeline !== undefined ? { timeline: true as const } : replayTruncated ? { replayTruncated: true as const } : {}),
     }
   }
 
@@ -205,10 +227,11 @@ export class CodexPeerBridge {
       pending.cancelled = true
       this.pendingOpens.delete(params.streamId)
     }
-    const threadId = this.streams.get(params.streamId) ?? this.openingStreams.get(params.streamId)?.threadId
+    const stream = this.streams.get(params.streamId) ?? this.openingStreams.get(params.streamId)
+    stream?.follower?.close()
     this.streams.delete(params.streamId)
     this.openingStreams.delete(params.streamId)
-    if (threadId !== undefined) await this.domain.releaseThread(threadId)
+    if (stream !== undefined) await this.domain.releaseThread(stream.threadId)
     return { closed: true, streamId: params.streamId }
   }
 
@@ -227,6 +250,8 @@ export class CodexPeerBridge {
     const params = transferIdSchema.parse(input)
     const request = this.transfers.takeIncomingRequest(params.transferId, value => value)
     let response: unknown
+    let wanted: boolean
+    this.answering.add(params.transferId)
     try {
       response = await this.callDomain(request, false)
     } catch (error) {
@@ -235,8 +260,12 @@ export class CodexPeerBridge {
         code: safeErrorCode(error),
       })
       throw error
+    } finally {
+      wanted = this.answering.delete(params.transferId)
     }
     this.requireOpen()
+    // Nobody would fetch the answer to a request that was closed meanwhile, and it would keep one of the few places.
+    if (!wanted) throw new RpcError('TRANSFER_NOT_FOUND', 'The Codex transfer was closed.')
     return this.transfers.encodeResponse(params.transferId, response)
   }
 
@@ -247,21 +276,20 @@ export class CodexPeerBridge {
 
   closeTransfer(input: unknown): { closed: boolean; transferId: string } {
     const params = transferIdSchema.parse(input)
-    return { closed: this.transfers.close(params.transferId), transferId: params.transferId }
+    return { closed: this.answering.delete(params.transferId) || this.transfers.close(params.transferId), transferId: params.transferId }
   }
 
   hasThreadSubscription(threadId: string): boolean {
-    for (const target of this.streams.values()) if (target === threadId) return true
-    for (const opening of this.openingStreams.values()) if (opening.threadId === threadId) return true
-    return false
+    return [...this.streams.values(), ...this.openingStreams.values()].some(stream => stream.threadId === threadId)
   }
 
   removeThreadSubscriptions(threadId: string): void {
-    for (const [streamId, targetThreadId] of this.streams) {
-      if (targetThreadId === threadId) this.streams.delete(streamId)
-    }
-    for (const [streamId, opening] of this.openingStreams) {
-      if (opening.threadId === threadId) this.openingStreams.delete(streamId)
+    for (const streams of [this.streams, this.openingStreams]) {
+      for (const [streamId, stream] of streams) {
+        if (stream.threadId !== threadId) continue
+        stream.follower?.close()
+        streams.delete(streamId)
+      }
     }
     for (const [streamId, pending] of this.pendingOpens) {
       if (pending.threadId !== threadId) continue
@@ -270,7 +298,13 @@ export class CodexPeerBridge {
     }
   }
 
-  async publishReplayFrame(streamId: string, frame: { method: string; params: unknown }): Promise<void> {
+  async publishReplayFrame(streamId: string, frame: CodexFrame): Promise<void> {
+    const opening = this.openingStreams.get(streamId)
+    if (opening?.timeline && !isTimelineCompanion(frame.method)) return
+    await (opening?.follower?.forward(frame) ?? this.publishFrame(streamId, frame))
+  }
+
+  private async publishFrame(streamId: string, frame: CodexFrame): Promise<void> {
     this.requireOpen()
     const data: CodexAppFrameData = { streamId, frame }
     if (encodeMessage(createEvent('codex.app.frame', data)).byteLength > MAX_SECURE_MESSAGE_BYTES) {
@@ -280,10 +314,11 @@ export class CodexPeerBridge {
     await this.publish('codex.app.frame', data)
   }
 
-  async publishInbound(threadId: string, frame: { method: string; params: unknown }): Promise<void> {
+  async publishInbound(threadId: string, frame: CodexFrame): Promise<void> {
     if (this.closed) return
+    const receives = (stream: OpenStream) => stream.threadId === threadId && (!stream.timeline || isTimelineCompanion(frame.method))
     for (const [streamId, opening] of this.openingStreams) {
-      if (opening.threadId !== threadId) continue
+      if (!receives(opening)) continue
       if (encodeMessage(createEvent('codex.app.frame', { streamId, frame })).byteLength > MAX_SECURE_MESSAGE_BYTES) {
         this.logger?.warn('Skipped oversized live Codex frame while stream is opening', { streamId, method: frame.method })
         continue
@@ -294,24 +329,20 @@ export class CodexPeerBridge {
         opening.truncated = true
       }
     }
-    const streamIds = [...this.streams.entries()]
-      .filter(([, targetThreadId]) => targetThreadId === threadId)
-      .map(([streamId]) => streamId)
-    for (const streamId of streamIds) {
+    for (const [streamId, { follower }] of [...this.streams].filter(([, stream]) => receives(stream))) {
       const data: CodexAppFrameData = { streamId, frame }
       if (encodeMessage(createEvent('codex.app.frame', data)).byteLength > MAX_SECURE_MESSAGE_BYTES) {
-        this.streams.delete(streamId)
-        void this.domain.releaseThread(threadId).catch(() => undefined)
-        await this.publish('codex.app.stream.closed', { streamId, reason: 'failed' }).catch(() => undefined)
-        this.logger?.warn('Codex stream closed after oversized frame', { streamId })
+        // One notification that cannot be delivered must not end the chat.
+        this.logger?.warn('Skipped oversized Codex frame', { streamId, method: frame.method })
         continue
       }
-      await this.publish('codex.app.frame', data)
+      await (follower?.forward(frame) ?? this.publish('codex.app.frame', data))
     }
   }
 
   private clearStreamState(): string[] {
     const streamIds = [...new Set([...this.streams.keys(), ...this.openingStreams.keys()])]
+    for (const stream of [...this.streams.values(), ...this.openingStreams.values()]) stream.follower?.close()
     for (const pending of this.pendingOpens.values()) pending.cancelled = true
     this.pendingOpens.clear()
     this.streams.clear()

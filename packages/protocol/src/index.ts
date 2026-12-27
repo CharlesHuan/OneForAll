@@ -34,6 +34,7 @@ import {
 } from './attention.js'
 export * from './attention.js'
 import { WORKSPACE_GIT_METHODS } from './workspace-git.js'
+import type { CodexTimelineCursor } from './codex-timeline.js'
 import { z } from 'zod'
 
 export const WEBRTC_RESUME_CAPABILITY = 'transport.webrtc.resume.v1'
@@ -955,6 +956,8 @@ export interface CodexAppRespondParams {
 export interface CodexAppStreamOpenParams {
   streamId: string
   threadId: string
+  /** Asks a Host with the timeline capability for the ordered chat. A cursor continues what the phone has. */
+  timeline?: CodexTimelineCursor | Record<string, never>
 }
 
 export interface CodexAppStreamCloseParams {
@@ -1715,3 +1718,4 @@ export * from './workspace-git.js'
 export * from './base64.js'
 export * from './ice-servers.js'
 export * from './codex-writer-status.js'
+export * from './codex-timeline.js'

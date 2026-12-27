@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto'
+import { isCanonicalBase64, parseImageDataUrl } from '@dsh-remote/protocol'
+
 type JsonRecord = Record<string, unknown>
 
 const CODEX_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const CODEX_IMAGE_ATTACHMENT_PREFIX = 'codex-image:'
+/** The id earlier Hosts gave to this picture. A symbol is never sent, but phones still ask with ids they have saved. */
+const EARLIER_ATTACHMENT_ID = Symbol('earlier attachment id')
 const MAX_CODEX_IMAGE_BASE64 = 288 * 1024 * 1024
-const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u
 
 function string(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
@@ -28,7 +32,7 @@ export function toolOutputImageBlocks(item: JsonRecord): JsonRecord[] {
     if (!Array.isArray(candidate)) continue
     const images = candidate.flatMap(value => {
       const block = record(value)
-      return isImageContent(block) && parseImageBlock(block) !== undefined ? [block] : []
+      return isImageContent(block) && (isPictureReference(block) || parseImageBlock(block) !== undefined) ? [block] : []
     })
     if (images.length > 0) return images
   }
@@ -60,12 +64,14 @@ export function contentBlocks(value: unknown, attachmentSeed: string): JsonRecor
 
 function imageContentBlock(block: JsonRecord, attachmentSeed: string, index: number): JsonRecord | undefined {
   if (!isImageContent(block)) return undefined
+  if (isPictureReference(block)) return { ...block }
   const image = parseImageBlock(block)
   if (image === undefined) return undefined
   const dimensions = imageDimensions(image.mediaType, image.data)
   const name = string(block.name)
   const attachment = {
-    attachmentId: `${CODEX_IMAGE_ATTACHMENT_PREFIX}${hashString(`${attachmentSeed}:${index}`)}:${index}`,
+    // Codex numbers items again after a rollback, so only the content identifies a picture.
+    attachmentId: CODEX_IMAGE_ATTACHMENT_PREFIX + createHash('sha256').update(image.url).digest('base64url'),
     mediaType: image.mediaType,
     bytes: base64ByteLength(image.data),
     width: dimensions.width,
@@ -79,7 +85,67 @@ function imageContentBlock(block: JsonRecord, attachmentSeed: string, index: num
     data: image.data,
     url: image.url,
     ...(name === undefined ? {} : { name }),
+    [EARLIER_ATTACHMENT_ID]: `${CODEX_IMAGE_ATTACHMENT_PREFIX}${hashString(`${attachmentSeed}:${index}`)}:${index}`,
   }
+}
+
+/** The SHA-256 of the data URI, which is part of the attachment id. */
+export function imageContentDigest(block: JsonRecord): string | undefined {
+  return string(record(block.attachment).attachmentId)?.slice(CODEX_IMAGE_ATTACHMENT_PREFIX.length)
+}
+
+/** Finds the bytes of a picture by its id. The id of an earlier Host is only good if it means a single picture. */
+export function findImageAttachment(value: unknown, attachmentId: string): CodexPicture | undefined {
+  let earlier: JsonRecord | undefined
+  for (const image of projectedImages(value)) {
+    if (record(image.attachment).attachmentId === attachmentId) return imageAttachment(image, attachmentId)
+    if (Reflect.get(image, EARLIER_ATTACHMENT_ID) !== attachmentId) continue
+    if (earlier !== undefined && imageContentDigest(earlier) !== imageContentDigest(image)) return undefined
+    earlier = image
+  }
+  return earlier && imageAttachment(earlier, attachmentId)
+}
+
+function imageAttachment(image: JsonRecord, attachmentId: string): CodexPicture {
+  return { attachment: { ...record(image.attachment), attachmentId }, data: image.data as string, contentSha256: imageContentDigest(image) }
+}
+
+function* projectedImages(value: unknown): Generator<JsonRecord> {
+  if (Array.isArray(value)) {
+    for (const child of value) yield* projectedImages(child)
+  } else if (isRecord(value)) {
+    if (value.type === 'image' && isRecord(value.attachment) && typeof value.data === 'string') yield value
+    else yield* projectedImages(Object.values(value))
+  }
+}
+
+export interface CodexPicture {
+  attachment: JsonRecord
+  data: string
+  contentSha256?: string
+}
+
+/**
+ * The same value with references in the place of pictures; `keep` receives the pictures. Only fields that hold
+ * a picture lose their bytes, never a text that looks like one.
+ */
+export function withoutPictureBytes(value: unknown, keep?: (attachmentId: string, picture: CodexPicture) => void): unknown {
+  if (Array.isArray(value)) return value.map(child => withoutPictureBytes(child, keep))
+  if (!isRecord(value)) return value
+  if (value.type === 'imageGeneration' && typeof value.result === 'string') return { ...value, result: '' }
+  if (isImageContent(value) || value.type === 'inputImage') {
+    const block = imageContentBlock(value, '', 0)
+    const attachmentId = string(record(block?.attachment).attachmentId)
+    if (block !== undefined && attachmentId !== undefined && typeof block.data === 'string') keep?.(attachmentId, imageAttachment(block, attachmentId))
+    const { data: _data, url: _url, image_url: _image_url, imageUrl: _imageUrl, ...rest } = block ?? value
+    return rest
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, withoutPictureBytes(child, keep)]))
+}
+
+/** A picture whose bytes were taken out earlier. */
+function isPictureReference(block: JsonRecord): boolean {
+  return block.data === undefined && block.url === undefined && /^codex-image:[\w-]{43}$/u.test(string(record(block.attachment).attachmentId) ?? '')
 }
 
 function isImageContent(block: JsonRecord): boolean {
@@ -90,8 +156,8 @@ function parseImageBlock(block: JsonRecord): { mediaType: string; data: string; 
   const url = string(block.url)
     ?? string(block.image_url)
     ?? string(record(block.image_url).url)
-  const parsed = url === undefined ? undefined : parseDataImageUrl(url)
-  if (parsed !== undefined) return parsed
+  const parsed = url === undefined ? undefined : parseImageDataUrl(url)
+  if (parsed !== undefined) return { ...parsed, url: url! }
 
   const data = string(block.data)
   if (data === undefined || !isCanonicalBase64(data)) return undefined
@@ -100,15 +166,6 @@ function parseImageBlock(block: JsonRecord): { mediaType: string; data: string; 
   return mediaType !== undefined && CODEX_IMAGE_MEDIA_TYPES.has(mediaType)
     ? { mediaType, data, url: `data:${mediaType};base64,${data}` }
     : undefined
-}
-
-function parseDataImageUrl(value: string): { mediaType: string; data: string; url: string } | undefined {
-  const match = DATA_IMAGE_URL.exec(value)
-  if (match === null) return undefined
-  const mediaType = match[1]!
-  const data = match[2]!
-  if (!CODEX_IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data)) return undefined
-  return { mediaType, data, url: `data:${mediaType};base64,${data}` }
 }
 
 export function collectImageBlocks(value: unknown, output: JsonRecord[] = []): JsonRecord[] {
@@ -269,13 +326,6 @@ function stringFromBytes(bytes: Uint8Array, start: number, end: number): string 
   let output = ''
   for (let index = start; index < end; index += 1) output += String.fromCharCode(bytes[index]!)
   return output
-}
-
-
-export function isCanonicalBase64(value: string): boolean {
-  if (value.length < 4 || value.length % 4 !== 0) return false
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  return !/[^A-Za-z0-9+/]/u.test(value.slice(0, value.length - padding))
 }
 
 function hashString(value: string): string {

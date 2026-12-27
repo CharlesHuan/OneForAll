@@ -240,6 +240,8 @@ export interface AppState {
   selectAgentPreset(preset: string): Promise<boolean>
   setAgentTeamEnabled(enabled: boolean): Promise<boolean>
   loadOlderHistory(mode?: 'page' | 'auto' | 'turn'): Promise<void>
+  /** Loads the complete text of a message that the Host has shortened. */
+  loadWholeMessage(item: ChatMessage, signal: AbortSignal): Promise<void>
   workspaceCreate(path: string, backend?: AgentBackend): Promise<WorkspaceView | undefined>
   workspaceRename(workspaceId: string, title: string): Promise<boolean>
   workspaceDelete(workspaceId: string): Promise<boolean>

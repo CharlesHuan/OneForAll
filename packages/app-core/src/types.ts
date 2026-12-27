@@ -295,6 +295,8 @@ export interface ChatMessage extends ChatItemBase {
   reasoning?: string
   images?: ChatImage[]
   files?: ChatFile[]
+  /** The text is shortened; the Host has the complete record under this handle. */
+  remoteDetail?: {threadId: string; detailId: string}
   streaming?: boolean
   streamingPhase?: 'reasoning' | 'text'
   /** Native session.prompt rpcId used to reconcile an optimistic user message. */

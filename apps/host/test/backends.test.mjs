@@ -19,7 +19,7 @@ import { CodexRemoteDomain, codexBinaryCandidates } from '../src/codex/domain.ts
 import { paginateCodexNativeHistory, projectCodexNativeHistory } from '../src/codex/virtual-history.ts'
 import { RpcRouter } from '../src/rpc-router.ts'
 import { RpcError } from '../src/safe-error.ts'
-import { createRpcRequest, decodeMessage, encodeMessage, rpcErrorPayloadSchema } from '../src/vendor/protocol/index.ts'
+import { createRpcRequest, decodeMessage, encodeMessage, MAX_SECURE_MESSAGE_BYTES, rpcErrorPayloadSchema } from '../src/vendor/protocol/index.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const logger = { info() {}, warn() {}, debug() {}, error() {} }
@@ -430,6 +430,57 @@ test('Codex keeps a confirmed selection only for the same thread and live connec
   const reconnected = domain.createPeer(context, async () => {})
   await resume(reconnected)
   assert.equal(resumes.at(-1).sandbox, 'workspace-write')
+})
+
+test('Codex threads are resumed and forked without their turns, whatever Codex sends', async t => {
+  const picture = 'data:image/png;base64,' + 'A'.repeat(MAX_SECURE_MESSAGE_BYTES)
+  const turns = [{ id: 'turn-1', status: 'completed', items: [{ type: 'userMessage', id: 'item-1', content: [{ type: 'image', url: picture }] }] }]
+  const thread = { id: 'thread-1', cwd: root, projectId: 'project', name: 'Pictures', status: { type: 'idle' }, turns }
+  const permission = { approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' }, model: 'test-model' }
+  const calls = []
+  let resumed = { ...thread }
+  const app = fakeBackend(async (method, params) => {
+    calls.push([method, params.excludeTurns])
+    switch (method) {
+      case 'account/read': return { requiresOpenaiAuth: false }
+      case 'project/list': return { data: [{ id: 'project', name: 'Demo', roots: [{ path: root }] }] }
+      case 'thread/list': return { data: [] }
+      case 'thread/read': return { thread }
+      case 'thread/settings/update': return {}
+      case 'thread/resume':
+        if (resumed === undefined) throw new RpcError('CODEX_UPSTREAM_ERROR', 'already loaded')
+        return { thread: resumed, ...permission }
+      case 'thread/fork': return { thread: { ...thread, id: 'thread-2' }, ...permission }
+      case 'thread/goal/get': return { goal: null }
+      case 'thread/unsubscribe': return { status: 'notLoaded' }
+      default: throw new Error('Unexpected Codex call ' + method)
+    }
+  })
+  const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' }, logger,
+    () => app, [], 0, 0, 60, undefined, undefined, async () => ({ state: 'not_detected', processes: [] }))
+  t.after(() => domain.close())
+  await domain.start()
+  const router = new RpcRouter(undefined, logger, undefined, undefined, undefined, domain.createPeer(context, async () => {}))
+  const call = async (method, params) => {
+    const reply = await router.handle(createRpcRequest('codex.app.call', { method, params: { threadId: thread.id, ...params } }))
+    return { ...reply.payload, bytes: encodeMessage(reply).byteLength }
+  }
+  const metadata = { ...thread, turns: [] }
+  for (const [method, expected] of [['thread/resume', metadata], ['thread/fork', { ...metadata, id: 'thread-2' }]]) {
+    const { result, bytes } = await call(method)
+    assert.deepEqual(result, { thread: expected, ...permission })
+    assert.ok(bytes < 1_000)
+    assert.deepEqual(calls.filter(([name]) => name === method), [[method, true]])
+  }
+  // Changing the permission, and a thread that Codex has loaded already, are answered with what was read to check the access.
+  const { result: changed } = await call('thread/resume', { permissionPreset: 'workspace-write' })
+  assert.deepEqual([changed.thread, changed.approvalPolicy], [metadata, 'on-request'])
+  resumed = undefined
+  assert.deepEqual((await call('thread/resume')).result, { thread: metadata })
+  // The check comes first, and a history that was asked for keeps its turns.
+  resumed = { ...thread, projectId: 'other', cwd: join(root, '..') }
+  assert.equal((await call('thread/resume')).code, 'CODEX_THREAD_NOT_ALLOWED')
+  assert.deepEqual((await call('thread/read', { includeTurns: true })).result, { thread })
 })
 
 for (const elevated of [false, true]) test('Codex history, permissions and detached approvals, full access ' + elevated, async t => {

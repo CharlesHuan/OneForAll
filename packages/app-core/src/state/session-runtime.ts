@@ -10,6 +10,7 @@ import { AndroidRemoteRuntime } from '../services/remote-runtime'
 import { saveRecentWorkspaces } from '../services/storage'
 import type { ModelSelection, MuxStreamFrame, RemoteSession, WorkspaceShortcut, WorkspaceView } from '../types'
 import { acpClientForBackend, acpUnavailableMessage, hasAcpBackendFor } from './acp-backend-helpers'
+import { CodexChat } from './codex-timeline'
 import type { StoreAccess } from './store-state'
 
 export interface SessionAccess extends StoreAccess {
@@ -18,6 +19,8 @@ export interface SessionAccess extends StoreAccess {
 
 const MUX_FLUSH_MS = 100
 const MUX_FLUSH_MAX = 250
+/** As many chats as the Host keeps in order. */
+const CODEX_CHAT_LIMIT = 8
 const RECENT_WORKSPACE_LIMIT = 3
 const CATALOG_SYNC_DEBOUNCE_MS = 300
 const ACP_STREAM_RECOVERY_DELAYS_MS = [1_500, 3_000, 6_000, 12_000] as const
@@ -37,6 +40,11 @@ export class SessionRuntime {
   readonly connection = new AndroidRemoteRuntime()
   activeCodexStream: CodexStream | undefined
   activeCodexTimeline: CodexTimelineState | undefined
+  /** The chat of the open stream, if the Host keeps its order. Then the timeline above has only its state and approvals. */
+  activeCodexChat: CodexChat | undefined
+  private readonly codexChats = new Map<string, CodexChat>()
+  /** CodeX chats whose rows only fill the screen until a page of an earlier Host replaces them. */
+  readonly placeholderSessionIds = new Set<string>()
   activeCursorStream: AcpStream | undefined
   acpFrameRevision = 0
   /** Last terminal (`prompt_completed` / `prompt_failed`) frame ordinal per session. */
@@ -262,12 +270,27 @@ export class SessionRuntime {
     this.completedCodexTurns.clear()
   }
 
+  /** The chat as it was loaded last. The key names the server, account, Host and history mode. */
+  codexChat(key: string, sessionId: string): CodexChat {
+    const chat = this.codexChats.get(key) ?? new CodexChat(sessionId)
+    this.codexChats.delete(key)
+    this.codexChats.set(key, chat)
+    if (this.codexChats.size > CODEX_CHAT_LIMIT) this.codexChats.delete(this.codexChats.keys().next().value!)
+    return chat
+  }
+
+  clearCodexChats(): void {
+    this.codexChats.clear()
+    this.placeholderSessionIds.clear()
+  }
+
   async closeActiveCodexStream(notifyRemote = true): Promise<void> {
     this.clearCodexRecoveryTimer()
     this.clearPendingCodexFrames()
     const stream = this.activeCodexStream
     this.activeCodexStream = undefined
     this.activeCodexTimeline = undefined
+    this.activeCodexChat = undefined
     this.store.set({ codexReadySessionId: undefined })
     if (notifyRemote && stream !== undefined) await stream.close().catch(() => undefined)
   }

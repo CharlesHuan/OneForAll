@@ -20,6 +20,7 @@ import { isAcpManagedBackend } from '../lib/workspace-key'
 import { resolveHarnessSendMode } from '../screens/chat/composer-gate'
 import type { ChatItem, RemoteSession } from '../types'
 import { acpClientForBackend } from './acp-backend-helpers'
+import { codexChatState, saveCodexRows } from './codex-chat-actions'
 import { withCodexPermissionState } from './codex-session-state'
 import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
@@ -27,8 +28,9 @@ import { isRecord, record, stringValue, withActiveCodexTurn } from './session-st
 import type { AppState } from './store-state'
 
 /** Prompt actions use the store's single connection/session runtime. */
-export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<AppState,
+export function createPromptActions(access: SessionAccess): Pick<AppState,
   'sendMessage' | 'updateQueueItem' | 'retrySendMessage' | 'checkPromptReceipt' | 'stopSession' | 'cancelCompaction' | 'respondApproval' | 'respondQuestion'> {
+  const { get, set, runtime } = access
   return {
     async sendMessage(input, images = [], reuseRpcId, files = []) {
       if (get().busyAction?.startsWith('session:')) return 'rejected'
@@ -218,6 +220,10 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
               const row = rows?.[index]
               if (!rows || !row || row.kind !== 'message' || row.sendState !== undefined) return {}
               const accepted = { ...row, codexTurnId: turnId }
+              const chat = runtime.activeCodexChat
+              if (chat?.sessionId === session.sessionId) {
+                return codexChatState(state, chat, rows.map(item => item === row ? accepted : item))
+              }
               const matched = reconcileCodexEchoes(rows, [accepted])
               const next = matched.history.slice()
               next.splice(index, 1, ...matched.live)
@@ -290,7 +296,8 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
               if (runtime.activeCodexTimeline?.session.nativeId === threadId) {
                 runtime.activeCodexTimeline = {
                   ...runtime.activeCodexTimeline,
-                  ...(turnId === undefined ? {} : { activeTurnId: turnId }),
+                  // CodeX adds the prompt to a turn that another device has begun in the meantime.
+                  ...(turnId === undefined ? {} : { activeTurnId: runtime.activeCodexChat?.activeTurnId ?? turnId }),
                   session: { ...runtime.activeCodexTimeline.session, status: 'running' },
                 }
               }
@@ -550,10 +557,14 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
       const status = await queryPrompt((method, params) => runtime.connection.rpc(method, params), id)
       if (status !== 'accepted' || generation !== runtime.connectionGeneration || browseScope(get()) !== scope) return false
       settlePrompt(scope, session.sessionId, id)
-      set(current => ({ messages: { ...current.messages, [session.sessionId]:
-        (current.messages[session.sessionId] ?? []).map(item =>
+      set(current => {
+        const chat = runtime.activeCodexChat?.sessionId === session.sessionId ? runtime.activeCodexChat : undefined
+        const rows = (current.messages[session.sessionId] ?? []).map(item =>
           item.kind === 'message' && item.requestRpcId === id && item.sendState === 'unconfirmed'
-            ? { ...item, sendState: undefined, sendError: undefined } : item) } }))
+            ? { ...item, sendState: undefined, sendError: undefined, ...(chat === undefined ? {} : { queuedAdopted: true }) } : item)
+        return chat === undefined ? { messages: { ...current.messages, [session.sessionId]: rows } } : codexChatState(current, chat, rows)
+      })
+      if (runtime.activeCodexChat?.sessionId === session.sessionId) saveCodexRows(access, session.sessionId)
       return true
     },
 

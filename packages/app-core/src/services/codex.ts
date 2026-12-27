@@ -437,6 +437,8 @@ export function codexItemsToChat(items: DisplayHistoryItem[]): ChatItem[] {
         approvalId: item.nativeRef.requestHandle,
         toolName: item.text ?? strings.chat.codexOperation,
         ...(item.nativeRef.turnId === undefined ? {} : { turn: item.nativeRef.turnId }),
+        ...(item.nativeRef.turnId === undefined || typeof item.details?.itemId !== 'string' ? {}
+          : { callId: `${item.nativeRef.turnId}:${item.details.itemId}` }),
         ...(typeof item.details?.reason === 'string' ? { reason: item.details.reason } : {}),
         ...(item.status === 'running' ? {} : { outcome: 'unavailable' as const }),
         createdAt,

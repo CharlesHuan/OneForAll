@@ -8,6 +8,7 @@ import { firstLineSnippet, isHandoffRawText, type SessionHandoffOrigin } from '.
 import { acpWorkspaceSuppressionKey, isAcpManagedBackend, isDeletedAcpWorkspace } from '../lib/workspace-key'
 import type { AgentBackend, ChatImage, ChatItem, ChatMessage, PromptImage, RemoteDevice, RemoteSession, ServerConfig, WorkspaceView } from '../types'
 import { EVA_CLIENT_FEATURES, normalizeClientHostModes } from '../lib/product-features'
+import { codexImageReads } from './chat-image-reads'
 
 export { isDeletedAcpWorkspace }
 
@@ -61,7 +62,8 @@ const MAX_HIDDEN_HOSTS_PER_SCOPE = 500
 const MAX_HANDOFF_ORIGINS_PER_SCOPE = 500
 const MAX_TEXT_CHARS = 32768
 
-const capText = (text?: string): string | undefined =>
+/** Longer texts are cut before they are written to the disk of the phone. */
+export const capText = (text?: string): string | undefined =>
   text && text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text
 
 // Expo's Android module exposes a synchronous MessageDigest implementation.
@@ -705,6 +707,7 @@ export function browsePreference(patch: Partial<Pick<Snapshot, 'resume' | 'autoC
 }
 export async function clearBrowseMemory(): Promise<void> {
   ++epoch
+  codexImageReads.clear()
   if (timer !== undefined) {clearTimeout(timer); timer = undefined}
   await writes
   useBrowseMemory.setState({...empty(), error: undefined})

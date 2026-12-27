@@ -45,8 +45,12 @@ async function serve(agent, args) {
   const project = { id: 'fixture-project', name: 'Demo', roots: [{ path: cwd }] }
   const threadId = 'fixture-thread'
   const thread = { id: threadId, cwd, projectId: project.id, name: 'Demo conversation', status: { type: 'idle' } }
+  // This agent sends all turns with every thread, whatever it was asked for. With these pictures they fit into no message.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  const picture = fill => ({ type: 'image',
+    url: 'data:image/png;base64,' + Buffer.concat([png, Buffer.alloc(1_650_000 - png.length, fill)]).toString('base64') })
   const turns = [{ id: 'history', status: 'completed', itemsView: 'full', items: [
-    { type: 'userMessage', id: 'user', text: 'hello' },
+    { type: 'userMessage', id: 'user', content: [{ type: 'text', text: 'hello' }, picture(1), picture(2)] },
     { type: 'agentMessage', id: 'assistant', text: 'history reply' },
   ] }]
   const turnId = 'fixture-turn'

@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import { codexThreadWriterStatusParamsSchema } from '@dsh-remote/protocol'
-import { isCanonicalBase64 } from './codex-image-codec.js'
+import { CODEX_TIMELINE_METHOD, codexThreadWriterStatusParamsSchema, isCanonicalBase64 } from '@dsh-remote/protocol'
 import { RpcError } from '../safe-error.js'
 import { CODEX_HISTORY_PAGE_MAX_MESSAGES } from './virtual-values.js'
 
@@ -37,6 +36,14 @@ const turnWindow = z.union([
     { message: 'turnWindow requires minMessages or minTurns.' },
   ),
 ])
+
+/** What a phone has of a chat. The Host continues it, or sends a snapshot if it cannot. */
+export const codexTimelineCursorSchema = z.object({
+  epoch: id,
+  revision: z.number().int().nonnegative(),
+  turnId: id,
+  at: z.number().int().nonnegative(),
+}).strict()
 
 const schemas = {
   'account/read': z.object({ refreshToken: z.literal(false).optional() }).strict(),
@@ -83,6 +90,11 @@ const schemas = {
   'dsh/sessionAttachment': z.object({
     threadId: id,
     attachmentId: id,
+  }).strict(),
+  'dsh/historyDetail': z.object({ threadId: id, detailId: id }).strict(),
+  [CODEX_TIMELINE_METHOD]: z.object({
+    threadId: id,
+    before: z.object({ epoch: id, turnId: id, at: z.number().int().nonnegative() }).strict().optional(),
   }).strict(),
   'dsh/directoryList': z.object({
     path: z.string().min(1).max(4096),

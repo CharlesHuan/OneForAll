@@ -165,7 +165,9 @@ import {
   ChatItemView,
   ChatProcessGroup,
   getUserBubblePalettes,
+  MarkdownChunkRow,
 } from '../src/screens/chat/messages'
+import { WholeText } from '../src/screens/chat/whole-text'
 import type { ApprovalActivity, ChatMessage, QuestionActivity } from '../src/types'
 
 type ElementNode = { type: unknown; props?: Record<string, unknown> }
@@ -351,6 +353,37 @@ describe('code block highlight LRU cache', () => {
     const hugeB = highlightCodeCached(huge, 'ts')
     expect(hugeA).not.toBe(hugeB)
     expect(highlightCodeCached(code0, 'ts')).toBe(hit0)
+  })
+})
+
+describe('messages that arrived shortened', () => {
+  it('offer the rest at their end: a prompt, an answer, and the last row of a long answer', () => {
+    const message = (role: 'user' | 'assistant'): ChatMessage => ({
+      id: role, kind: 'message', role, sessionId: 'codex:t1', text: 'A very long text', remoteDetail: { threadId: 't1', detailId: 'd1' },
+    } as ChatMessage)
+    /** The rows for the rest that a component contains. They are looked at before they are rendered themselves. */
+    const offers = (component: unknown, props: object) => {
+      const found: unknown[] = []
+      const visit = (node: unknown): void => {
+        if (Array.isArray(node)) { node.forEach(visit); return }
+        if (typeof node !== 'object' || node === null) return
+        const { type, props: inner = {} } = node as ElementNode
+        if (type === WholeText) { found.push(inner.item); return }
+        const render = typeof type === 'function' ? type : (type as { type?: unknown } | undefined)?.type
+        visit(typeof render === 'function' ? render(inner) : inner.children)
+      }
+      visit({ type: component, props })
+      return found
+    }
+    for (const item of [message('user'), message('assistant')]) {
+      expect(offers(ChatItemView, { item, compact: false, onApproval: vi.fn(), onQuestion: vi.fn() })).toEqual([item])
+    }
+    const item = message('assistant')
+    const chunk = (chunkIndex: number) => offers(MarkdownChunkRow, {
+      section: { kind: 'markdown-chunk', key: `c${chunkIndex}`, sourceKey: 'c', item, nodes: [], referencedFiles: [], chunkIndex, chunkCount: 2, chunkWeight: 1, compact: false, showActions: true, isProcessSection: false },
+      artifacts: [], updatedArtifacts: [], availableUiIds: new Set(),
+    })
+    expect([chunk(0), chunk(1)]).toEqual([[], [item]])
   })
 })
 

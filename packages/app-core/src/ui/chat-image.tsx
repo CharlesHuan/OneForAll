@@ -4,7 +4,7 @@ import { strings } from '../locales/i18n'
 import type { ChatImage } from '../types'
 import { chatImageError } from '../services/chat-image-error'
 import type { ChatImageLoader } from '../services/chat-image-loader'
-import { validatedImageDataUri } from '../services/chat-image-loader'
+import { hasContentId, validatedImageDataUri } from '../services/chat-image-loader'
 import { useTheme } from './theme-context'
 import { ActivityIndicator, Pressable, View } from './pixel'
 
@@ -17,7 +17,9 @@ export function ChatImageView({ image, remoteSource = false }: { image: ChatImag
   const { colors } = useTheme()
   const [attempt, setAttempt] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  const source = useMemo(() => image, [image.sessionId, image.attachmentId, image.uri, image.name])
+  // An id that does not name the content may belong to another picture as soon as its row has changed.
+  const row = image.attachmentId !== undefined && !hasContentId(image) ? image : undefined
+  const source = useMemo(() => image, [image.sessionId, image.attachmentId, image.uri, image.name, row])
   const [result, setResult] = useState<{ source: ChatImage; load: typeof load; uri?: string; error?: string }>()
   const current = result?.source === source && result.load === load ? result : undefined
   const label = image.name || strings.chat.unnamedImage

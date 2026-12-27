@@ -1,11 +1,13 @@
 import { EMPTY_ROUTES } from '../services/server-route'
 import { isAcpManagedBackend } from '../lib/workspace-key'
-import { chatImageAttachmentReference, createChatImageLoader } from '../services/chat-image-loader'
-import { loadCodexRateLimits } from '../services/codex'
+import { browseKey, browseScope } from '../services/browse-memory'
+import { chatImageAttachmentReference, createChatImageLoader, hasContentId, invalidImage, type ChatImageLoader } from '../services/chat-image-loader'
+import { codexImageReads, SMALL_IMAGE_BYTES } from '../services/chat-image-reads'
+import { codexThreadId, loadCodexRateLimits } from '../services/codex'
 import { loadAntigravityUsage } from '../services/antigravity-usage'
 import { loadCodexWriterStatus } from '../services/codex-writer-status'
 import { cursorNativeId, foldAcpHistory, readAcpHistory } from '../services/cursor'
-import { loadWorkspacePreview } from '../services/workspace-file-preview'
+import { loadWorkspacePreview, MAX_PREVIEW_BYTES } from '../services/workspace-file-preview'
 import type { ChatImage, RemoteSession } from '../types'
 import { create } from 'zustand'
 import { getActiveLanguage } from '../locales/i18n'
@@ -142,7 +144,7 @@ export const readToolHistoryDetail = async (params: {threadId: string; detailId:
 export const chatImageConnectionGeneration = () => runtime.connectionGeneration
 
 /** A renderer cannot carry a Host/session image request across navigation or reconnection. */
-export function sessionChatImageLoader(session: RemoteSession) {
+export function sessionChatImageLoader(session: RemoteSession): ChatImageLoader {
   const generation = runtime.connectionGeneration
   const proxy = runtime.connection.requireProxy()
   const acpAttachments = new Map<string, ChatImage>()
@@ -202,20 +204,22 @@ export function sessionChatImageLoader(session: RemoteSession) {
     }
     return acpAttachments.get(attachmentId)
   }
-  return createChatImageLoader({
+  const assertCurrent = () => {
+    const state = useAppStore.getState()
+    if (runtime.connectionGeneration !== generation || state.connection.phase !== 'connected'
+      || runtime.connection.requireProxy() !== proxy
+      || state.selectedSession?.sessionId !== session.sessionId) throw new Error('Image connection expired')
+  }
+  const largeCodexImage = (image: ChatImage) => image.bytes === undefined || image.bytes > SMALL_IMAGE_BYTES
+  const load = createChatImageLoader({
     sessionId: session.sessionId,
-    assertCurrent: () => {
-      const state = useAppStore.getState()
-      if (runtime.connectionGeneration !== generation || state.connection.phase !== 'connected'
-        || runtime.connection.requireProxy() !== proxy
-        || state.selectedSession?.sessionId !== session.sessionId) throw new Error('Image connection expired')
-    },
+    assertCurrent,
     attachment: async (sessionId, image, signal) => {
       if (session.backend === 'codex') {
         if (image.attachmentId === undefined) throw new Error('Image attachment unavailable')
         return runtime.connection.requireCodex().request('dsh/sessionAttachment', {
-          threadId: sessionId.replace(/^codex:/u, ''), attachmentId: image.attachmentId,
-        }, signal)
+          threadId: codexThreadId(session), attachmentId: image.attachmentId,
+        }, signal, largeCodexImage(image))
       }
       if (isAcpManagedBackend(session.backend)) {
         if (image.attachmentId === undefined || !hasAcpBackendFor(runtime.connection, session.backend)) {
@@ -245,4 +249,24 @@ export function sessionChatImageLoader(session: RemoteSession) {
       return loadWorkspacePreview(runtime.connection.requireSessionTools(session.sessionId), session.sessionId, path, 'image', signal)
     },
   })
+  if (session.backend !== 'codex') return load
+  const scope = browseScope(useAppStore.getState())
+  let confirming: Promise<unknown> | undefined
+  /** The Host checks its workspaces for every read. A picture kept from an earlier read needs the same answer. */
+  const confirm = () => confirming ??= (async () => {
+    await runtime.connection.requireCodex().request('thread/read', { threadId: codexThreadId(session), includeTurns: false })
+    assertCurrent()
+  })().finally(() => { confirming = undefined })
+  return async (image, signal) => {
+    if (image.attachmentId === undefined || image.uri?.startsWith('data:')) return load(image, signal)
+    assertCurrent()
+    // A CodeX chat shows its own pictures only, so the read, the key and the access check always mean the same chat.
+    if ((image.sessionId ?? session.sessionId) !== session.sessionId) throw invalidImage('invalid')
+    if ((image.bytes ?? 0) > MAX_PREVIEW_BYTES) throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
+    return codexImageReads.load({
+      key: hasContentId(image) ? browseKey(scope, JSON.stringify([session.sessionId, image.attachmentId])) : undefined,
+      connection: generation, large: largeCodexImage(image), signal, confirm,
+      read: current => load(image, current),
+    })
+  }
 }
