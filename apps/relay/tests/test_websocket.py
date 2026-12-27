@@ -525,6 +525,38 @@ class TestRelayWebSockets(unittest.TestCase):
         self.assertEqual(self.c.recv("error")["code"], "RATE_LIMITED")
         self.expect_close(self.c, 4001, "RATE_LIMITED")
 
+    def test_a_peer_that_sends_data_lives_while_its_answers_to_pings_are_late(self):
+        self.start()
+        self.pair()
+        self.request()
+        self.accept()
+        self.handshake()
+
+        def pass_25_seconds():
+            for peer in self.gateway.peers.values():
+                peer.last_pong -= 25
+            self.gateway.timer.cancel()
+            self.gateway._heartbeat()
+
+        nonces = []
+        for counter in range(6):
+            self.on_loop(pass_25_seconds)
+            self.h.send("pong", self.h.recv("ping"))
+            nonces.append(self.c.recv("ping"))
+            # Behind two large pictures a ping needs more than a minute. Its answer has to be one of the last two.
+            if counter >= 3:
+                self.c.send("pong", nonces[counter - 3])
+            message = {**self.to_host, "counter": counter, "ciphertext": secrets.token_urlsafe(32)}
+            self.c.send("relay", message)
+            self.assertTrue(self.h.recv("relay") == message)
+        # Now it sends nothing any more.
+        for _ in range(2):
+            self.on_loop(pass_25_seconds)
+            self.h.send("pong", self.h.recv("ping"))
+            self.c.recv("ping")
+        self.on_loop(pass_25_seconds)
+        self.expect_close(self.c, 4001, "CONNECTION_FAILED")
+
     def test_handshake_relay_monotonic_counters_and_tombstones(self):
         self.start()
         self.pair()

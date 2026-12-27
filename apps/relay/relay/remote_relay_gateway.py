@@ -526,6 +526,9 @@ class Gateway:
             if peer.id not in link.counters:
                 self.trace_stage("relay.first", peer)
             link.counters[peer.id] = p["counter"]
+            # A ping waits behind the data for this peer, on a slow line too long for its answer to count.
+            # But what the peer sends shows as well that it is there.
+            peer.last_pong = time.monotonic()
         else:
             raise ApiError("INVALID_MESSAGE")
         self._send(other, frame)
