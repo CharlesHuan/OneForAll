@@ -199,7 +199,7 @@ try {
     Write-KitJson (Join-Path $stage 'client_manifest.json') ([ordered]@{
         version = $version; built_at = $built; exe_sha256 = Get-KitHash $client
         exe_size = [IO.FileInfo]::new($client).Length; download_path = '/download/EVA-Hub-Connect.exe'
-        changelog = "Signed client update for hubs using Gitee or another configured release source. Includes Remote Host $hostVersion."
+        changelog = "Includes Remote Host $hostVersion for faster Codex history and reliable recovery of chats with multiple images. Update the Android app as well."
     })
     $meta = Join-Path $stage 'bundle.json'
     Write-KitJson $meta ([ordered]@{ version = $hostVersion; host = 'eva-remote-host.mjs'; service = 'EvaHubRemoteService.exe' })
@@ -209,7 +209,7 @@ try {
         version = $hostVersion; built_at = $built; sha256 = Get-KitHash $zip; size_bytes = [IO.FileInfo]::new($zip).Length
         artifact_name = 'eva-remote-bundle.zip'; download_path = '/download/remote/eva-remote-bundle.zip'
         min_client_version = '2.5.2'; requires_idle = $true
-        changelog = 'Signed Remote Host update distributed through the release source selected by your Hub.'
+        changelog = 'Keep Codex turns in order across reconnects and load images separately from recent messages.'
     })
     if ($IncludeNode) {
         $meta = Join-Path $stage 'runtime.json'
