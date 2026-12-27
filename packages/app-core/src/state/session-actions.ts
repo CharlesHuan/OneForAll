@@ -39,7 +39,7 @@ import * as browseMemoryModule from '../services/browse-memory'
 import { browseKey, browseScope, getCachedSessionMessages, legacyCodexNativeId, recordHandoffOrigin, saveSessionMessagesSnapshot, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
 import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../types'
 import { checkUnansweredPrompts, loadOlderCodexPage, loadWholeCodexMessage, saveCodexRows } from './codex-chat-actions'
-import { syncActiveCodexTurn } from './codex-reconcile'
+import { replacePlaceholders, syncActiveCodexTurn } from './codex-reconcile'
 import { loadSavedCodexPermissions, withBestCodexPermission, withCodexPermissionState } from './codex-session-state'
 import { supportsCodexTimeline } from './codex-timeline'
 import { foldHistory, settleTurnItems } from './event-reducer'
@@ -542,6 +542,9 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
       const preservedMessages = (inMemoryMessages && inMemoryMessages.length > 0)
         ? inMemoryMessages
         : (cachedSnapshot && cachedSnapshot.length > 0 ? cachedSnapshot : undefined)
+      if (session.backend === 'codex' && preservedMessages !== undefined && preservedMessages !== inMemoryMessages) {
+        runtime.placeholderSessionIds.add(session.sessionId)
+      }
       const syncHandoffOrigin = (items: readonly ChatItem[] | undefined) => {
         if (!canPersistSnapshot() || items === undefined || items.length === 0) return
         const detected = extractHandoffOriginFromItems(items)
@@ -724,9 +727,10 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
               : undefined
             runtime.activeCodexTimeline = syncActiveCodexTurn(timeline, activeTurnId)
             const items = foldHistory(history.events, session.sessionId, true)
+            const replaces = runtime.placeholderSessionIds.delete(session.sessionId)
             set(state => {
               const prevList = state.messages[session.sessionId]
-              const codexMerged = mergeHistoryAndLive(items,
+              const codexMerged = replaces ? replacePlaceholders(items, prevList ?? [], new Set(preservedMessages?.map(item => item.id))) : mergeHistoryAndLive(items,
                 reconcileCodexSubAgentActivityCache(items, browseLive(items, prevList ?? [], activeTurnId)))
               completed = completed && !codexMerged.some(isPendingInteraction)
               const codexSettled = activeTurnId !== undefined
@@ -929,6 +933,8 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
               if (timeline === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
               runtime.activeCodexTimeline = timeline
               runtime.activeCodexChat = chat
+              // Its rows have numbers that mean nothing to an earlier Host.
+              runtime.placeholderSessionIds.add(session.sessionId)
               set(state => withReadSession(state, read, savedPermissions, recovering, read.session.running))
               return true
             }

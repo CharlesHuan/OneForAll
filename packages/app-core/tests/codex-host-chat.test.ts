@@ -11,8 +11,12 @@ const bytesSent = () => app.pc.sent.reduce((total, [, bytes]) => total + bytes, 
 const largest = () => Math.max(...app.pc.sent.map(([, bytes]) => bytes))
 const promptsAtCodex = () => app.pc.codex.calls.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
 
+// The second Host does not keep the order. There the app still joins what it has with pages of the history.
+const HOSTS = [['the order of the PC', { timeline: true }], ['a Host of an earlier version', { timeline: false }]] as const
+
 describe('order', () => {
-  it('four rounds with two pictures each and one without stay in order, live, after a disconnect and after restarts', async () => {
+  it.each(HOSTS)('with %s four rounds with two pictures each and one without stay in order, live, after a disconnect and after restarts', async (_name, options) => {
+    await setUp(options)
     let phone = await startApp()
     await phone.show()
     const expected: string[] = []
@@ -43,27 +47,71 @@ describe('order', () => {
     expect(phone.rows().every(({ id }) => !id.startsWith('local:'))).toBe(true)
   })
 
-  it('twenty rounds are forty messages, also after a restart with kept rows and page by page', async () => {
+  it.each(HOSTS)('with %s twenty rounds are forty messages, live and after a restart page by page', async (_name, options) => {
+    await setUp(options)
+    let phone = await startApp()
+    await phone.show()
     const expected: string[] = []
     for (let round = 1; round <= 20; round += 1) {
       const withPictures = round % 5 !== 0
       app.pc.codex.turn([text(`Question ${round}`), ...withPictures ? [image(72_000, round), image(72_000, 100 + round)] : []], `Answer ${round}`)
+      await settle(phone)
       expected.push(`Question ${round}${withPictures ? ' +2' : ''}`, `Answer ${round}`)
+      expect(phone.seen()).toEqual(expected)
     }
+    for (const restart of [async () => {}, () => app.pc.restart()]) {
+      phone = await phone.startAgain()
+      await restart()
+      app.pc.sent.length = 0
+      await phone.show()
+      // The latest part comes first, without the bytes of the pictures.
+      expect(phone.seen()).toEqual(expected.slice(-phone.rows().length))
+      expect(phone.get().historyHasMore).toBe(true)
+      expect(bytesSent()).toBeLessThan(40_000)
+      await phone.showAll()
+      expect(phone.seen()).toEqual(expected)
+      expect(new Set(phone.rows().map(({ id }) => id)).size).toBe(40)
+    }
+  })
+
+  it.each(HOSTS)('with %s an answer that ends while the phone is away is there once', async (_name, options) => {
+    await setUp(options)
     let phone = await startApp()
     await phone.show()
-    // The latest part comes first, without the bytes of the pictures.
-    expect(phone.seen()).toEqual(expected.slice(-phone.rows().length))
-    expect(phone.get().historyHasMore).toBe(true)
-    expect(bytesSent()).toBeLessThan(40_000)
-    await phone.showAll()
-    expect(phone.seen()).toEqual(expected)
-    phone = await phone.startAgain()
-    await app.pc.restart()
+    const expected: string[] = []
+    for (const leave of [() => app.pc.disconnect(), async () => { phone = await phone.startAgain() }]) {
+      expect(await phone.send('Question', [picked(3_000, 1), picked(3_000, 2)])).toBe('sent')
+      const answer = app.pc.codex.answer()
+      answer.more('One two')
+      await settle(phone)
+      expect(phone.seen()).toEqual([...expected, 'Question +2', 'One two …'])
+      await leave()
+      answer.more(' three')
+      answer.done()
+      app.pc.codex.finish()
+      await phone.show()
+      expected.push('Question +2', 'One two three')
+      expect(phone.seen()).toEqual(expected)
+    }
+  })
+
+  it('the chat stays the same when the PC program is updated, or replaced by an earlier version', async () => {
+    let phone = await startApp()
     await phone.show()
-    await phone.showAll()
-    expect(phone.seen()).toEqual(expected)
-    expect(new Set(phone.rows().map(({ id }) => id)).size).toBe(40)
+    const expected: string[] = []
+    for (const [round, timeline] of [true, false, true, false, false, true].entries()) {
+      app.pc.timeline = timeline
+      await app.pc.restart()
+      if (round > 3) phone = await phone.startAgain()
+      await phone.show()
+      expect(phone.seen()).toEqual(expected)
+      expect(await phone.send(`Question ${round}`, [picked(3_000, round)])).toBe('sent')
+      app.pc.codex.say(`Answer ${round}`)
+      app.pc.codex.finish()
+      await settle(phone)
+      expected.push(`Question ${round} +1`, `Answer ${round}`)
+      expect(phone.seen()).toEqual(expected)
+    }
   })
 
   it('equal words in several turns, and in one turn, stay several messages', async () => {

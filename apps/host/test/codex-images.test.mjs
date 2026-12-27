@@ -149,12 +149,9 @@ test('a picture is identified by its content, because Codex numbers items again 
   codex.turn([text('First'), image(72_000, 1)], 'One')
   await codex.settled()
   const first = await reference()
-  assert.equal(codex.turns[0].items[0].disk.id, 'item-1')
   // Rollback and another prompt: again item-1 with one picture of the same size, but not the same picture.
   const items = codex.turns.splice(0)[0].items
   codex.turn([text('Second'), image(72_000, 2)], 'Two')
-  codex.turns[0].id = 'turn-after-rollback'
-  codex.turns[0].items[0].disk.id = 'item-1'
   await codex.settled()
   const second = await reference()
   assert.notEqual(second.attachment.attachmentId, first.attachment.attachmentId)

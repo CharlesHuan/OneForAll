@@ -13,14 +13,14 @@ export const png = (bytes, fill = 7) => Buffer.concat([PNG, Buffer.alloc(bytes -
 export const image = (bytes, fill) => ({ type: 'image', url: `data:image/png;base64,${png(bytes, fill)}` })
 export const text = value => ({ type: 'text', text: value })
 
+let liveIds = 0
+
 /** With the `turns` of another fixture this is the same PC after a restart: only what is stored is left. */
 export async function codexFixture({ threadId = THREAD, paged = true, turns = [] } = {}) {
   const calls = []
   const logs = []
-  let clock = 1_700_000_000_000
-  let liveIds = 0
-  let diskIds = 0
-  // Codex never uses the id of a turn again, but it does number items again.
+  let clock = Math.max(1_700_000_000_000, ...turns.map(turn => turn.completedAt ?? turn.startedAt))
+  // Codex never uses the id of a turn or of a reported item again.
   let turnIds = Math.max(0, ...turns.map(turn => Number(turn.id.replace(/\D/g, ''))))
   let loaded = true
   let read = Promise.resolve()
@@ -32,7 +32,14 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
     ...(turn.completedAt === undefined ? {} : { completedAt: Math.floor(turn.completedAt / 1000) }),
     ...(turn.error === undefined ? {} : { error: turn.error }),
   })
-  const stored = turn => ({ id: turn.id, status: turn.status, ...time(turn), itemsView: 'full', items: turn.items.map(item => item.disk) })
+  // What is read back has the number of its place in the thread, which comes again when turns were taken back.
+  const stored = turn => {
+    const before = turns.slice(0, turns.indexOf(turn)).reduce((count, { items }) => count + items.length, 0)
+    return {
+      id: turn.id, status: turn.status, ...time(turn), itemsView: 'full',
+      items: turn.items.map((item, index) => ({ id: `item-${before + index + 1}`, ...item.disk })),
+    }
+  }
   const summary = () => ({
     id: threadId, cwd: ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
     status: !loaded ? { type: 'notLoaded' } : running() ? { type: 'active', activeFlags: [] } : { type: 'idle' },
@@ -86,7 +93,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
     ? { type: 'image', url: `data:${part.mediaType};base64,${part.data}` } : part)
   const append = (live, disk) => {
     const turn = last()
-    const item = { live: { id: `live-${++liveIds}`, ...live }, disk: { id: `item-${++diskIds}`, ...live, ...disk } }
+    const item = { live: { id: `live-${++liveIds}`, ...live }, disk: { ...live, ...disk } }
     turn.items.push(item)
     return item
   }

@@ -43,6 +43,8 @@ export class SessionRuntime {
   /** The chat of the open stream, if the Host keeps its order. Then the timeline above has only its state and approvals. */
   activeCodexChat: CodexChat | undefined
   private readonly codexChats = new Map<string, CodexChat>()
+  /** CodeX chats whose rows only fill the screen until a page of an earlier Host replaces them. */
+  readonly placeholderSessionIds = new Set<string>()
   activeCursorStream: AcpStream | undefined
   acpFrameRevision = 0
   /** Last terminal (`prompt_completed` / `prompt_failed`) frame ordinal per session. */
@@ -279,6 +281,7 @@ export class SessionRuntime {
 
   clearCodexChats(): void {
     this.codexChats.clear()
+    this.placeholderSessionIds.clear()
   }
 
   async closeActiveCodexStream(notifyRemote = true): Promise<void> {

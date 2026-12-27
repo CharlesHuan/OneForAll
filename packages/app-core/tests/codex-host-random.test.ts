@@ -27,14 +27,15 @@ const dice = (seed: number) => () => {
   return ((value ^ (value >>> 14)) >>> 0) / 4294967296
 }
 
-/** All messages that CodeX has stored. */
+/** All messages and commands that CodeX has stored. */
 const stored = () => app.pc.codex.turns.flatMap(turn => turn.items.flatMap(({ disk }) => disk.type === 'userMessage'
   ? [`User: ${(disk.content as Array<{ text?: string }>).map(part => part.text ?? '').join('')}`]
-  : disk.type === 'agentMessage' && disk.text ? [`Agent: ${disk.text}`] : []))
+  : disk.type === 'commandExecution' ? [`Command: ${disk.command}`] : disk.text ? [`Agent: ${disk.text}`] : []))
 
 /** The same of the phone, without prompts that have failed or got no answer. */
-const messages = (phone: Phone) => phone.rows().flatMap(row => row.kind !== 'message' || row.sendState !== undefined || row.text === '' && row.turnEnd !== undefined
-  ? [] : [`${row.role === 'user' ? 'User' : 'Agent'}: ${row.text}`])
+const messages = (phone: Phone) => phone.rows().flatMap(row => row.kind === 'tool' ? [`Command: ${row.toolName}`]
+  : row.kind !== 'message' || row.sendState !== undefined || row.text === '' && row.turnEnd !== undefined
+    ? [] : [`${row.role === 'user' ? 'User' : 'Agent'}: ${row.text}`])
 /** The prompts without an answer, by their numbers. The user sees them in the chat or above the input. */
 const unanswered = (phone: Phone) => new Map([...phone.pending().map(prompt => [prompt.id, prompt.text] as const),
   ...phone.rows().flatMap(row => row.kind === 'message' && row.sendState === 'unconfirmed' ? [[row.requestRpcId!, row.text] as const] : [])])
