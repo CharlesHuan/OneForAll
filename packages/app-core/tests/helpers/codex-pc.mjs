@@ -4,6 +4,7 @@ import { CodexRemoteClient, RemoteClientCore } from '@dsh-remote/client-core'
 import { ConnectionController } from '../../../../apps/host/src/connection-controller.ts'
 import { PromptReceipts } from '../../../../apps/host/src/prompt-receipts.ts'
 import { RpcRouter } from '../../../../apps/host/src/rpc-router.ts'
+import { RpcError } from '../../../../apps/host/src/safe-error.ts'
 import {
   CODEX_TIMELINE_CAPABILITY, createEvent, decodeMessage, encodeMessage, MAX_SECURE_MESSAGE_BYTES,
 } from '../../../../apps/host/src/vendor/protocol/index.ts'
@@ -27,6 +28,8 @@ export async function createPc({ timeline = true, ...options } = {}) {
     sent: [],
     /** The next so many messages to a phone get lost together with the connection. */
     loseAfter: undefined,
+    /** Called with every request of a phone before the Host takes it up. It can wait, and return a code to refuse it. */
+    before: undefined,
     /** The Host program starts, for the second time with nothing but what CodeX has stored. */
     async start(turns = []) {
       const codex = await codexFixture({ ...options, turns })
@@ -36,7 +39,14 @@ export async function createPc({ timeline = true, ...options } = {}) {
           (event, data) => send(createEvent(event, data)))
         peer.receipts = receipts.forPeer(context.peerDeviceId)
         const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : []]
-        return new RpcRouter(undefined, undefined, undefined, undefined, capabilities, peer, ...Array(10), peer.receipts)
+        const router = new RpcRouter(undefined, undefined, undefined, undefined, capabilities, peer, ...Array(10), peer.receipts)
+        const invoke = router.invoke.bind(router)
+        router.invoke = async (method, params) => {
+          const refused = await pc.before?.(method, params)
+          if (refused !== undefined) throw new RpcError(refused, 'The request was refused.')
+          return invoke(method, params)
+        }
+        return router
       })
     },
     async restart() {

@@ -32,6 +32,7 @@ export interface Pc {
   timeline: boolean
   sent: Array<[name: string, bytes: number]>
   loseAfter?: number
+  before?: (method: string, params: any) => Promise<string | undefined>
   restart(): Promise<void>
   stop(): Promise<void>
   disconnect(): Promise<void>

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { image, png, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc } from './helpers/codex-phone'
 
@@ -103,6 +103,77 @@ describe('order', () => {
     expect(phone.seen()).toEqual(kept)
     await phone.show()
     expect(phone.seen()).toEqual(['Question 1', 'Answer 1', 'Another question', 'Another answer'])
+  })
+})
+
+describe('opening', () => {
+  const unhandled = vi.fn()
+  beforeEach(() => {
+    unhandled.mockClear()
+    process.on('unhandledRejection', unhandled)
+  })
+  afterEach(() => {
+    process.off('unhandledRejection', unhandled)
+    expect(unhandled).not.toHaveBeenCalled()
+  })
+
+  const openStreams = () => app.pc.codex.domain.timelines.timelines.get('thread-1')?.followers.size ?? 0
+  /** The chat is read while its stream is opened. Here the PC needs longer for the first, and refuses these requests once. */
+  const slowRead = (...refused: string[]) => {
+    app.pc.before = async (method, params) => {
+      const name = method === 'codex.app.call' ? params.method : method
+      if (name === 'thread/read') await new Promise(resolve => setTimeout(resolve, 150))
+      if (!refused.includes(name)) return undefined
+      refused.splice(refused.indexOf(name), 1)
+      return 'REQUEST_CONFLICT'
+    }
+  }
+
+  // The first is refused at once, long before the chat has been read. The second when the stream is open.
+  it.each(['codex.app.stream.open', 'thread/read'])('without %s it fails and leaves no stream, and the next time it works', async refused => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    slowRead(refused)
+    const opened = phone.open()
+    await settle(phone)
+    expect(await opened).toBe(false)
+    expect(phone.get()).toMatchObject({ error: expect.any(String), busyAction: undefined, codexReadySessionId: undefined })
+    expect(openStreams()).toBe(0)
+    await phone.show()
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(openStreams()).toBe(1)
+  })
+
+  it('when another opening replaces it, it closes the stream that it has opened', async () => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    slowRead()
+    const replaced = phone.open()
+    await vi.advanceTimersByTimeAsync(100)
+    const opened = phone.open()
+    await settle(phone)
+    expect([await replaced, await opened]).toEqual([false, true])
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(openStreams()).toBe(1)
+  })
+
+  it('a stream that was lost is opened again, also if that is refused at first', async () => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.show()
+    slowRead('codex.app.stream.open')
+    app.pc.codex.app.lost('CODEX_EXITED')
+    await settle(phone)
+    expect(phone.get().codexReadySessionId).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle(phone)
+    expect(phone.get()).toMatchObject({ error: undefined, codexReadySessionId: SESSION })
+    app.pc.codex.turn([text('Next')], 'Next answer')
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Question', 'Answer', 'Next', 'Next answer'])
+    expect(openStreams()).toBe(1)
   })
 })
 

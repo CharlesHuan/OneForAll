@@ -851,6 +851,8 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
               },
               ...(chat === undefined ? [] as const : [chat.open()] as const),
             )
+            // It can be refused before the chat has been read. The error is thrown below, when both are done.
+            subscription.catch(() => undefined)
             const abandon = () => { void subscription.then(opened => opened.close()).catch(() => undefined) }
             try {
               if (!await loading) { abandon(); return }
