@@ -1,5 +1,5 @@
 import type { CodexTimelineState } from '@dsh-remote/client-core'
-import { browseKey, browseScope, legacyCodexNativeId, saveSessionMessagesSnapshot } from '../services/browse-memory'
+import { browseKey, browseScope, capText, legacyCodexNativeId, saveSessionMessagesSnapshot } from '../services/browse-memory'
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
 import type { ChatItem, ChatMessage, RemoteSession } from '../types'
 import { refreshCodexChat } from './codex-chat-actions'
@@ -43,7 +43,7 @@ export function replacePlaceholders(page: ChatItem[], shown: readonly ChatItem[]
   const found = new Set<ChatItem>()
   for (const matches of [
     (prompt: ChatMessage, item: ChatMessage) => prompt.id === idOf(item),
-    (prompt: ChatMessage, item: ChatMessage) => prompt.text === item.text && inTurnOf(item, turnsOf(prompt)) && canBeSamePictures(prompt, item),
+    (prompt: ChatMessage, item: ChatMessage) => capText(prompt.text) === capText(item.text) && inTurnOf(item, turnsOf(prompt)) && canBeSamePictures(prompt, item),
   ]) for (const item of shown) {
     if (!isPrompt(item) || !isReplaced(item) || found.has(item)) continue
     const index = prompts.findIndex(prompt => matches(prompt, item))

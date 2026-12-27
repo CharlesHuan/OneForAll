@@ -13,6 +13,7 @@ import {
   type CodexTimelineView,
 } from '@dsh-remote/protocol'
 import type { PendingPrompt } from '../lib/pending-prompts'
+import { capText } from '../services/browse-memory'
 import type { ChatFile, ChatItem, ChatMessage, HistoryEntry } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { isSettledEphemeralInteraction, reuseUnchangedChatItems } from './message-helpers'
@@ -248,7 +249,7 @@ export class CodexChat {
   private withLocalParts(stored: ChatItem[], shown: readonly ChatItem[], echoed: ReadonlyMap<string, ChatMessage>): ChatItem[] {
     const files = new Map<string, ChatFile[]>()
     // The ids of rows can change when the PC program starts again.
-    const words = (row: ChatMessage) => JSON.stringify([row.codexTurnId, row.text])
+    const words = (row: ChatMessage) => JSON.stringify([row.codexTurnId, capText(row.text)])
     for (const row of shown) if (isPrompt(row) && !isOwn(row) && row.files?.length) files.set(row.id, row.files).set(words(row), row.files)
     for (const [id, row] of echoed) if (row.files?.length) files.set(id, row.files)
     if (files.size === 0 && this.pictures.size === 0) return stored

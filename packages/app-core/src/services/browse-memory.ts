@@ -62,7 +62,8 @@ const MAX_HIDDEN_HOSTS_PER_SCOPE = 500
 const MAX_HANDOFF_ORIGINS_PER_SCOPE = 500
 const MAX_TEXT_CHARS = 32768
 
-const capText = (text?: string): string | undefined =>
+/** Longer texts are cut before they are written to the disk of the phone. */
+export const capText = (text?: string): string | undefined =>
   text && text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text
 
 // Expo's Android module exposes a synchronous MessageDigest implementation.

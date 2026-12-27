@@ -71,6 +71,68 @@ describe('order', () => {
       await phone.showAll()
       expect(phone.seen()).toEqual(expected)
       expect(new Set(phone.rows().map(({ id }) => id)).size).toBe(40)
+      // To look again does not take them away.
+      await phone.show()
+      expect(phone.seen()).toEqual(expected)
+    }
+  })
+
+  it.each(HOSTS)('with %s what CodeX has not stored yet stays when the app starts again, and is there once afterwards', async (_name, options) => {
+    await setUp(options)
+    let phone = await startApp()
+    await phone.show()
+    const again = async (expected: string[]) => {
+      phone = await phone.startAgain()
+      await phone.show()
+      expect(phone.seen()).toEqual(expected)
+    }
+    app.pc.codex.turn([text('Question')], 'Answer')
+    // A whole turn.
+    await phone.send('Go on', [picked(3_000, 1)])
+    app.pc.codex.say('Another answer')
+    app.pc.codex.finish()
+    await settle(phone)
+    const expected = ['Question', 'Answer', 'Go on +1', 'Another answer']
+    const [turn] = app.pc.codex.turns.splice(-1)
+    await again(expected)
+    app.pc.codex.turns.push(turn!)
+    await again(expected)
+    // The last prompt of a turn that is running.
+    await phone.send('Build it')
+    app.pc.codex.say('Working')
+    await settle(phone)
+    await phone.send('And test it', [picked(3_000, 2)])
+    expected.push('Build it', 'Working', 'And test it +1')
+    const [added] = app.pc.codex.last().items.splice(-1)
+    await again(expected)
+    app.pc.codex.last().items.push(added!)
+    app.pc.codex.finish()
+    await again(expected)
+  })
+
+  it.each(HOSTS)('with %s a very long prompt and the files of a prompt are the same after restarts', async (_name, options) => {
+    await setUp(options)
+    let phone = await startApp()
+    await phone.show()
+    // The phone keeps only the first part of such a text on its disk.
+    const long = 'word '.repeat(8_000)
+    const files = [{ path: '/project/a.txt', name: 'a.txt', source: 'upload' as const }]
+    for (const prompt of [`${long}one`, `${long}two`]) {
+      const sending = phone.get().sendMessage(prompt, [], undefined, files)
+      await settle(phone)
+      expect(await sending).toBe('sent')
+      app.pc.codex.say('Answer')
+      app.pc.codex.finish()
+      await settle(phone)
+    }
+    const shown = () => phone.rows().map(row => row.kind === 'message' && [row.role, row.text.slice(long.length) || row.text, row.files])
+    const expected = [['user', 'one', files], ['assistant', 'Answer', undefined], ['user', 'two', files], ['assistant', 'Answer', undefined]]
+    expect(shown()).toEqual(expected)
+    for (const restart of [async () => {}, () => app.pc.restart(), async () => {}]) {
+      phone = await phone.startAgain()
+      await restart()
+      await phone.show()
+      expect(shown()).toEqual(expected)
     }
   })
 
@@ -194,18 +256,22 @@ describe('opening', () => {
     expect(openStreams()).toBe(1)
   })
 
-  it('when another opening replaces it, it closes the stream that it has opened', async () => {
-    const phone = await startApp()
-    app.pc.codex.turn([text('Question')], 'Answer')
-    await phone.connect()
-    slowRead()
-    const replaced = phone.open()
-    await vi.advanceTimersByTimeAsync(100)
-    const opened = phone.open()
-    await settle(phone)
-    expect([await replaced, await opened]).toEqual([false, true])
-    expect(phone.seen()).toEqual(['Question', 'Answer'])
-    expect(openStreams()).toBe(1)
+  it('whenever another opening replaces it, it closes the stream that it has opened', async () => {
+    for (let moments = 0; moments < 21; moments += 1) {
+      await setUp()
+      const phone = await startApp()
+      app.pc.codex.turn([text('Question')], 'Answer')
+      await phone.connect()
+      slowRead()
+      const replaced = phone.open()
+      // At first each step counts. Then the chat is being read.
+      for (let moment = 0; moment < moments; moment += 1) await (moment < 16 ? Promise.resolve() : vi.advanceTimersByTimeAsync(25))
+      const opened = phone.open()
+      await settle(phone)
+      expect([await replaced, await opened]).toEqual([false, true])
+      expect(phone.seen()).toEqual(['Question', 'Answer'])
+      expect(openStreams()).toBe(1)
+    }
   })
 
   it('a stream that was lost is opened again, also if that is refused at first', async () => {
@@ -432,11 +498,13 @@ describe('prompts', () => {
     expect(phone.seen()).toEqual(expected)
   })
 
-  it('a prompt that meets a turn of another device joins it, and is shown once', async () => {
+  it.each(HOSTS)('with %s a prompt that meets a turn of another device joins it, and is shown once', async (_name, options) => {
+    // With an earlier Host the app does not learn which turn that is, so it cannot add to it.
+    const more = options.timeline ? ['And this'] : []
     // The answer of CodeX is faster than what it reports, or slower.
     for (const delay of [0, 200]) {
-      await setUp()
-      const phone = await startApp()
+      await setUp(options)
+      let phone = await startApp()
       await phone.show()
       const server = app.pc.codex.app
       const { call } = server
@@ -447,14 +515,16 @@ describe('prompts', () => {
         await new Promise(resolve => setTimeout(resolve, delay))
         return result
       }
-      expect(await phone.send('From the phone')).toBe('sent')
-      expect(await phone.send('And this')).toBe('sent')
+      for (const prompt of ['From the phone', ...more]) expect(await phone.send(prompt)).toBe('sent')
       app.pc.codex.say('All done')
       app.pc.codex.finish()
       await settle(phone)
-      expect(phone.seen()).toEqual(['From the PC', 'From the phone', 'And this', 'All done'])
-      expect(promptsAtCodex().map(({ method }) => method)).toEqual(['turn/start', 'turn/steer'])
-      expect(phone.get().selectedSession?.running).toBe(false)
+      for (const look of [async () => {}, () => phone.show(), async () => { phone = await phone.startAgain(); await phone.show() }]) {
+        await look()
+        expect(phone.seen()).toEqual(['From the PC', 'From the phone', ...more, 'All done'])
+        expect(phone.get().selectedSession?.running).toBe(false)
+      }
+      expect(promptsAtCodex().map(({ method }) => method)).toEqual(['turn/start', ...more.map(() => 'turn/steer')])
     }
   })
 
@@ -502,6 +572,32 @@ describe('prompts', () => {
     }
     // It was lost on the way there, on the way back, and not at all.
     expect([...outcomes].sort()).toEqual(['kept, 1 at CodeX', 'rejected, 0 at CodeX', 'sent, 1 at CodeX'])
+  })
+
+  it.each(HOSTS)('with %s a prompt without an answer stays there once, whatever comes after it', async (_name, options) => {
+    await setUp(options)
+    let phone = await startApp()
+    await phone.show()
+    app.pc.before = async (_method, params) => params?.method === 'turn/start' ? new Promise(() => {}) : undefined
+    const sent = phone.get().sendMessage('Do it')
+    await settle(phone)
+    await app.pc.disconnect()
+    expect(await sent).toBe('kept')
+    app.pc.before = undefined
+    await phone.show()
+    const others: string[] = []
+    const start = async () => { phone = await phone.startAgain() }
+    for (const step of [async () => {}, start, async () => { await start(); await app.pc.restart() }]) {
+      app.pc.codex.turn([text('Question')], 'Answer')
+      await settle(phone)
+      others.push('Question', 'Answer')
+      await step()
+      await phone.show()
+      const rows = phone.seen()
+      expect(rows.filter(row => row.startsWith('Do it'))).toEqual(['Do it (unconfirmed)'])
+      expect(rows.filter(row => !row.startsWith('Do it'))).toEqual(others)
+    }
+    expect(promptsAtCodex()).toEqual([])
   })
 
   it('an app that ends while it sends finds out later what became of the prompt', async () => {
