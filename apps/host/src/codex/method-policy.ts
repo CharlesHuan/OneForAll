@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import { codexThreadWriterStatusParamsSchema } from '@dsh-remote/protocol'
-import { isCanonicalBase64 } from './codex-image-codec.js'
+import { codexThreadWriterStatusParamsSchema, isCanonicalBase64 } from '@dsh-remote/protocol'
 import { RpcError } from '../safe-error.js'
 import { CODEX_HISTORY_PAGE_MAX_MESSAGES } from './virtual-values.js'
 

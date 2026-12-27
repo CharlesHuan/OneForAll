@@ -2695,8 +2695,9 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     await expect(p2).resolves.toBe(expectedUri)
     expect(acp.transferCall).toHaveBeenCalledTimes(1)
 
+    const acpSessionOf = (backend: 'claude' | 'hermes' | 'kimi'): RemoteSession => ({ sessionId: `${backend}:s1`, nativeId: 's1', backend, updatedAt: 1, running: false, blank: false })
     for (const backend of ['claude', 'hermes', 'kimi'] as const) {
-      const acpSession: RemoteSession = { sessionId: `${backend}:s1`, nativeId: 's1', backend, updatedAt: 1, running: false, blank: false }
+      const acpSession = acpSessionOf(backend)
       useAppStore.setState({ selectedSession: acpSession, sessions: [acpSession] })
       const loader = sessionChatImageLoader(acpSession)
       await expect(loader({ uri: '/work/chart.png' }, new AbortController().signal)).resolves.toBe(expectedUri)
@@ -2706,6 +2707,28 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     useAppStore.setState({ selectedSession: codexSession, sessions: [codexSession] })
     await expect(sessionChatImageLoader(codexSession)({ uri: '/work/chart.png' }, new AbortController().signal))
       .rejects.toThrow('Image preview unavailable')
+
+    // CodeX pictures: read once per view scope, small ones without a chunked transfer, too large ones not at all.
+    codex.request.mockReset()
+    codex.request.mockImplementation(async (_method: string, params: { attachmentId: string }) => ({
+      attachment: { attachmentId: params.attachmentId, mediaType: 'image/png' }, data: pngBase64,
+    }))
+    useAppStore.setState({ connection: { ...useAppStore.getState().connection, phase: 'connected' } })
+    const codexLoader = sessionChatImageLoader(codexSession)
+    const signal = new AbortController().signal
+    const known = { attachmentId: 'codex-image:1', mediaType: 'image/png', bytes: 68, width: 1, height: 1 }
+    expect(await Promise.all([codexLoader(known, signal), codexLoader(known, signal)])).toEqual([expectedUri, expectedUri])
+    expect(await codexLoader({ attachmentId: 'codex-image:2' }, signal)).toBe(expectedUri)
+    expect(await sessionChatImageLoader(codexSession)(known, signal)).toBe(expectedUri)
+    expect(codex.request.mock.calls.map(([method, params, , transfer]: unknown[]) => [method, params, transfer])).toEqual([
+      ['dsh/sessionAttachment', { threadId: 't1', attachmentId: 'codex-image:1' }, false],
+      ['dsh/sessionAttachment', { threadId: 't1', attachmentId: 'codex-image:2' }, true],
+    ])
+    await expect(codexLoader({ ...known, attachmentId: 'codex-image:3', bytes: 9 * 1024 * 1024 }, signal)).rejects.toMatchObject({ code: 'INVALID_IMAGE', details: { reason: 'bytes-too-large' } })
+    // A kept picture is shown only in the session it was read for.
+    useAppStore.setState({ selectedSession: acpSessionOf('claude') })
+    await expect(codexLoader(known, signal)).rejects.toThrow('Image connection expired')
+    expect(codex.request).toHaveBeenCalledTimes(2)
 
     // Paginated Host: starts with { maxMessages: 60 }, deduplicates concurrent same-page loads,
     // and walks older pages via beforeSeq when target attachmentId resides in an earlier page.

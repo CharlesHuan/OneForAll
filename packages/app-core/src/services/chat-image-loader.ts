@@ -1,3 +1,4 @@
+import { isCanonicalBase64 } from '@dsh-remote/protocol'
 import type { ChatImage } from '../types'
 import { imagePreviewMetadata, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from './image-preview-metadata'
 import { MAX_PREVIEW_BYTES } from './workspace-file-preview'
@@ -137,7 +138,7 @@ export function validatedImageDataUri(uri: string): string {
   if (payload.length > MAX_BASE64_PAYLOAD_LENGTH) {
     throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
   }
-  if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(payload)) {
+  if (!isCanonicalBase64(payload)) {
     throw invalidImage('invalid')
   }
   let binary: string
@@ -173,7 +174,7 @@ export function validatedImageDataUri(uri: string): string {
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-function invalidImage(reason: ChatImageFailureReason, details?: Record<string, unknown>): Error {
+export function invalidImage(reason: ChatImageFailureReason, details?: Record<string, unknown>): Error {
   return Object.assign(new Error('Image unavailable or outside preview limits'), {
     code: 'INVALID_IMAGE',
     details: { reason, ...details },

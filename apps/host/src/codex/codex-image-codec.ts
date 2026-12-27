@@ -1,9 +1,10 @@
+import { isCanonicalBase64, parseImageDataUrl } from '@dsh-remote/protocol'
+
 type JsonRecord = Record<string, unknown>
 
 const CODEX_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const CODEX_IMAGE_ATTACHMENT_PREFIX = 'codex-image:'
 const MAX_CODEX_IMAGE_BASE64 = 288 * 1024 * 1024
-const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u
 
 function string(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
@@ -90,8 +91,8 @@ function parseImageBlock(block: JsonRecord): { mediaType: string; data: string; 
   const url = string(block.url)
     ?? string(block.image_url)
     ?? string(record(block.image_url).url)
-  const parsed = url === undefined ? undefined : parseDataImageUrl(url)
-  if (parsed !== undefined) return parsed
+  const parsed = url === undefined ? undefined : parseImageDataUrl(url)
+  if (parsed !== undefined) return { ...parsed, url: url! }
 
   const data = string(block.data)
   if (data === undefined || !isCanonicalBase64(data)) return undefined
@@ -100,15 +101,6 @@ function parseImageBlock(block: JsonRecord): { mediaType: string; data: string; 
   return mediaType !== undefined && CODEX_IMAGE_MEDIA_TYPES.has(mediaType)
     ? { mediaType, data, url: `data:${mediaType};base64,${data}` }
     : undefined
-}
-
-function parseDataImageUrl(value: string): { mediaType: string; data: string; url: string } | undefined {
-  const match = DATA_IMAGE_URL.exec(value)
-  if (match === null) return undefined
-  const mediaType = match[1]!
-  const data = match[2]!
-  if (!CODEX_IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data)) return undefined
-  return { mediaType, data, url: `data:${mediaType};base64,${data}` }
 }
 
 export function collectImageBlocks(value: unknown, output: JsonRecord[] = []): JsonRecord[] {
@@ -269,13 +261,6 @@ function stringFromBytes(bytes: Uint8Array, start: number, end: number): string 
   let output = ''
   for (let index = start; index < end; index += 1) output += String.fromCharCode(bytes[index]!)
   return output
-}
-
-
-export function isCanonicalBase64(value: string): boolean {
-  if (value.length < 4 || value.length % 4 !== 0) return false
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
-  return !/[^A-Za-z0-9+/]/u.test(value.slice(0, value.length - padding))
 }
 
 function hashString(value: string): string {

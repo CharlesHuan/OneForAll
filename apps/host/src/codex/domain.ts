@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
 import type { CodexAppFrameData, CodexAppStreamClosedData, CodexNativeWriterStatus, CodexPermissionPreset, CodexThreadWriterStatus } from '@dsh-remote/protocol'
-import { codexThreadWriterProcessSchema, createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES } from '@dsh-remote/protocol'
+import { codexThreadWriterProcessSchema } from '@dsh-remote/protocol'
 import {
   clampDetachedApprovalGraceSec,
   DEFAULT_DETACHED_APPROVAL_GRACE_SEC,
@@ -41,6 +41,7 @@ import {
   threadIdFromParams,
   type AllowedCodexAppMethod,
 } from './method-policy.js'
+import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
@@ -62,7 +63,6 @@ const CODEX_DIRECTORY_ENTRY_LIMIT = 500
 export const MAX_BUFFERED_CODEX_FRAMES = 200
 const MAX_BUFFERED_CODEX_THREADS = 64
 const CODEX_FRAME_BUFFER_TTL_MS = 5 * 60_000
-const MAX_STREAM_ID_PROBE = 'x'.repeat(128)
 const THREAD_METADATA_METHODS: ReadonlySet<string> = new Set([
   'thread/name/updated',
   'thread/settings/updated',
@@ -1296,9 +1296,13 @@ export class CodexRemoteDomain {
     rawFrame: { method: string; params: unknown },
     receivedAt = Date.now(),
   ): Promise<void> {
-    const frame = {
+    const frame = fitCodexFrame({
       method: rawFrame.method,
       params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
+    })
+    if (frame === undefined) {
+      this.logger.warn('Skipped oversized Codex frame', { threadId: maskId(threadId), method: rawFrame.method })
+      return
     }
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
@@ -1324,13 +1328,6 @@ export class CodexRemoteDomain {
 
   private bufferFrame(threadId: string, frame: { method: string; params: unknown }, receivedAt = Date.now()): void {
     if (!BUFFERABLE_CODEX_METHODS.has(frame.method)) return
-    if (isOversizedCodexFrame(frame)) {
-      this.logger.warn('Skipped buffering oversized Codex frame', {
-        threadId: maskId(threadId),
-        method: frame.method,
-      })
-      return
-    }
     this.pruneFrameBuffer(undefined, receivedAt)
     const entry = this.recentFrames.get(threadId) ?? { frames: [], truncated: false, truncatedAtSeq: 0 }
     this.recentFrames.delete(threadId)
@@ -2929,10 +2926,6 @@ function extractFrameItemId(params: unknown): string | undefined {
   if (typeof params.itemId === 'string' && params.itemId.length > 0) return params.itemId
   if (isRecord(params.item) && typeof params.item.id === 'string' && params.item.id.length > 0) return params.item.id
   return undefined
-}
-
-function isOversizedCodexFrame(frame: { method: string; params: unknown }): boolean {
-  return encodeMessage(createEvent('codex.app.frame', { streamId: MAX_STREAM_ID_PROBE, frame })).byteLength > MAX_SECURE_MESSAGE_BYTES
 }
 
 function isResponseTooLargeError(error: unknown): boolean {

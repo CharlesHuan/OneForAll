@@ -8,7 +8,9 @@ import {
   base64ToBytes as decodeCanonicalBase64,
   bytesToBase64,
   CODEX_APP_TRANSFER_CHUNK_BYTES,
+  isCanonicalBase64,
   MAX_CODEX_APP_TRANSFER_BYTES,
+  parseImageDataUrl,
 } from '@dsh-remote/protocol'
 import type { RemoteClientCore } from './index.js'
 import { createRemoteId, RemoteGatewayError } from './remote-gateway.js'
@@ -98,7 +100,6 @@ export interface CodexStream {
 
 const MAX_DISPLAY_ITEM_TEXT = 256 * 1024
 const CODEX_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u
 
 /** Shared Web/Android client for the independent Codex domain in Remote. */
 export class CodexRemoteClient {
@@ -106,7 +107,7 @@ export class CodexRemoteClient {
 
   /** Low-level allowlisted request used by the Desktop Web loopback facade. */
   private previewSupported = true
-  async request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  async request(method: string, params: unknown, signal?: AbortSignal, transfer?: boolean): Promise<unknown> {
     if (method === 'dsh/sessionHistory' && this.historyPreview && this.previewSupported) {
       try {return await this.core.rpc('codex.app.call', {method, params, previewHistory: true}, signal)}
       catch (error) {
@@ -115,9 +116,10 @@ export class CodexRemoteClient {
         if (code === 'INVALID_MESSAGE') this.previewSupported = false
       }
     }
-    const largeHistory = method === 'dsh/historyDetail' || method === 'dsh/sessionHistory'
+    // One picture may be as large as the 8 MiB preview limit, which is more than one message holds.
+    const largeHistory = method === 'dsh/historyDetail' || method === 'dsh/sessionHistory' || method === 'dsh/sessionAttachment'
       || method === 'thread/read' && isRecord(params) && params.includeTurns === true
-    return this.call(method, params, largeHistory || hasImageInput(params), signal)
+    return this.call(method, params, transfer ?? (largeHistory || hasImageInput(params)), signal)
   }
 
   async account(signal?: AbortSignal): Promise<unknown> {
@@ -992,8 +994,7 @@ function imageDataUri(value: Record<string, unknown>): string | undefined {
       : isRecord(value.image_url) && typeof value.image_url.url === 'string'
         ? value.image_url.url
         : undefined
-  const parsed = url === undefined ? undefined : parseDataImageUrl(url)
-  if (parsed !== undefined) return parsed.url
+  if (url !== undefined && parseImageDataUrl(url) !== undefined) return url
 
   if (typeof value.data !== 'string' || !isCanonicalBase64(value.data)) return undefined
   const mediaType = typeof value.mediaType === 'string'
@@ -1002,20 +1003,6 @@ function imageDataUri(value: Record<string, unknown>): string | undefined {
   return mediaType !== undefined && CODEX_IMAGE_MEDIA_TYPES.has(mediaType)
     ? `data:${mediaType};base64,${value.data}`
     : undefined
-}
-
-function parseDataImageUrl(value: string): { url: string; mediaType: string; data: string } | undefined {
-  const match = DATA_IMAGE_URL.exec(value)
-  if (match === null) return undefined
-  const mediaType = match[1]!
-  const data = match[2]!
-  if (!CODEX_IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data)) return undefined
-  return { url: `data:${mediaType};base64,${data}`, mediaType, data }
-}
-
-function isCanonicalBase64(value: string): boolean {
-  return value.length >= 4 && value.length % 4 === 0
-    && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)
 }
 
 function sniffImageMediaType(data: string): string | undefined {

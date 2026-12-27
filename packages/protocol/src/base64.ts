@@ -50,6 +50,27 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return out.join('')
 }
 
+/**
+ * Padded RFC 4648 text of any length. A repeated group in one pattern keeps a backtracking entry for
+ * every four characters and fails with a RangeError on large pictures, so this looks only for the
+ * first character outside the alphabet.
+ */
+export function isCanonicalBase64(value: string): boolean {
+  if (value.length < 4 || value.length % 4 !== 0) return false
+  const end = value.search(/[^A-Za-z0-9+/]/)
+  return end === -1
+    || (end === value.length - 1 && value.endsWith('='))
+    || (end === value.length - 2 && value.endsWith('=='))
+}
+
+/** The parts of an inline PNG, JPEG, WebP or GIF, or undefined for anything else. */
+export function parseImageDataUrl(value: string): { mediaType: string; data: string } | undefined {
+  const header = /^data:(image\/(?:png|jpeg|webp|gif));base64,/.exec(value.slice(0, 32))
+  if (header === null) return undefined
+  const data = value.slice(header[0].length)
+  return isCanonicalBase64(data) ? { mediaType: header[1]!, data } : undefined
+}
+
 export function base64ToBytes(encoded: string, options: Base64DecodeOptions = {}): Uint8Array {
   const fail = (reason: 'invalid' | 'non-canonical') =>
     options.createError?.(reason) ?? new Error(reason === 'invalid' ? 'Invalid base64 payload' : 'Non-canonical base64 payload')

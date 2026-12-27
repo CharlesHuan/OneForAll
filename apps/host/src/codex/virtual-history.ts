@@ -166,7 +166,11 @@ export function projectCodexNativeHistory(
       reason: turnEndReason(turn),
     }, normalizeTime(turn.updatedAt) || normalizeTime(turn.completedAt) || time)
   }
-  const projected = projectCodexThread(thread)
+  // Only metadata is needed here, so the items and their pictures are not projected a second time.
+  const projected = projectCodexThread({
+    ...thread,
+    turns: array(thread.turns).map(turn => ({ ...record(turn), items: [] })),
+  })
   return {
     header: {
       version: sessionGeneration === 'v3' ? 3 : 1,

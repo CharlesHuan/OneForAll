@@ -1,3 +1,4 @@
+import { isCanonicalBase64, parseImageDataUrl } from '@dsh-remote/protocol'
 import type { HistoryEntry, ApprovalOutcome, ChatFile, ChatItem, ChatMessage, MuxStreamFrame, NativeSessionEvent, ToolActivity, ToolDisplayDetail } from '../types'
 import { parseMessageFileAttachmentBlock } from '../screens/chat/submitted-files'
 
@@ -5,7 +6,6 @@ type UnknownRecord = Record<string, unknown>
 
 const MAX_TOOL_DETAIL_CHARS = 64_000
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u
 
 /** Fold a native history event window into ordered chat items. */
 export function foldHistory(events: HistoryEntry[], sessionId: string, captureContext = false): ChatItem[] {
@@ -868,28 +868,13 @@ function firstNumber(source: Record<string, unknown>, keys: string[]): number | 
 
 function imageDataUri(block: UnknownRecord): string | undefined {
   const url = stringValue(block.url) ?? stringValue(block.uri)
-  const parsed = url === undefined ? undefined : parseDataImageUrl(url)
-  if (parsed !== undefined) return parsed
+  if (url !== undefined && parseImageDataUrl(url) !== undefined) return url
   const data = stringValue(block.data)
   const mediaType = stringValue(block.mediaType) ?? stringValue(block.mimeType)
   if (data === undefined || mediaType === undefined || !IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data)) {
     return undefined
   }
   return `data:${mediaType};base64,${data}`
-}
-
-function parseDataImageUrl(value: string): string | undefined {
-  const match = DATA_IMAGE_URL.exec(value)
-  if (match === null) return undefined
-  const mediaType = match[1]!
-  const data = match[2]!
-  if (!IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data)) return undefined
-  return `data:${mediaType};base64,${data}`
-}
-
-function isCanonicalBase64(value: string): boolean {
-  return value.length >= 4 && value.length % 4 === 0
-    && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)
 }
 
 function messageRequestRpcId(data: UnknownRecord): string | undefined {

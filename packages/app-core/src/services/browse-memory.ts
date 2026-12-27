@@ -8,6 +8,7 @@ import { firstLineSnippet, isHandoffRawText, type SessionHandoffOrigin } from '.
 import { acpWorkspaceSuppressionKey, isAcpManagedBackend, isDeletedAcpWorkspace } from '../lib/workspace-key'
 import type { AgentBackend, ChatImage, ChatItem, ChatMessage, PromptImage, RemoteDevice, RemoteSession, ServerConfig, WorkspaceView } from '../types'
 import { EVA_CLIENT_FEATURES, normalizeClientHostModes } from '../lib/product-features'
+import { codexImageReads } from './chat-image-reads'
 
 export { isDeletedAcpWorkspace }
 
@@ -705,6 +706,7 @@ export function browsePreference(patch: Partial<Pick<Snapshot, 'resume' | 'autoC
 }
 export async function clearBrowseMemory(): Promise<void> {
   ++epoch
+  codexImageReads.clear()
   if (timer !== undefined) {clearTimeout(timer); timer = undefined}
   await writes
   useBrowseMemory.setState({...empty(), error: undefined})

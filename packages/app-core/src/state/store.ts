@@ -1,11 +1,13 @@
 import { EMPTY_ROUTES } from '../services/server-route'
 import { isAcpManagedBackend } from '../lib/workspace-key'
-import { chatImageAttachmentReference, createChatImageLoader } from '../services/chat-image-loader'
+import { browseKey, browseScope } from '../services/browse-memory'
+import { chatImageAttachmentReference, createChatImageLoader, invalidImage, type ChatImageLoader } from '../services/chat-image-loader'
+import { codexImageReads, SMALL_IMAGE_BYTES } from '../services/chat-image-reads'
 import { loadCodexRateLimits } from '../services/codex'
 import { loadAntigravityUsage } from '../services/antigravity-usage'
 import { loadCodexWriterStatus } from '../services/codex-writer-status'
 import { cursorNativeId, foldAcpHistory, readAcpHistory } from '../services/cursor'
-import { loadWorkspacePreview } from '../services/workspace-file-preview'
+import { loadWorkspacePreview, MAX_PREVIEW_BYTES } from '../services/workspace-file-preview'
 import type { ChatImage, RemoteSession } from '../types'
 import { create } from 'zustand'
 import { getActiveLanguage } from '../locales/i18n'
@@ -142,7 +144,7 @@ export const readToolHistoryDetail = async (params: {threadId: string; detailId:
 export const chatImageConnectionGeneration = () => runtime.connectionGeneration
 
 /** A renderer cannot carry a Host/session image request across navigation or reconnection. */
-export function sessionChatImageLoader(session: RemoteSession) {
+export function sessionChatImageLoader(session: RemoteSession): ChatImageLoader {
   const generation = runtime.connectionGeneration
   const proxy = runtime.connection.requireProxy()
   const acpAttachments = new Map<string, ChatImage>()
@@ -202,20 +204,22 @@ export function sessionChatImageLoader(session: RemoteSession) {
     }
     return acpAttachments.get(attachmentId)
   }
-  return createChatImageLoader({
+  const assertCurrent = () => {
+    const state = useAppStore.getState()
+    if (runtime.connectionGeneration !== generation || state.connection.phase !== 'connected'
+      || runtime.connection.requireProxy() !== proxy
+      || state.selectedSession?.sessionId !== session.sessionId) throw new Error('Image connection expired')
+  }
+  const largeCodexImage = (image: ChatImage) => image.bytes === undefined || image.bytes > SMALL_IMAGE_BYTES
+  const load = createChatImageLoader({
     sessionId: session.sessionId,
-    assertCurrent: () => {
-      const state = useAppStore.getState()
-      if (runtime.connectionGeneration !== generation || state.connection.phase !== 'connected'
-        || runtime.connection.requireProxy() !== proxy
-        || state.selectedSession?.sessionId !== session.sessionId) throw new Error('Image connection expired')
-    },
+    assertCurrent,
     attachment: async (sessionId, image, signal) => {
       if (session.backend === 'codex') {
         if (image.attachmentId === undefined) throw new Error('Image attachment unavailable')
         return runtime.connection.requireCodex().request('dsh/sessionAttachment', {
           threadId: sessionId.replace(/^codex:/u, ''), attachmentId: image.attachmentId,
-        }, signal)
+        }, signal, largeCodexImage(image))
       }
       if (isAcpManagedBackend(session.backend)) {
         if (image.attachmentId === undefined || !hasAcpBackendFor(runtime.connection, session.backend)) {
@@ -245,4 +249,16 @@ export function sessionChatImageLoader(session: RemoteSession) {
       return loadWorkspacePreview(runtime.connection.requireSessionTools(session.sessionId), session.sessionId, path, 'image', signal)
     },
   })
+  if (session.backend !== 'codex') return load
+  const scope = browseScope(useAppStore.getState())
+  return async (image, signal) => {
+    if (image.attachmentId === undefined || image.uri?.startsWith('data:')) return load(image, signal)
+    assertCurrent()
+    if ((image.bytes ?? 0) > MAX_PREVIEW_BYTES) throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
+    return codexImageReads.load({
+      key: browseKey(scope, JSON.stringify([image.sessionId ?? session.sessionId, image.attachmentId])),
+      connection: generation, large: largeCodexImage(image), signal,
+      read: current => load(image, current),
+    })
+  }
 }
