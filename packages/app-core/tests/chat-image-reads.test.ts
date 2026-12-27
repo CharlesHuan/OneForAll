@@ -4,12 +4,13 @@ import { createImageReads } from '../src/services/chat-image-reads'
 /** Reads that end only when the test says so. */
 function scenario(maxKeptChars?: number) {
   const reads = createImageReads(maxKeptChars)
+  const confirm = vi.fn(async (): Promise<unknown> => undefined)
   const running = new Map<string, { resolve: (uri: string) => void; reject: (error: Error) => void; signal: AbortSignal }>()
   const started: string[] = []
-  const load = (name: string, { large = false, connection = 1, controller = new AbortController(), key = name as string | undefined } = {}) => ({
+  const load = (name: string, { large = false, connection = 1, controller = new AbortController(), key = name as string | null } = {}) => ({
     controller,
     result: reads.load({
-      key, connection, large, signal: controller.signal,
+      key: key ?? undefined, connection, large, signal: controller.signal, confirm,
       read: signal => new Promise((resolve, reject) => {
         started.push(name)
         running.set(name, { resolve, reject, signal })
@@ -21,7 +22,7 @@ function scenario(maxKeptChars?: number) {
     running.get(name)!.resolve(uri)
     await vi.waitFor(() => undefined)
   }
-  return { reads, load, started, running, finish }
+  return { reads, load, started, running, finish, confirm }
 }
 
 describe('reading chat pictures on demand', () => {
@@ -51,6 +52,11 @@ describe('reading chat pictures on demand', () => {
     expect(await second.result).toBe('data:a')
     expect(await load('a', { connection: 2 }).result).toBe('data:a')
     expect(started).toEqual(['a'])
+    // Without a key the content is not known: two views, two reads.
+    const unnamed = [load('b', { key: null }), load('b', { key: null })]
+    await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'b']))
+    unnamed.forEach(({ controller, result }) => { result.catch(() => undefined); controller.abort() })
+    started.length = 1
     reads.clear()
     const again = load('a')
     await vi.waitFor(() => expect(started).toEqual(['a', 'a']))
@@ -60,6 +66,30 @@ describe('reading chat pictures on demand', () => {
     expect(await again.result).toBe('data:a')
     load('a').result.catch(() => undefined)
     await vi.waitFor(() => expect(started).toEqual(['a', 'a', 'a']))
+  })
+
+  it('shows a kept picture again only if the Host still allows it', async () => {
+    const { reads, load, started, finish, confirm } = scenario()
+    const first = load('a')
+    await vi.waitFor(() => expect(started).toEqual(['a']))
+    await finish('a')
+    await first.result
+    // The first read was allowed by the Host itself.
+    expect(confirm).not.toHaveBeenCalled()
+    expect(await load('a').result).toBe('data:a')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    confirm.mockRejectedValueOnce(Object.assign(new Error('no access'), { code: 'CODEX_THREAD_NOT_ALLOWED' }))
+    await expect(load('a').result).rejects.toMatchObject({ code: 'CODEX_THREAD_NOT_ALLOWED' })
+    const again = load('a')
+    await vi.waitFor(() => expect(started).toEqual(['a', 'a']))
+    await finish('a')
+    await again.result
+    // Sign-out while the Host is asked: the picture is read again instead.
+    confirm.mockImplementationOnce(async () => { reads.clear() })
+    const late = load('a')
+    await vi.waitFor(() => expect(started).toEqual(['a', 'a', 'a']))
+    await finish('a')
+    expect(await late.result).toBe('data:a')
   })
 
   it('drops waiting reads nobody needs, and a cancelled or failed one never blocks the next', async () => {
@@ -95,8 +125,8 @@ describe('reading chat pictures on demand', () => {
     expect(await load('c').result).toBe('cccccccc')
     expect(started).toEqual(['a', 'b', 'c'])
     void load('a').result.catch(() => undefined)
-    void load('private', { key: undefined }).result.catch(() => undefined)
-    void load('private', { key: undefined }).result.catch(() => undefined)
+    void load('private', { key: null }).result.catch(() => undefined)
+    void load('private', { key: null }).result.catch(() => undefined)
     await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'c', 'a', 'private']))
   })
 })

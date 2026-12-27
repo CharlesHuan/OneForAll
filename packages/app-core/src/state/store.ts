@@ -1,9 +1,9 @@
 import { EMPTY_ROUTES } from '../services/server-route'
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { browseKey, browseScope } from '../services/browse-memory'
-import { chatImageAttachmentReference, createChatImageLoader, invalidImage, type ChatImageLoader } from '../services/chat-image-loader'
+import { chatImageAttachmentReference, createChatImageLoader, hasContentId, invalidImage, type ChatImageLoader } from '../services/chat-image-loader'
 import { codexImageReads, SMALL_IMAGE_BYTES } from '../services/chat-image-reads'
-import { loadCodexRateLimits } from '../services/codex'
+import { codexThreadId, loadCodexRateLimits } from '../services/codex'
 import { loadAntigravityUsage } from '../services/antigravity-usage'
 import { loadCodexWriterStatus } from '../services/codex-writer-status'
 import { cursorNativeId, foldAcpHistory, readAcpHistory } from '../services/cursor'
@@ -251,13 +251,19 @@ export function sessionChatImageLoader(session: RemoteSession): ChatImageLoader 
   })
   if (session.backend !== 'codex') return load
   const scope = browseScope(useAppStore.getState())
+  let confirming: Promise<unknown> | undefined
+  /** The Host checks its workspaces for every read. A picture kept from an earlier read needs the same answer. */
+  const confirm = () => confirming ??= (async () => {
+    await runtime.connection.requireCodex().request('thread/read', { threadId: codexThreadId(session), includeTurns: false })
+    assertCurrent()
+  })().finally(() => { confirming = undefined })
   return async (image, signal) => {
     if (image.attachmentId === undefined || image.uri?.startsWith('data:')) return load(image, signal)
     assertCurrent()
     if ((image.bytes ?? 0) > MAX_PREVIEW_BYTES) throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
     return codexImageReads.load({
-      key: browseKey(scope, JSON.stringify([image.sessionId ?? session.sessionId, image.attachmentId])),
-      connection: generation, large: largeCodexImage(image), signal,
+      key: hasContentId(image) ? browseKey(scope, JSON.stringify([image.sessionId ?? session.sessionId, image.attachmentId])) : undefined,
+      connection: generation, large: largeCodexImage(image), signal, confirm,
       read: current => load(image, current),
     })
   }

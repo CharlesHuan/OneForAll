@@ -16,13 +16,15 @@ interface ImageRead {
 }
 
 export interface ImageReadRequest {
-  /** Account, Host, session and attachment. Undefined keeps the picture out of the memory cache. */
+  /** Account, Host, session and content. Undefined if the content is not known: every view then reads the picture itself. */
   key: string | undefined
   /** Reads are shared only by views of the same connection. */
   connection: number
   large: boolean
   signal: AbortSignal
   read: (signal: AbortSignal) => Promise<string>
+  /** Asks the Host whether this chat may still be read, before a kept picture is shown again. */
+  confirm: () => Promise<unknown>
 }
 
 /** Reads pictures when a view asks for them: few at a time, each one once, and none that nobody waits for any more. */
@@ -52,6 +54,10 @@ export function createImageReads(maxKeptChars = MAX_KEPT_CHARS) {
       kept.delete(oldest)
       keptChars -= value.length
     }
+  }
+  const drop = (key: string) => {
+    keptChars -= kept.get(key)?.length ?? 0
+    kept.delete(key)
   }
   const forget = (id: string, read: ImageRead) => {
     reads.delete(read)
@@ -83,11 +89,19 @@ export function createImageReads(maxKeptChars = MAX_KEPT_CHARS) {
     async load(request: ImageReadRequest): Promise<string> {
       if (request.signal.aborted) throw cancelled()
       const { key } = request
-      const uri = key === undefined ? undefined : kept.get(key)
-      if (key !== undefined && uri !== undefined) {
-        kept.delete(key)
-        kept.set(key, uri)
-        return uri
+      if (key !== undefined && kept.has(key)) {
+        await request.confirm().catch(error => {
+          drop(key)
+          throw error
+        })
+        if (request.signal.aborted) throw cancelled()
+        // Sign-out may have removed it meanwhile.
+        const uri = kept.get(key)
+        if (uri !== undefined) {
+          kept.delete(key)
+          kept.set(key, uri)
+          return uri
+        }
       }
       const id = `${request.connection}:${key ?? Math.random()}`
       const read = shared.get(id) ?? create(id, request)

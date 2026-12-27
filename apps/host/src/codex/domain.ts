@@ -41,6 +41,7 @@ import {
   threadIdFromParams,
   type AllowedCodexAppMethod,
 } from './method-policy.js'
+import { findImageAttachment } from './codex-image-codec.js'
 import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
@@ -549,7 +550,7 @@ export class CodexRemoteDomain {
         diagnosticScope.authorized = true
       })
       const history = projectCodexNativeHistory(thread, `codex:${threadId}`)
-      const found = findProjectedImageAttachment(history.entries, attachmentId)
+      const found = findImageAttachment(history.entries, attachmentId)
       if (found === undefined) {
         throw new RpcError('CODEX_ATTACHMENT_NOT_FOUND', 'The CodeX image is not available in this Session.')
       }
@@ -1300,10 +1301,6 @@ export class CodexRemoteDomain {
       method: rawFrame.method,
       params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
     })
-    if (frame === undefined) {
-      this.logger.warn('Skipped oversized Codex frame', { threadId: maskId(threadId), method: rawFrame.method })
-      return
-    }
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
       this.bufferFrame(threadId, frame, receivedAt)
@@ -2345,40 +2342,6 @@ export class CodexRemoteDomain {
     for (const root of authority.roots) paths.set(normalizeCodexPathForCompare(root), root)
     return paths
   }
-}
-
-function findProjectedImageAttachment(
-  entries: Array<{ event: { data: unknown } }>,
-  attachmentId: string,
-): { attachment: Record<string, unknown>; data: string } | undefined {
-  for (const entry of entries) {
-    const found = findImageBlock(entry.event.data, attachmentId)
-    if (found !== undefined) return found
-  }
-  return undefined
-}
-
-function findImageBlock(
-  value: unknown,
-  attachmentId: string,
-): { attachment: Record<string, unknown>; data: string } | undefined {
-  if (Array.isArray(value)) {
-    for (const child of value) {
-      const found = findImageBlock(child, attachmentId)
-      if (found !== undefined) return found
-    }
-    return undefined
-  }
-  if (!isRecord(value)) return undefined
-  if (value.type === 'image' && isRecord(value.attachment)
-    && value.attachment.attachmentId === attachmentId && typeof value.data === 'string') {
-    return { attachment: value.attachment, data: value.data }
-  }
-  for (const child of Object.values(value)) {
-    const found = findImageBlock(child, attachmentId)
-    if (found !== undefined) return found
-  }
-  return undefined
 }
 
 export type CodexDomainFrame = CodexAppFrameData | CodexAppStreamClosedData

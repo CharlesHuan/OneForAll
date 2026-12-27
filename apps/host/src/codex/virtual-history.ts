@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { coalesceCodexSubAgentActivities, projectCodexModel, projectCodexThread } from '@dsh-remote/client-core'
 import type { CodexPermissionSnapshot } from '@dsh-remote/protocol'
 import type { HarnessSessionGeneration } from '../harness-version.js'
@@ -9,7 +8,7 @@ import {
   VIRTUAL_HISTORY_MAX_MESSAGES,
   type VirtualHistoryTurnWindow,
 } from '../virtual-history-pagination.js'
-import { contentBlocks, toolOutputImageBlocks } from './codex-image-codec.js'
+import { contentBlocks, imageContentDigest, toolOutputImageBlocks } from './codex-image-codec.js'
 import { redactDiagnosticText } from '../session-upstream-failure.js'
 import type { CodexModelSelection } from './virtual-catalog.js'
 import { modelSelection } from './virtual-catalog.js'
@@ -398,14 +397,9 @@ function messageContent(
 ): JsonRecord[] {
   const source = item.content ?? item.input
   const blocks = contentBlocks(source, attachmentSeed)
-  // Hash the normalized data URI once before pagination can strip its bytes.
-  // Attachment IDs include the item ID, which can change on a disk read.
+  // A phone recognizes the pictures it has sent by their content, also after pagination has stripped the bytes.
   if (item.type === 'userMessage') {
-    for (const block of blocks) {
-      if (block.type === 'image' && typeof block.url === 'string') {
-        block.contentSha256 = createHash('sha256').update(block.url).digest('base64url')
-      }
-    }
+    for (const block of blocks) if (block.type === 'image') block.contentSha256 = imageContentDigest(block)
   }
   const images = contentBlocks(supplementalImages, `${attachmentSeed}:tool-output`)
   if (blocks.length > 0 || images.length > 0) {

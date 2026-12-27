@@ -58,6 +58,7 @@ vi.mock('../src/services/storage', () => storage)
 vi.mock('../src/services/login', () => ({}))
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate } }))
 import { sessionChatImageLoader, useAppStore } from '../src/state/store'
+import { codexImageReads } from '../src/services/chat-image-reads'
 import { createAcpWorkspaceSession } from '../src/services/cursor'
 import { useAttentionStore } from '../src/state/attention-store'
 import { useBotTeamStore } from '../src/state/bot-store'
@@ -2708,27 +2709,47 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     await expect(sessionChatImageLoader(codexSession)({ uri: '/work/chart.png' }, new AbortController().signal))
       .rejects.toThrow('Image preview unavailable')
 
-    // CodeX pictures: read once per view scope, small ones without a chunked transfer, too large ones not at all.
+    // CodeX pictures: small ones without a chunked transfer, too large ones not at all.
+    const otherPng = Buffer.concat([Buffer.from(pngBase64, 'base64'), Buffer.from([1])]).toString('base64')
+    const contents: Record<string, string> = {}
     codex.request.mockReset()
-    codex.request.mockImplementation(async (_method: string, params: { attachmentId: string }) => ({
-      attachment: { attachmentId: params.attachmentId, mediaType: 'image/png' }, data: pngBase64,
-    }))
-    useAppStore.setState({ connection: { ...useAppStore.getState().connection, phase: 'connected' } })
-    const codexLoader = sessionChatImageLoader(codexSession)
+    codex.request.mockImplementation(async (method: string, params: { attachmentId: string }) => method === 'thread/read' ? {} : {
+      attachment: { attachmentId: params.attachmentId, mediaType: 'image/png' }, data: contents[params.attachmentId] ?? pngBase64,
+    })
+    const pictureReads = () => codex.request.mock.calls.flatMap(([method, params, , transfer]: any[]) =>
+      method === 'dsh/sessionAttachment' ? [[params.attachmentId, transfer]] : [])
     const signal = new AbortController().signal
-    const known = { attachmentId: 'codex-image:1', mediaType: 'image/png', bytes: 68, width: 1, height: 1 }
+    const named = (letter: string) => `codex-image:${letter.repeat(43)}`
+    const open = () => {
+      useAppStore.setState({ connection: { ...useAppStore.getState().connection, phase: 'connected' }, selectedSession: codexSession, sessions: [codexSession] })
+      return sessionChatImageLoader(codexSession)
+    }
+    const known = { attachmentId: named('a'), mediaType: 'image/png', bytes: 68, width: 1, height: 1 }
+    const codexLoader = open()
     expect(await Promise.all([codexLoader(known, signal), codexLoader(known, signal)])).toEqual([expectedUri, expectedUri])
-    expect(await codexLoader({ attachmentId: 'codex-image:2' }, signal)).toBe(expectedUri)
-    expect(await sessionChatImageLoader(codexSession)(known, signal)).toBe(expectedUri)
-    expect(codex.request.mock.calls.map(([method, params, , transfer]: unknown[]) => [method, params, transfer])).toEqual([
-      ['dsh/sessionAttachment', { threadId: 't1', attachmentId: 'codex-image:1' }, false],
-      ['dsh/sessionAttachment', { threadId: 't1', attachmentId: 'codex-image:2' }, true],
-    ])
-    await expect(codexLoader({ ...known, attachmentId: 'codex-image:3', bytes: 9 * 1024 * 1024 }, signal)).rejects.toMatchObject({ code: 'INVALID_IMAGE', details: { reason: 'bytes-too-large' } })
-    // A kept picture is shown only in the session it was read for.
+    expect(await codexLoader({ attachmentId: named('b') }, signal)).toBe(expectedUri)
+    expect(pictureReads()).toEqual([[named('a'), false], [named('b'), true]])
+    await expect(codexLoader({ ...known, attachmentId: named('c'), bytes: 9 * 1024 * 1024 }, signal)).rejects.toMatchObject({ code: 'INVALID_IMAGE', details: { reason: 'bytes-too-large' } })
+    // A kept picture is shown again after the Host has confirmed the access, only in its own session and not after sign-out.
+    codex.request.mockClear()
+    expect(await open()(known, signal)).toBe(expectedUri)
+    expect(codex.request.mock.calls).toEqual([['thread/read', { threadId: 't1', includeTurns: false }]])
     useAppStore.setState({ selectedSession: acpSessionOf('claude') })
     await expect(codexLoader(known, signal)).rejects.toThrow('Image connection expired')
-    expect(codex.request).toHaveBeenCalledTimes(2)
+    codex.request.mockRejectedValueOnce(Object.assign(new Error('not allowed'), { code: 'CODEX_THREAD_NOT_ALLOWED' }))
+    await expect(open()(known, signal)).rejects.toMatchObject({ code: 'CODEX_THREAD_NOT_ALLOWED' })
+    expect(await open()(known, signal)).toBe(expectedUri)
+    expect(pictureReads()).toEqual([[named('a'), false]])
+    codexImageReads.clear()
+    expect(await open()(known, signal)).toBe(expectedUri)
+    expect(pictureReads()).toHaveLength(2)
+    // An earlier Host numbers pictures by item. After a rollback the same id belongs to another picture of the same size.
+    const numbered = { attachmentId: 'codex-image:0a1b2c3d:0', mediaType: 'image/png', bytes: 68, width: 1, height: 1 }
+    codex.request.mockClear()
+    expect(await open()(numbered, signal)).toBe(expectedUri)
+    contents[numbered.attachmentId] = otherPng
+    expect(await open()(numbered, signal)).toBe(`data:image/png;base64,${otherPng}`)
+    expect(pictureReads()).toHaveLength(2)
 
     // Paginated Host: starts with { maxMessages: 60 }, deduplicates concurrent same-page loads,
     // and walks older pages via beforeSeq when target attachmentId resides in an earlier page.
