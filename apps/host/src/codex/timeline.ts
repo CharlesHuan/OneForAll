@@ -516,7 +516,8 @@ export class CodexTimeline {
       return turn
     })
     // CodeX may not have stored the last turn yet. Any other that is missing was taken back, or comes before the part that was read.
-    const newest = normalizeTime(read.at(-1)?.turn.startedAt)
+    // Stored turns can be without a time, so the last one that is known counts.
+    const newest = read.reduce((known, { turn }) => normalizeTime(turn.startedAt) || known, 0)
     const unstored = [...known.values()].filter(turn => turn.live !== undefined && normalizeTime(turn.live.turn.startedAt) >= newest
       && (isUnwritten(turn) || turn.adopted === undefined && this.mayBeUnwritten(turn.endedAt, readAt)))
     if (unstored.some(({ live }) => !live!.running)) this.lookAgain()

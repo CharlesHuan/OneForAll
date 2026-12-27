@@ -1,5 +1,6 @@
 // A scripted Codex app server for the real Codex domain. As with the real one, an item has
 // another id while it is reported live than after it has been read back from the disk.
+import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { CodexRemoteDomain } from '../src/codex/domain.ts'
 import { createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES } from '../src/vendor/protocol/index.ts'
@@ -33,21 +34,23 @@ function pageOf(rows, { cursor, limit = 25 }, most = 100) {
 /**
  * With the `turns` of another fixture this is the same PC after a restart: only what is stored is left.
  * Codex cannot read single items of an older chat (`legacy`). A page has at most `pageTurns` turns.
+ * Without `directions` every page begins with the oldest turn. The ids of turns are numbers here, or as in Codex `uuids`.
  * The `others` are chats with the same turns.
  */
-export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, pageTurns = 100, turns = [] } = {}) {
+export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, directions = true, uuids = false, pageTurns = 100, turns = [] } = {}) {
   const calls = []
   const logs = []
   let clock = Math.max(1_700_000_000_000, ...turns.map(turn => turn.completedAt ?? turn.startedAt))
   // Codex never uses the id of a turn or of a reported item again.
-  let turnIds = Math.max(0, ...turns.map(turn => Number(turn.id.replace(/\D/g, ''))))
+  let turnIds = uuids ? 0 : Math.max(0, ...turns.map(turn => Number(turn.id.replace(/\D/g, ''))))
+  const newTurnId = () => uuids ? randomUUID() : `turn-${++turnIds}`
   let loaded = true
   let read = Promise.resolve()
   const now = () => (clock += 1000)
   const last = () => turns.at(-1)
   const running = () => last()?.status === 'inProgress'
   const time = turn => ({
-    startedAt: Math.floor(turn.startedAt / 1000),
+    startedAt: turn.startedAt === null ? null : Math.floor(turn.startedAt / 1000),
     ...(turn.completedAt === undefined ? {} : { completedAt: Math.floor(turn.completedAt / 1000) }),
     ...(turn.error === undefined ? {} : { error: turn.error }),
   })
@@ -86,7 +89,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
           if (!paged) break
           const rows = turns.map(stored)
           const { itemsView = 'summary', sortDirection = 'desc' } = params
-          const page = pageOf(sortDirection === 'desc' ? rows.reverse() : rows, params, pageTurns)
+          const page = pageOf(directions && sortDirection === 'desc' ? rows.reverse() : rows, params, pageTurns)
           for (const turn of page.data) Object.assign(turn, { itemsView, items: VIEWS[itemsView](turn.items) })
           await read
           for (let turn = 0; turn < fixture.lag; turn += 1) await setImmediate()
@@ -104,7 +107,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
         case 'turn/start': {
           // CodeX adds the prompt to a turn that runs already. Then nothing else ever has the id it returns.
           if (running()) fixture.steer(params.input)
-          return { turn: { id: running() ? `turn-${++turnIds}` : fixture.begin(params.input).id, status: 'inProgress', items: [] } }
+          return { turn: { id: running() ? newTurnId() : fixture.begin(params.input).id, status: 'inProgress', items: [] } }
         }
         case 'turn/steer':
           if (!running() || params.expectedTurnId !== last().id) throw Object.assign(new Error('no active turn to steer'), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32600 })
@@ -123,7 +126,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     turn.items.push(item)
     return item
   }
-  const start = () => turns.push({ id: `turn-${++turnIds}`, status: 'inProgress', startedAt: now(), items: [] })
+  const start = () => turns.push({ id: newTurnId(), status: 'inProgress', startedAt: now(), items: [] })
   const report = (item, method = 'item/completed') => emit(method, { turnId: last().id, item: item.live })
   const fixture = {
     turns, calls, logs, app, last,
@@ -183,12 +186,12 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
       fixture.say(answer)
       fixture.finish()
     },
-    /** Another program writes a turn. Nothing reports it. */
-    elsewhere(input, answer) {
+    /** Another program writes a turn. Nothing reports it. An earlier version does not write when it began (`timed`). */
+    elsewhere(input, answer, timed = true) {
       start()
       append({ type: 'userMessage', content: content(input) })
       append({ type: 'agentMessage', text: answer })
-      Object.assign(last(), { status: 'completed', completedAt: now() })
+      Object.assign(last(), { status: 'completed', completedAt: now() }, timed ? {} : { startedAt: null })
     },
     /** What is read from the disk now arrives only after the returned function was called. */
     slowDisk() {

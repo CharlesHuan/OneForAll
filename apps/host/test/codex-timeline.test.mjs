@@ -348,16 +348,21 @@ test('reported turns stand in the right place, although only the end of the chat
   assert.deepEqual(spoken(await phone.all()), talk(1, 5))
 
   // Another program goes on after two reported turns. Only its last ones are read with the first page.
-  for (const sameSecond of [false, true]) {
+  for (const [startedAt, certain] of [
+    [turn => turn.startedAt, true],
+    [(turn, place) => place === 5 ? null : turn.startedAt, true],
+    // CodeX only knows the second in which a turn began, or not even that. Then the order is certain when the turns before were read.
+    [(_turn, _place, [first]) => first.startedAt, false],
+    [(turn, place) => place > 1 ? null : turn.startedAt, false],
+  ]) {
     const both = await codexFixture({ pageTurns: 2 })
     t.after(() => both.close())
     for (let turn = 1; turn <= 2; turn += 1) both.turn([text(`Q${turn}`)], `A${turn}`)
     for (let turn = 3; turn <= 6; turn += 1) both.elsewhere([text(`Q${turn}`)], `A${turn}`)
-    // CodeX only knows the second in which a turn began. Then the order is certain when the turns before were read.
-    if (sameSecond) for (const turn of both.turns) turn.startedAt = both.turns[0].startedAt
+    for (const [place, time] of both.turns.map(startedAt).entries()) both.turns[place].startedAt = time
     const other = timelinePhone(both)
     await other.open()
-    if (!sameSecond) assert.deepEqual(spoken(other.view), talk(5, 6))
+    if (certain) assert.deepEqual(spoken(other.view), talk(5, 6))
     await other.all()
     await other.take()
     assert.deepEqual(spoken(await other.all()), talk(1, 6))
@@ -812,13 +817,16 @@ async function randomChat(t, seed) {
   let state = seed
   const random = limit => { state = (state * 48271) % 2147483647; return state % limit }
   // Codex cannot read single items of an older chat, and few turns fit into a page if they are large.
-  const kind = { legacy: seed % 2 === 0, pageTurns: [1, 2, 3, 100][seed % 4] }
+  // In every seventh chat Codex ignores the direction of a page.
+  const kind = { legacy: seed % 2 === 0, pageTurns: [1, 2, 3, 100][seed % 4], directions: seed % 7 !== 0 }
   let codex = await codexFixture(kind)
   // In every third chat nothing is lost, and the phone always shows what was reported, however slow the disk is.
   const calm = seed % 3 === 0
   const settleMs = calm ? 1000 : random(2) * 4
   Object.assign(codex.domain.timelines, { settleMs, updateIntervalMs: random(2) * 3 })
   const words = () => ['Go on', 'Yes', 'Again', `Text ${random(1000)}`][random(4)]
+  // The other program stores no start time in some chats, and in others only for every second turn.
+  const timed = () => [false, codex.turns.length % 2 === 0][seed % 5] ?? true
   let answer
   let phones = [timelinePhone(codex, 'one'), timelinePhone(codex, 'two', 'two')]
   const open = new Set()
@@ -832,7 +840,7 @@ async function randomChat(t, seed) {
     tool() { if (codex.last()?.status === 'inProgress' && !answer) codex.tool({ type: 'commandExecution', command: 'ls', status: 'completed', aggregatedOutput: 'o'.repeat(random(3) * 3000), exitCode: 0 }) },
     steer() { if (codex.last()?.status === 'inProgress' && !answer) codex.steer([text(words())]) },
     finish() { if (codex.last()?.status === 'inProgress' && !answer) codex.finish(['completed', 'interrupted'][random(2)]) },
-    elsewhere() { if (codex.last()?.status !== 'inProgress') codex.elsewhere([text(words())], words()) },
+    elsewhere() { if (codex.last()?.status !== 'inProgress') codex.elsewhere([text(words())], words(), timed()) },
     async rollback() { if (codex.last()?.status !== 'inProgress' && codex.turns.length > 1) { await codex.settled(); codex.turns.splice(-1 - random(2)) } },
     async open() {
       const phone = phones[random(2)]

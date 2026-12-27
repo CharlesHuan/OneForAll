@@ -12,7 +12,8 @@ const count = Number(process.env.SEED) ? 1 : Number(process.env.SEEDS) || 60
 it('whatever happens, the phone ends with the chat as the PC has it, and every prompt is there once', { timeout: 60_000 + count * 2_000 }, async () => {
   const failures: string[] = []
   for (let seed = first; seed < first + count && failures.length < 3; seed += 1) {
-    if (seed > first) await setUp()
+    // In every seventh chat CodeX ignores the direction in which it is read.
+    await setUp({ directions: seed % 7 !== 0 })
     const log: string[] = []
     try { await conversation(seed, log) } catch (error) { failures.push(`Seed ${seed}: ${log.join(' ')}\n${(error as Error).message}`) }
   }
@@ -113,7 +114,8 @@ async function conversation(seed: number, log: string[]) {
       app.pc.codex.silent = false
       reported = false
     },
-    elsewhere() { if (!running()) { app.pc.codex.elsewhere(input(), `Answer ${texts += 1}`); reported = false } },
+    // Another program, which stores no start time in some chats, and in others only for every second turn.
+    elsewhere() { if (!running()) { app.pc.codex.elsewhere(input(), `Answer ${texts += 1}`, [false, texts % 2 === 0][seed % 5] ?? true); reported = false } },
     rollback() { if (!running() && app.pc.codex.turns.length > 1 && chance(0.4)) { app.pc.codex.turns.splice(-1 - below(2)); reported = false } },
     // The phone.
     send() {

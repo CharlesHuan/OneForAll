@@ -4,7 +4,7 @@ type Input = { type: 'text'; text: string } | { type: 'image'; url: string }
 
 /** The scripted CodeX, see apps/host/test/codex-fixture.mjs. */
 export interface ScriptedCodex {
-  turns: Array<{ id: string; status: string; items: Array<{ live: Record<string, unknown>; disk: Record<string, unknown> }> }>
+  turns: Array<{ id: string; status: string; startedAt: number | null; items: Array<{ live: Record<string, unknown>; disk: Record<string, unknown> }> }>
   calls: Array<{ method: string; params: Record<string, unknown> }>
   silent: boolean
   lag: number
@@ -25,7 +25,7 @@ export interface ScriptedCodex {
   tool(item: Record<string, unknown>): void
   finish(status?: string, error?: unknown): void
   turn(input: Input[], answer: string): void
-  elsewhere(input: Input[], answer: string): void
+  elsewhere(input: Input[], answer: string, timed?: boolean): void
   emit(method: string, params: Record<string, unknown>): void
   settled(): Promise<void>
 }
@@ -44,7 +44,7 @@ export interface Pc {
   disconnect(): Promise<void>
 }
 
-export function createPc(options?: { timeline?: boolean; paged?: boolean; legacy?: boolean; pageTurns?: number; others?: string[] }): Promise<Pc>
+export function createPc(options?: { timeline?: boolean; paged?: boolean; legacy?: boolean; directions?: boolean; uuids?: boolean; pageTurns?: number; others?: string[] }): Promise<Pc>
 export function connectionTo(pc: () => Pc): new () => object
 export function png(bytes: number, fill?: number): string
 export function image(bytes: number, fill?: number): Input

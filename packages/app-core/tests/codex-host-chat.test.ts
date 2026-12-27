@@ -86,6 +86,50 @@ describe('order', () => {
     }
   })
 
+  // Not every version of CodeX stores when a turn began, and one could ignore the direction in which a chat is read.
+  it.each([
+    [2, 1, true], [2, 0, true], [24, 15, true], [24, 0, true], [24, 24, true],
+    [2, 1, false], [2, 0, false], [24, 15, false], [24, 0, false], [24, 24, false],
+  ])('%d rounds stand in their order on every page if only the first %d have a time (with a direction: %s)', async (rounds, timed, directions) => {
+    await setUp({ directions, uuids: true })
+    let phone = await startApp()
+    const expected: string[] = []
+    for (let round = 1; round <= rounds; round += 1) {
+      app.pc.codex.elsewhere([text(`Question ${round}`), image(72_000, round)], `Answer ${round}`, round <= timed)
+      expected.push(`Question ${round} +1`, `Answer ${round}`)
+    }
+    const look = async () => {
+      await phone.show()
+      expect(phone.seen().length).toBeGreaterThanOrEqual(Math.min(expected.length, 16))
+      for (;;) {
+        expect(phone.seen()).toEqual(expected.slice(-phone.seen().length))
+        if (!phone.get().historyHasMore) break
+        const before = phone.seen().length
+        const loading = phone.get().loadOlderHistory()
+        await settle(phone)
+        await loading
+        expect(phone.seen().length).toBeGreaterThan(before)
+      }
+      expect(phone.seen()).toEqual(expected)
+    }
+    await look()
+    // Every message has its own picture, also when it has to be read again.
+    app.pc.codex.domain.payloads.kept.clear()
+    for (const round of [1, rounds]) {
+      const loaded = phone.load(phone.row(`Question ${round}`).images![0]!)
+      await settle(phone)
+      expect(await loaded === `data:image/png;base64,${png(72_000, round)}`).toBe(true)
+    }
+    // The chat goes on, and the PC program starts again.
+    app.pc.codex.turn([text('Next')], 'Next answer')
+    await settle(phone)
+    expected.push('Next', 'Next answer')
+    expect(phone.seen()).toEqual(expected)
+    await app.pc.restart()
+    phone = await phone.startAgain()
+    await look()
+  })
+
   it.each(HOSTS)('with %s what CodeX has not stored yet stays when the app starts again, and is there once afterwards', async (_name, options) => {
     await setUp(options)
     let phone = await startApp()

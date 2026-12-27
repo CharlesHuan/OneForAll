@@ -51,6 +51,9 @@ export interface HistoryAccess {
 export const newestAgain = ({ before }: HistoryPage): HistoryPlace | undefined =>
   before && { limit: Math.min(FIRST_TURNS, before.limit), sortDirection: before.sortDirection, itemsView: before.itemsView }
 
+/** The turns of one answer in the direction of its request, and the place at which that direction goes on. */
+interface TurnPage { turns: HistoryTurn[]; place: HistoryPlace; next?: HistoryPlace }
+
 interface ItemPage { items: JsonRecord[]; next?: string; limit: number }
 
 /**
@@ -65,7 +68,8 @@ export class CodexHistoryReader {
     if (place !== undefined) return this.turns(place)
     for (const itemsView of ['full', 'notLoaded'] as const) {
       try {
-        return await this.turns({ limit: FIRST_TURNS, sortDirection: 'desc', itemsView })
+        const newest = await this.turns({ limit: FIRST_TURNS, sortDirection: 'desc', itemsView })
+        return await this.isTheEnd(newest) ? newest : await this.fromTheBeginning(itemsView)
       } catch (error) {
         if (!isUnmaterializedThreadError(error) && !isRefused(error)) throw error
         this.access.failed(`turns-${itemsView}`, error)
@@ -92,6 +96,12 @@ export class CodexHistoryReader {
   }
 
   private async turns(asked: HistoryPlace): Promise<HistoryPage> {
+    const { turns, place, next } = await this.read(asked)
+    if (place.sortDirection === 'asc') return { turns, place }
+    return { turns: turns.reverse(), place, ...(next === undefined ? {} : { before: next }) }
+  }
+
+  private async read(asked: HistoryPlace): Promise<TurnPage> {
     let page: { rows: JsonRecord[]; next?: string; place: HistoryPlace }
     try {
       page = await this.request(asked)
@@ -100,14 +110,12 @@ export class CodexHistoryReader {
       return this.largeTurn(asked)
     }
     const { rows, next, place } = page
-    if (place.sortDirection === 'desc' && place.cursor === undefined && isOldestFirst(rows)) return this.fromTheBeginning({ ...place, sortDirection: 'asc' }, rows, next)
     const { turns, size } = await this.withItems(rows, place)
-    if (place.sortDirection === 'asc') return { turns, place }
-    return { turns: turns.reverse(), place, ...(next === undefined ? {} : { before: { ...place, limit: nextLimit(place.limit, size, rows.length), cursor: next } }) }
+    return { turns, place, ...(next === undefined ? {} : { next: { ...place, limit: nextLimit(place.limit, size, rows.length), cursor: next } }) }
   }
 
   /** CodeX cannot send this turn as one message. */
-  private async largeTurn(asked: HistoryPlace): Promise<HistoryPage> {
+  private async largeTurn(asked: HistoryPlace): Promise<TurnPage> {
     const ways: Array<[HistoryPlace['itemsView'], (row: JsonRecord) => JsonRecord]> = [
       ['notLoaded', row => row],
       // An older chat has no pages of items. What the turn says is shown, else only that it is there.
@@ -118,7 +126,7 @@ export class CodexHistoryReader {
       try {
         const { rows, next, place } = await this.request({ ...asked, limit: 1, itemsView })
         const { turns } = await this.withItems(rows.map(changed), place)
-        return { turns, place, ...(next === undefined ? {} : { before: { ...asked, limit: 1, cursor: next } }) }
+        return { turns, place, ...(next === undefined ? {} : { next: { ...asked, limit: 1, cursor: next } }) }
       } catch (error) {
         if (!isTooLarge(error) && !isRefused(error)) throw error
         this.access.failed('large-turn', error)
@@ -127,14 +135,25 @@ export class CodexHistoryReader {
     throw new RpcError('CODEX_RESPONSE_TOO_LARGE', 'A turn of this CodeX chat is too large to be loaded.')
   }
 
-  /** This CodeX does not know the direction. Then the newest turns only come after the whole chat. */
-  private async fromTheBeginning(first: HistoryPlace, rows: JsonRecord[], next: string | undefined): Promise<HistoryPage> {
-    const { turns } = await this.withItems(rows, first)
-    for (let pages = 1; next !== undefined; pages += 1) {
+  /**
+   * Whether this first page has the newest turns. A CodeX that ignores the direction begins with the oldest one
+   * instead, and then that is also what comes first in the other direction.
+   */
+  private async isTheEnd({ turns, before }: HistoryPage): Promise<boolean> {
+    if (turns.length < 2 && before === undefined || isInOrder(turns)) return true
+    const { rows } = await this.request({ limit: 1, sortDirection: 'asc', itemsView: 'notLoaded' })
+    return rows[0]?.id !== turns.at(-1)?.id
+  }
+
+  /** The newest turns of such a CodeX only come after the whole chat. A cursor is only good for the direction it came with. */
+  private async fromTheBeginning(itemsView: HistoryPlace['itemsView']): Promise<HistoryPage> {
+    const turns: HistoryTurn[] = []
+    let place: HistoryPlace | undefined = { limit: FIRST_TURNS, sortDirection: 'asc', itemsView }
+    for (let pages = 0; place !== undefined; pages += 1) {
       if (pages === MAX_PAGES) throw new RpcError('PAYLOAD_TOO_LARGE', 'Codex history exceeds the page limit.')
-      const page = await this.request({ ...first, cursor: next })
-      turns.push(...(await this.withItems(page.rows, page.place)).turns)
-      next = page.next
+      const page: TurnPage = await this.read(place)
+      turns.push(...page.turns)
+      place = page.next
     }
     return { turns }
   }
@@ -251,17 +270,11 @@ function records(values: unknown): JsonRecord[] {
 
 const invalid = (what: string): RpcError => new RpcError('CODEX_INVALID_RESPONSE', `Codex App Server returned an invalid ${what}.`)
 
-/** Whether every turn of a page that should begin with the newest one is later than the turn before it. */
-function isOldestFirst(rows: readonly JsonRecord[]): boolean {
-  const steps = rows.slice(1).map((row, index) => {
-    const [earlier, later] = [rows[index]!, row]
-    // Turns of old chats have no time, but a number.
-    return normalizeTime(later.startedAt) - normalizeTime(earlier.startedAt) || numberOf(later) - numberOf(earlier)
-  })
-  return steps.length > 0 && steps.every(step => step >= 0) && steps.some(step => step > 0)
+/** Whether the times of these turns show it. A turn of an older chat may have none, and that says nothing about its place. */
+function isInOrder(turns: readonly HistoryTurn[]): boolean {
+  const times = turns.map(({ startedAt }) => normalizeTime(startedAt)).filter(time => time > 0)
+  return times.every((time, index) => index === 0 || time >= times[index - 1]!) && times[0]! < times.at(-1)!
 }
-
-const numberOf = ({ id }: JsonRecord): number => Number(/^[a-z]+-(\d+)$/.exec(string(id) ?? '')?.[1] ?? 0)
 
 /** The first message and the last answer of a turn, and that there was more. */
 function withoutSteps(turn: JsonRecord): JsonRecord {
