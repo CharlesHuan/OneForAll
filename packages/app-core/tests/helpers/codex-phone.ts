@@ -88,7 +88,7 @@ export async function startApp() {
   const phone = {
     get: useAppStore.getState,
     connect: () => useAppStore.getState().connectDevice(PC),
-    open: () => useAppStore.getState().openSession(CHAT),
+    open: (threadId = CHAT.nativeId!) => useAppStore.getState().openSession({ ...CHAT, sessionId: `codex:${threadId}`, nativeId: threadId }),
     rows: () => useAppStore.getState().messages[SESSION] ?? [],
     /** The rows as a user sees them, from top to bottom. */
     seen: () => phone.rows().map(label),

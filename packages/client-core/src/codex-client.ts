@@ -254,7 +254,12 @@ export class CodexRemoteClient {
         signal?.addEventListener('abort', onAbort, { once: true })
       }
     } catch (error) {
-      markClosed()
+      const { code } = error as { code?: unknown }
+      // Without an answer the Host may still be opening this stream, or have opened it. It must not keep it:
+      // every stream takes one of the few places of the connection until it is closed.
+      if (markClosed() && (code === 'RPC_TIMEOUT' || code === 'RPC_ABORTED')) {
+        void this.core.rpc('codex.app.stream.close', { streamId }).catch(() => undefined)
+      }
       throw error
     }
     const replayTruncated = isRecord(openResult) && openResult.replayTruncated === true
@@ -287,9 +292,17 @@ export class CodexRemoteClient {
     const transferId = createCodexTransferId()
     const totalChunks = Math.ceil(encoded.byteLength / CODEX_APP_TRANSFER_CHUNK_BYTES)
     if (signal?.aborted) throw new RemoteGatewayError('RPC_ABORTED', 'The Codex request was aborted.')
-    // Without the signal: the Host takes the transfer up in any case, and only after its answer a close cannot be too
-    // early. A request that is aborted meanwhile ends before the next step, and frees its place.
-    await this.core.rpc('codex.app.transfer.open', { transferId, totalBytes: encoded.byteLength, totalChunks })
+    // The Host takes requests up in their order: the next one finds the place free without waiting for this answer.
+    const close = () => { void this.core.rpc('codex.app.transfer.close', { transferId }).catch(() => undefined) }
+    try {
+      // Without the signal: the Host takes the transfer up in any case, and only after its answer a close cannot be
+      // too early. A request that is aborted meanwhile ends before the next step, and frees its place.
+      await this.core.rpc('codex.app.transfer.open', { transferId, totalBytes: encoded.byteLength, totalChunks })
+    } catch (error) {
+      // Only the answer has not come in time. The Host may have opened it, and has two places.
+      if ((error as { code?: unknown }).code === 'RPC_TIMEOUT') close()
+      throw error
+    }
     try {
       for (let index = 0; index < totalChunks; index += 1) {
         const start = index * CODEX_APP_TRANSFER_CHUNK_BYTES
@@ -325,7 +338,7 @@ export class CodexRemoteClient {
       }
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response)) as unknown
     } finally {
-      await this.core.rpc('codex.app.transfer.close', { transferId }).catch(() => undefined)
+      close()
     }
   }
 }

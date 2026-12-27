@@ -19,7 +19,6 @@ export async function createPc({ timeline = true, ...options } = {}) {
   // Unlike the numbers of prompts, their receipts survive a restart of the Host. Here they need no file.
   const receipts = Object.assign(new PromptReceipts('unused'), { restore: async () => {}, save: async () => {} })
   const links = new Set()
-  let connections = 0
   let controller
   const pc = {
     timeline,
@@ -30,6 +29,10 @@ export async function createPc({ timeline = true, ...options } = {}) {
     loseAfter: undefined,
     /** Called with every request of a phone before the Host takes it up. It can wait, and return a code to refuse it. */
     before: undefined,
+    /** What the PC sends arrives in order, and not before this: the line is busy. */
+    line: undefined,
+    /** How many connections phones have made. */
+    connections: 0,
     /** The Host program starts, for the second time with nothing but what CodeX has stored. */
     async start(turns = []) {
       const codex = await codexFixture({ ...options, turns })
@@ -65,7 +68,7 @@ export async function createPc({ timeline = true, ...options } = {}) {
     },
     /** One authenticated connection. Messages arrive in order, and never in the call that has sent them. */
     async dial(deviceId = 'phone') {
-      const connectionId = `connection-${++connections}`
+      const connectionId = `connection-${++pc.connections}`
       const received = new Set()
       const closed = new Set()
       let toHost
@@ -88,12 +91,15 @@ export async function createPc({ timeline = true, ...options } = {}) {
         send(message) {
           const data = encodeMessage(message)
           if (data.byteLength > MAX_SECURE_MESSAGE_BYTES) return Promise.reject(Object.assign(new Error('Message too large'), { code: 'RESPONSE_TOO_LARGE' }))
-          pc.sent.push([message.data?.frame?.method ?? message.event ?? message.type, data.byteLength])
+          pc.sent.push([message.payload.data?.frame?.method ?? message.payload.event ?? message.type, data.byteLength])
           if (pc.loseAfter !== undefined && pc.loseAfter-- <= 0) {
             pc.loseAfter = undefined
             void link.lose()
           }
-          return down = down.then(() => { if (link.open) for (const handler of [...received]) handler(data) })
+          return down = down.then(async () => {
+            await pc.line
+            if (link.open) for (const handler of [...received]) handler(data)
+          })
         },
         onMessage(handler) { toHost = handler; return () => { toHost = undefined } },
         async close() { await link.lose() },
@@ -140,7 +146,12 @@ export const connectionTo = pc => class {
   requireCodex() { this.requireCore(); return this.codex }
   proxy = { hostDescribe: async () => ({}), sessionList: async () => [], workspaceList: async () => ({ items: [], archivedSessionIds: [] }) }
   requireProxy() { return this.proxy }
-  async checkHealth() { return this.core !== undefined }
+  async checkHealth() {
+    const { core } = this
+    if (!core) return false
+    const answered = await core.rpc('harness.transport.describe', {}, undefined, { timeoutMs: 5_000 }).then(() => true, () => false)
+    return answered && this.core === core
+  }
   async refreshBackends() {}
   async getNetworkDetails() {}
   getStats() { return { mode: 'Relay', connected: this.core !== undefined } }

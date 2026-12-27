@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { strings } from '../src/locales/i18n'
 import type { ChatImage, ChatMessage } from '../src/types'
 import { image, png, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc, type Phone } from './helpers/codex-phone'
@@ -299,7 +300,7 @@ describe('opening', () => {
     expect(unhandled).not.toHaveBeenCalled()
   })
 
-  const openStreams = () => app.pc.codex.domain.timelines.timelines.get('thread-1')?.followers.size ?? 0
+  const openStreams = (threadId = 'thread-1') => app.pc.codex.domain.timelines.timelines.get(threadId)?.followers.size ?? 0
   /** The chat is read while its stream is opened. Here the PC needs longer for the first, and refuses these requests once. */
   const slowRead = (...refused: string[]) => {
     app.pc.before = async (method, params) => {
@@ -343,6 +344,59 @@ describe('opening', () => {
       expect(phone.seen()).toEqual(['Question', 'Answer'])
       expect(openStreams()).toBe(1)
     }
+  })
+
+  // A phone waits 35 s for an answer. The second attempt gets it, or one that nobody has to ask for.
+  it.each([40, 80])('a chat that the PC has read only after %d s keeps the connection, and appears by itself', async seconds => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const release = app.pc.codex.slowDisk()
+    const opened = phone.open()
+    await vi.advanceTimersByTimeAsync(seconds * 1_000)
+    if (seconds > 70) {
+      expect(await opened).toBe(false)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connected' }, selectedSession: { sessionId: SESSION }, error: strings.errors.RPC_TIMEOUT })
+    }
+    release()
+    await settle(phone)
+    expect(await opened).toBe(seconds < 70)
+    expect(phone.get()).toMatchObject({ error: undefined, busyAction: undefined, codexReadySessionId: SESSION })
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(app.pc.connections).toBe(1)
+    expect(openStreams()).toBe(1)
+  })
+
+  it('a connection on which nothing is answered any more is made again', async () => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    app.pc.before = () => app.pc.connections === 1 ? new Promise(() => {}) : Promise.resolve(undefined)
+    const opened = phone.open()
+    await vi.advanceTimersByTimeAsync(40_000)
+    await settle(phone)
+    expect(await opened).toBe(true)
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(app.pc.connections).toBe(2)
+    expect(openStreams()).toBe(1)
+  })
+
+  it('a chat that is left while the PC reads it is given up at once, and the next one opens', async () => {
+    await setUp({ others: ['thread-2'] })
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const release = app.pc.codex.slowDisk()
+    const left = phone.open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const opened = phone.open('thread-2')
+    await vi.advanceTimersByTimeAsync(39_000)
+    release()
+    await settle(phone)
+    expect([await left, await opened]).toEqual([false, true])
+    expect(phone.get()).toMatchObject({ error: undefined, codexReadySessionId: 'codex:thread-2' })
+    expect([openStreams('thread-1'), openStreams('thread-2')]).toEqual([0, 1])
+    expect(app.pc.connections).toBe(1)
   })
 
   it('a stream that was lost is opened again, also if that is refused at first', async () => {
@@ -752,6 +806,7 @@ it('a phone that may not see the workspace any more gets nothing of the chat', a
   await settle(phone)
   app.pc.codex.root = '/other'
   await app.pc.disconnect()
+  app.pc.sent.length = 0
   await phone.connect()
   const opened = phone.open()
   app.pc.codex.turn([text('Secret question')], 'Secret answer')

@@ -17,6 +17,7 @@ export { RemoteClientError, type RemoteClientErrorCode }
 interface PendingCall {
   method: string
   sentAt: number
+  bytes: number
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -82,6 +83,7 @@ export class RemoteClientCore {
       const pending: PendingCall = {
         method,
         sentAt: request.timestamp,
+        bytes: 0,
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
@@ -100,7 +102,9 @@ export class RemoteClientCore {
     // Do not await the write: timeout, abort, or close must be able to settle
     // the RPC even when the transport send itself never completes.
     try {
-      const send = this.transport.send(encodeMessage(request))
+      const data = encodeMessage(request)
+      this.pending.get(request.id)!.bytes = data.byteLength
+      const send = this.transport.send(data)
       void send.catch(error => {
         this.rejectPending(request.id, transportSendError(error))
       })
@@ -123,6 +127,11 @@ export class RemoteClientCore {
 
   getStats() {
     return this.transport.getStats()
+  }
+
+  /** The size of the requests that wait for an answer. On a slow line what is sent now arrives after them. */
+  unansweredBytes(): number {
+    return [...this.pending.values()].reduce((sum, { bytes }) => sum + bytes, 0)
   }
 
   /**

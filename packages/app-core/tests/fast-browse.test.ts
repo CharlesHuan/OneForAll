@@ -8,7 +8,7 @@ import { friendlyError } from '../src/lib/errors'
 import { foldHistory } from '../src/state/event-reducer'
 
 const { client, proxy } = vi.hoisted(() => ({
-  client: { request: vi.fn(), subscribe: vi.fn(), configureHistory: vi.fn() },
+  client: { request: vi.fn(), subscribe: vi.fn(), configureHistory: vi.fn(), checkHealth: vi.fn() },
   proxy: {
     sessionHistory: vi.fn(),
     messageFeedbackList: vi.fn(),
@@ -29,6 +29,7 @@ vi.mock('expo-haptics', () => ({ impactAsync: vi.fn(), ImpactFeedbackStyle: { Li
 vi.mock('../src/services/storage', () => ({ loadCodexPermissionPresets: async () => ({}), saveCodexPermissionPreset: vi.fn(), saveRecentWorkspaces: vi.fn() }))
 vi.mock('../src/services/remote-runtime', () => ({ AndroidRemoteRuntime: class {
   async configureHistory(value: boolean) { await client.configureHistory(value) }
+  async checkHealth() { return client.checkHealth() }
   requireCodex() { return client }
   requireProxy() { return proxy }
 } }))
@@ -574,8 +575,20 @@ describe('fast browsing without changing writer ownership', () => {
     expect(state.messages.dsh?.length).toBe(1); old.resolve()
   })
 
-  it('recovers a read timeout only once with a new abort scope', async () => {
+  it('reads a slow chat once more on a connection that still answers', async () => {
+    client.checkHealth.mockResolvedValue(true)
+    client.request.mockRejectedValue(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' }))
+    expect(await state.openSession(session('a'))).toBe(false)
+    expect(client.request.mock.calls.filter(([method]) => method === 'thread/read')).toHaveLength(2)
+    expect(client.checkHealth).toHaveBeenCalledOnce()
+    expect(state.reconnect).not.toHaveBeenCalled()
+    expect(state.connection.phase).toBe('connected')
+    expect(state.error).toBe(zhCN.errors.RPC_TIMEOUT)
+  })
+
+  it('recovers a read timeout only once with a new abort scope if the connection does not answer either', async () => {
     const a = session('a'), timeout = Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' })
+    client.checkHealth.mockResolvedValue(false)
     client.request.mockRejectedValue(timeout)
     state.reconnect = vi.fn(async () => { runtime.connectionGeneration++; runtime.sessionLoadGeneration++; runtime.sessionReadAbort?.abort(); return true })
     expect(await state.openSession(a)).toBe(false)
@@ -585,10 +598,11 @@ describe('fast browsing without changing writer ownership', () => {
 
   it('does not reopen an abandoned conversation after a delayed reconnect', async () => {
     const reconnect = deferred<boolean>(), timeout = Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' })
+    client.checkHealth.mockResolvedValue(false)
     client.request.mockRejectedValue(timeout)
     state.reconnect = vi.fn(() => reconnect.promise)
-    const old = state.openSession(session('a')); await tick()
-    expect(state.reconnect).toHaveBeenCalledOnce()
+    const old = state.openSession(session('a'))
+    await vi.waitFor(() => expect(state.reconnect).toHaveBeenCalledOnce())
     client.request.mockImplementation(async (method, args) => method === 'thread/read' ? { thread: thread(args.threadId) } : page(args.threadId))
     expect(await state.openSession(session('b'))).toBe(true)
     reconnect.resolve(true); expect(await old).toBe(false)

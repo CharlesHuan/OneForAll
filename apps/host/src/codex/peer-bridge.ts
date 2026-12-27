@@ -60,6 +60,8 @@ const {
 
 const COMPACTED_METHODS = ['dsh/sessionHistory', CODEX_TIMELINE_METHOD]
 const MAX_ACTIVE_STREAMS = MAX_ALPHA_STREAMS_PER_CONNECTION
+/** So long a phone waits for an answer. Up to 0.6.9-clean.14 it does not close a stream that opens later. */
+const PHONE_WAITS_MS = 35_000
 const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 
 /** Per-authenticated-connection state for the Codex Remote domain. */
@@ -124,6 +126,7 @@ export class CodexPeerBridge {
     }
     const pending = { threadId: params.threadId, cancelled: false }
     this.pendingOpens.set(params.streamId, pending)
+    const askedAt = Date.now()
     let replayTruncated = false
     try {
       await this.domain.useThread(params.threadId, async () => {
@@ -144,11 +147,21 @@ export class CodexPeerBridge {
         }
         const opening: OpeningStream = { threadId: params.threadId, timeline: params.timeline !== undefined, queue: [], truncated: false }
         this.openingStreams.set(params.streamId, opening)
+        /** Nobody takes what is sent to a stream that was closed meanwhile, or that opens too late. */
+        const requireWanted = () => {
+          this.requireOpen()
+          if (this.openingStreams.get(params.streamId) !== opening || Date.now() - askedAt >= PHONE_WAITS_MS) {
+            throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
+          }
+        }
         try {
           if (params.timeline !== undefined) {
             opening.follower = await this.domain.followTimeline(this.context.connectionId, params.threadId,
               codexTimelineCursorSchema.safeParse(params.timeline).data, {
-                publish: frame => this.publishFrame(params.streamId, frame),
+                publish: async frame => {
+                  if (!this.streams.has(params.streamId)) requireWanted()
+                  await this.publishFrame(params.streamId, frame)
+                },
                 compact: () => this.compactHistoryEnabled,
               })
           }
@@ -158,10 +171,7 @@ export class CodexPeerBridge {
           replayTruncated = replay.truncated
           let approvalsDelivered = false
           while (!approvalsDelivered || opening.queue.length > 0) {
-            this.requireOpen()
-            if (this.openingStreams.get(params.streamId) !== opening) {
-              throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
-            }
+            requireWanted()
             if (opening.truncated) {
               replayTruncated = true
               opening.truncated = false
@@ -189,10 +199,7 @@ export class CodexPeerBridge {
               throw error
             }
           }
-          this.requireOpen()
-          if (this.openingStreams.get(params.streamId) !== opening) {
-            throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex stream was closed while opening.')
-          }
+          requireWanted()
           if (opening.truncated) replayTruncated = true
           this.openingStreams.delete(params.streamId)
           this.streams.set(params.streamId, { threadId: params.threadId, timeline: opening.timeline, follower: opening.follower })

@@ -823,15 +823,17 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             let ready = false
             // The first frames can arrive before the chat itself has been read.
             let held: { method: string; params: unknown }[] | undefined = chat && []
+            // Whoever leaves the chat does not need this stream any more, even if the Host is still opening it.
+            const wanted = new AbortController()
+            const abandon = () => wanted.abort()
+            readAbort.signal.addEventListener('abort', abandon, { once: true })
             const subscription = client.subscribe(
               threadId,
               frame => {
                 if (held !== undefined) held.push(frame)
                 else if (current()) runtime.enqueueCodexFrame(loadGeneration, frame)
               },
-              // History reads can abort locally. An open must retain its ACK so
-              // a superseded load can close the subscription created on the Host.
-              undefined,
+              wanted.signal,
               reason => {
                 streamClosed = true
                 if (!current()) return
@@ -857,7 +859,6 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             )
             // It can be refused before the chat has been read. The error is thrown below, when both are done.
             subscription.catch(() => undefined)
-            const abandon = () => { void subscription.then(opened => opened.close()).catch(() => undefined) }
             try {
               if (!await loading) { abandon(); return }
             } catch (error) {
@@ -910,7 +911,8 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
               ...(recovering ? {} : { busyAction: undefined }),
               codexReadySessionId: session.sessionId,
               messages: closeSettledCodexApprovals(state.messages),
-              ...(recovering && state.error === zhCN.runtime.codexUnavailable ? { error: undefined } : {}),
+              ...(recovering && (state.error === zhCN.runtime.codexUnavailable || state.error === zhCN.errors.RPC_TIMEOUT)
+                ? { error: undefined } : {}),
             }))
             void runtime.refreshCodexModels(session.sessionId)
             if (chat === undefined) return
@@ -974,7 +976,13 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             if (chat === undefined && !await loading) return
             await openCodexSubscription(recovering, loading)
           }
-          await openCodexChat(false, current)
+          try {
+            await openCodexChat(false, current)
+          } catch (error) {
+            // The Host goes on reading this chat, and a later attempt finds what it has read.
+            if (runtime.sessionReadRetry && isRpcTimeoutError(error) && current()) scheduleCodexRecovery(0)
+            throw error
+          }
           return
         }
         if (isAcpManagedBackend(session.backend)) {
@@ -1251,14 +1259,19 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             set({ busyAction: undefined, error: friendlyError(error) })
             return false
           }
+          // One slow answer says nothing about the connection. While that answers
+          // it stays, with everything else that runs on it, and the chat is asked for again.
+          const alive = isRpcTimeoutError(error) && !isStreamTimeoutError(error)
+            && await runtime.connection.checkHealth().catch(() => false)
+          if (!current()) return false
           // session.history is read-only, so it is safe to recover the stale
           // path with a fresh Relay-only connection and retry exactly once.
           // Mutating Harness calls deliberately do not use this path because a
           // timeout leaves their result unknown.
-          const recovered = await get().reconnect({ forceRelay: true, restoreSession: false })
+          const recovered = alive || await get().reconnect({ forceRelay: true, restoreSession: false })
           if (runtime.sessionReadAbort !== readAbort || get().selectedDevice?.deviceId !== hostId) return false
           if (recovered) {
-            // The replaced connection owns a new abort/generation scope.
+            // Every attempt owns a new abort/generation scope.
             // Mark this bounded retry so another failed read cannot reconnect in a loop.
             runtime.sessionReadRetry = true
             try { return await get().openSession(session, options) }
