@@ -62,6 +62,27 @@ export function timelineRecords(source: TimelineTurn, context: TimelineRecordCon
   ]
 }
 
+/**
+ * What a turn says, record by record, without ids and times, because CodeX numbers items again when it reads
+ * them from the disk. Everything but the messages is a step.
+ */
+export function saidIn(records: readonly CodexTimelineRecord[]): Array<{ text: string; step: boolean }> {
+  return records.flatMap(({ event: { type, data }, view }) => {
+    const message = record(data.message)
+    const callId = string(data.callId) ?? string(record(message.source).callId)
+    // The task list is never stored.
+    if (type.startsWith('turn/') || callId?.endsWith(`:${TASK_LIST}`)) return []
+    const content = array(message.content ?? data.content).map(block => ({ ...record(block), toolCallId: undefined }))
+    const rest = string(record(data.complete ?? data.remoteDetail).detailId) ?? ''
+    if (type === 'user/message') return [{ text: JSON.stringify([type, content, rest]), step: false }]
+    if (type === 'tool/call') return [{ text: JSON.stringify([type, data.name, data.arguments]), step: true }]
+    if (type === 'tool/result') return [{ text: JSON.stringify([type, content, view, data.exitCode, rest]), step: true }]
+    // This can still grow, so it has no end mark. Pictures of tools are shown with the last answer.
+    const { type: kind, text } = record(content[0])
+    return [{ text: `${String(kind)}:${String(text)}${rest}`, step: kind !== 'text' }]
+  })
+}
+
 function taskListEvents(item: JsonRecord): ProjectedNativeEvent[] {
   const callId = string(item.id)!
   const content = [{ type: 'text', text: item.text }]

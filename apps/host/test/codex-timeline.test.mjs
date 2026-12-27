@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { PromptReceipts } from '../src/prompt-receipts.ts'
 import {
   applyCodexTimelineUpdate, codexTimelineCursor, createCodexTimelineJoiner, prependCodexTimelinePage,
@@ -413,6 +414,122 @@ test('a turn whose end is not reported does not run for ever', async t => {
   assert.equal(phone.other.some(frame => frame.method === 'thread/status/changed'), false)
 })
 
+const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+const idle = codex => codex.emit('thread/status/changed', { status: { type: 'idle' } })
+
+test('what CodeX has stored counts once it had the time to write, and not before', async t => {
+  const codex = await codexFixture()
+  t.after(() => codex.close())
+  codex.domain.timelines.settleMs = 25
+  const phone = timelinePhone(codex)
+  await phone.open()
+  // Only the first half of the answer and the idle thread are reported. The disk has all of it.
+  codex.begin([text('Tell me')])
+  const answer = codex.answer()
+  answer.more('first')
+  await phone.take()
+  codex.silent = true
+  answer.more(' and remaining')
+  answer.done()
+  codex.finish()
+  codex.silent = false
+  idle(codex)
+  await wait(80)
+  await phone.take()
+  assert.deepEqual(spoken(phone.view), ['Tell me', 'first and remaining'])
+  assert.equal(phone.view.activeTurnId, null)
+  assert.equal(phone.view.turns[0].records.some(({ event }) => event.data.streaming), false)
+
+  // A finished turn is stored with another text. The number of messages is the same.
+  codex.turn([text('And now')], 'As reported')
+  await phone.take()
+  codex.last().items[1].disk.text = 'As stored'
+  await wait(30)
+  await phone.call('dsh/timeline')
+  assert.deepEqual(spoken(await phone.take()).slice(-2), ['And now', 'As stored'])
+
+  // CodeX is still writing: what was reported is ahead, and is compared again without another request.
+  codex.domain.timelines.settleMs = 60
+  codex.turn([text('Quick')], 'All of the answer')
+  codex.last().items[1].disk.text = 'All of'
+  await phone.call('dsh/timeline')
+  assert.deepEqual(spoken(await phone.take()).slice(-2), ['Quick', 'All of the answer'])
+  codex.last().items[1].disk.text = 'All of the answer, and a source'
+  await wait(100)
+  assert.deepEqual(spoken(await phone.take()).slice(-2), ['Quick', 'All of the answer, and a source'])
+})
+
+test('a turn that already runs when the PC program starts goes on, and ends', async t => {
+  const codex = await codexFixture()
+  t.after(() => codex.close())
+  codex.begin([text('Count')])
+  const call = { type: 'commandExecution', command: 'count', aggregatedOutput: '3', exitCode: 0 }
+  codex.tool({ ...call, status: 'inProgress' })
+  const tool = codex.last().items[1]
+  const answer = codex.answer()
+  answer.more('a')
+  answer.store()
+  await codex.settled()
+  codex.domain.timelines.clear()
+  codex.domain.timelines.settleMs = 25
+  const phone = timelinePhone(codex)
+  await phone.open()
+  assert.equal(phone.view.activeTurnId, 'turn-1')
+  assert.deepEqual(spoken(phone.view), ['Count', 'a'])
+  answer.more('b')
+  answer.more('c')
+  Object.assign(tool.live, { status: 'completed' })
+  codex.emit('item/completed', { turnId: 'turn-1', item: tool.live })
+  codex.steer([text('Count')])
+  await phone.take()
+  // It goes on where the disk had ended. Each step stays one step, and an equal message is another one.
+  assert.deepEqual(spoken(phone.view), ['Count', 'abc', 'Count'])
+  assert.equal(phone.view.activeTurnId, 'turn-1')
+  assert.deepEqual(phone.view.turns[0].records.map(({ event }) => event.type),
+    ['turn/start', 'user/message', 'tool/call', 'tool/result', 'assistant/message', 'user/message'])
+  // The rest is not reported, and neither is the end of the turn.
+  Object.assign(tool.disk, { status: 'completed' })
+  codex.silent = true
+  answer.more('d')
+  answer.done()
+  codex.finish()
+  codex.silent = false
+  idle(codex)
+  await wait(80)
+  await phone.take()
+  assert.deepEqual(spoken(phone.view), ['Count', 'abcd', 'Count'])
+  assert.equal(phone.view.activeTurnId, null)
+  assert.deepEqual(phone.view.turns, (await fresh(codex)).turns)
+})
+
+test('a turn that ends while the chat is read for the first time has ended', async t => {
+  for (const reported of ['its end', 'only the idle thread']) {
+    const codex = await codexFixture()
+    t.after(() => codex.close())
+    codex.begin([text('Quick')])
+    const answer = codex.answer()
+    answer.more('a')
+    answer.store()
+    await codex.settled()
+    codex.domain.timelines.clear()
+    const release = codex.slowDisk()
+    const phone = timelinePhone(codex)
+    const opened = phone.open()
+    while (!codex.calls.some(call => call.method === 'thread/turns/list')) await setImmediate()
+    // What is on its way from the disk says that the turn still runs.
+    codex.silent = reported !== 'its end'
+    answer.more('b')
+    answer.done()
+    codex.finish()
+    if (codex.silent) { codex.silent = false; idle(codex) }
+    release()
+    await opened
+    await phone.take()
+    assert.deepEqual(spoken(phone.view), ['Quick', 'ab'], reported)
+    assert.equal(phone.view.activeTurnId, null, reported)
+  }
+})
+
 test('a phone that saves data gets short tool texts and complete messages', async t => {
   const codex = await codexFixture()
   t.after(() => codex.close())
@@ -439,7 +556,10 @@ async function randomChat(t, seed) {
   let state = seed
   const random = limit => { state = (state * 48271) % 2147483647; return state % limit }
   let codex = await codexFixture()
-  Object.assign(codex.domain.timelines, { settleMs: 0, updateIntervalMs: random(2) * 3 })
+  // In every third chat nothing is lost, and the phone always shows what was reported, however slow the disk is.
+  const calm = seed % 3 === 0
+  const settleMs = calm ? 1000 : random(2) * 4
+  Object.assign(codex.domain.timelines, { settleMs, updateIntervalMs: random(2) * 3 })
   const words = () => ['Go on', 'Yes', 'Again', `Text ${random(1000)}`][random(4)]
   let answer
   let phones = [timelinePhone(codex, 'one'), timelinePhone(codex, 'two', 'two')]
@@ -449,15 +569,34 @@ async function randomChat(t, seed) {
     begin() { if (!answer && codex.last()?.status !== 'inProgress') codex.begin([text(words()), ...random(3) ? [] : [image(72_000, random(5))]]) },
     answer() { if (codex.last()?.status === 'inProgress') answer ??= codex.answer() },
     more() { answer?.more(`${words()} `) },
+    store() { if (random(2)) answer?.store() },
     done() { answer?.done(); answer = undefined },
     tool() { if (codex.last()?.status === 'inProgress' && !answer) codex.tool({ type: 'commandExecution', command: 'ls', status: 'completed', aggregatedOutput: 'o'.repeat(random(3) * 3000), exitCode: 0 }) },
     steer() { if (codex.last()?.status === 'inProgress' && !answer) codex.steer([text(words())]) },
     finish() { if (codex.last()?.status === 'inProgress' && !answer) codex.finish(['completed', 'interrupted'][random(2)]) },
     elsewhere() { if (codex.last()?.status !== 'inProgress') codex.elsewhere([text(words())], words()) },
     async rollback() { if (codex.last()?.status !== 'inProgress' && codex.turns.length > 1) { await codex.settled(); codex.turns.splice(-1 - random(2)) } },
-    async open() { const phone = phones[random(2)]; if (!open.has(phone)) { open.add(phone); await phone.open() } },
+    async open() {
+      const phone = phones[random(2)]
+      if (open.has(phone)) return
+      open.add(phone)
+      const opened = phone.open()
+      // CodeX goes on while the disk is read.
+      for (let left = random(4); left > 0; left -= 1) {
+        const name = ['begin', 'answer', 'more', 'store', 'done', 'finish'][random(6)]
+        log.push(`(${name})`)
+        steps[name]()
+        await setImmediate()
+      }
+      await opened
+    },
     async close() { const phone = phones[random(2)]; if (open.delete(phone)) await phone.close() },
-    async take() { for (const phone of open) await phone.take() },
+    async take() {
+      for (const phone of open) {
+        await phone.take()
+        if (calm) assert.deepEqual(spoken(phone.view), said('live').slice(-spoken(phone.view).length), `seed ${seed}: ${log.join(' ')}`)
+      }
+    },
     async older() { for (const phone of open) { await phone.take(); if (phone.view.hasMore) await phone.older() } },
     async refresh() { for (const phone of open) await phone.call('dsh/timeline') },
     async restart() {
@@ -466,12 +605,23 @@ async function randomChat(t, seed) {
       const { turns } = codex
       await codex.close()
       codex = await codexFixture({ turns })
-      codex.domain.timelines.settleMs = 0
+      codex.domain.timelines.settleMs = settleMs
       phones = phones.map((phone, index) => Object.assign(timelinePhone(codex, `after-${index}`, `${index}`), { view: phone.view }))
       open.clear()
     },
+    // The PC program starts again while CodeX works, or misses what CodeX reports.
+    async forget() {
+      if (random(3)) return
+      for (const phone of open) await phone.close()
+      open.clear()
+      codex.domain.timelines.clear()
+    },
+    silence() { codex.silent = random(3) === 0 },
+    lag() { codex.lag = random(4) },
   }
-  const names = Object.keys(steps)
+  const said = form => codex.turns.flatMap(turn => turn.items.filter(item => item[form].type !== 'commandExecution')
+    .map(item => item[form].text ?? item[form].content[0].text))
+  const names = Object.keys(steps).filter(name => !calm || !['elsewhere', 'rollback', 'forget', 'silence'].includes(name))
   for (let step = 0; step < 120; step += 1) {
     const name = [...names, 'more', 'more', 'answer', 'begin', 'finish', 'done'][random(names.length + 6)]
     log.push(name)
@@ -479,9 +629,11 @@ async function randomChat(t, seed) {
   }
   answer?.done()
   if (codex.last()?.status === 'inProgress') codex.finish()
+  codex.silent = false
+  idle(codex)
   await codex.settled()
-  const expected = codex.turns.flatMap(turn => turn.items.filter(item => item.disk.type !== 'commandExecution')
-    .map(item => item.disk.text ?? item.disk.content[0].text))
+  if (!calm) await wait(settleMs + 2)
+  const expected = said('disk')
   for (const phone of phones) {
     if (!open.has(phone)) await phone.open()
     await phone.call('dsh/timeline')
@@ -489,7 +641,7 @@ async function randomChat(t, seed) {
     await phone.all()
     assert.deepEqual(spoken(phone.view), expected, `seed ${seed}: ${log.join(' ')}`)
     assert.deepEqual(ids(phone.view), [...new Set(ids(phone.view))], `seed ${seed}: ${log.join(' ')}`)
-    assert.equal(phone.view.activeTurnId, null)
+    assert.equal(phone.view.activeTurnId, null, `seed ${seed}: ${log.join(' ')}`)
   }
   assert.deepEqual(phones[0].view.turns, phones[1].view.turns)
   await codex.close()

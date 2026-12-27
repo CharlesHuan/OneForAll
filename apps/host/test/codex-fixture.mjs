@@ -37,7 +37,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
     id: threadId, cwd: ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
     status: !loaded ? { type: 'notLoaded' } : running() ? { type: 'active', activeFlags: [] } : { type: 'idle' },
   })
-  const emit = (method, params) => app.inbound({ kind: 'notification', method, params: structuredClone({ threadId, ...params }) })
+  const emit = (method, params) => { if (!fixture.silent) app.inbound({ kind: 'notification', method, params: structuredClone({ threadId, ...params }) }) }
   const app = {
     ready: false,
     inbound: () => {},
@@ -60,6 +60,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
           if (!paged) break
           const data = structuredClone(turns.map(stored))
           await read
+          for (let turn = 0; turn < fixture.lag; turn += 1) await setImmediate()
           return { data }
         }
         case 'thread/items/list': if (paged) return { data: stored(turns.find(turn => turn.id === params.turnId)).items.map(item => ({ item })) }; break
@@ -88,6 +89,10 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
     turns, calls, logs, app, last,
     /** The workspace that phones may see. Another one takes the chat away from them. */
     root: ROOT,
+    /** Codex goes on, but its notifications are lost. */
+    silent: false,
+    /** For so many rounds of the event loop an answer from the disk is on its way. */
+    lag: 0,
     /** A user starts a turn: turn/started and the message with everything it contains. */
     begin(input) {
       start()
@@ -100,7 +105,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
       report(item, 'item/started')
       report(item)
     },
-    /** An answer that is still being written. The disk has it when it is complete. */
+    /** An answer that is still being written. The disk has it when it is complete, or what is stored of it before. */
     answer() {
       const item = append({ type: 'agentMessage', text: '' })
       report(item, 'item/started')
@@ -109,8 +114,9 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
           item.live.text += delta
           emit('item/agentMessage/delta', { turnId: last().id, itemId: item.live.id, delta })
         },
+        store() { item.disk.text = item.live.text },
         done() {
-          item.disk.text = item.live.text
+          this.store()
           report(item)
         },
       }

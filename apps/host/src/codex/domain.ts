@@ -1336,7 +1336,6 @@ export class CodexRemoteDomain {
       method: rawFrame.method,
       params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
     }
-    this.timelines.observe(threadId, complete, receivedAt)
     const frame = fitCodexFrame(complete)
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
@@ -1925,6 +1924,14 @@ export class CodexRemoteDomain {
     if (this.closed || this.appServer !== appServer) return
     const receivedAt = Date.now()
     const explicitThreadId = extractThreadId(message.params)
+    if (message.kind === 'notification' && explicitThreadId !== undefined && this.available) {
+      // Not in the queue below: what is read from CodeX afterwards must not be compared with an earlier state.
+      try {
+        this.timelines.observe(explicitThreadId, { method: message.method, params: sanitizeCodexInboundParams(message.method, message.params) }, receivedAt)
+      } catch (error) {
+        this.logger.warn('Codex timeline update failed', { code: errorCode(error) })
+      }
+    }
     const pendingToken = message.kind === 'request' && explicitThreadId !== undefined
       ? { id: message.id, threadId: explicitThreadId }
       : undefined
@@ -2164,10 +2171,9 @@ export class CodexRemoteDomain {
       items: [],
     }
     this.logger.warn('Codex turn silence watchdog fired', { code: 'remote_turn_silence' })
-    await this.publishToThread(threadId, {
-      method: 'turn/completed',
-      params: { threadId, turn },
-    })
+    const frame = { method: 'turn/completed', params: { threadId, turn } }
+    this.timelines.observe(threadId, frame, Date.now())
+    await this.publishToThread(threadId, frame)
   }
 
   private requireAppServer(): CodexAppServerLike {

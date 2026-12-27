@@ -7,10 +7,11 @@ import type {
   CodexTimelineUpdate,
 } from '@dsh-remote/protocol'
 import { RpcError } from '../safe-error.js'
-import { reduceLiveTurn, type LiveItem, type LiveTurn } from './live-turn.js'
+import { OPEN, reduceLiveTurn, STORED, storedLiveTurn, type LiveItem, type LiveTurn } from './live-turn.js'
 import type { CodexPayloadStore } from './payload-store.js'
 import { CodexTimelineFollower, sizeOfChange, sizeOfRecord, type CodexFrame, type FollowerOptions } from './timeline-follower.js'
-import { timelineRecords, type TimelineTurn } from './timeline-records.js'
+import { saidIn, timelineRecords, type TimelineTurn } from './timeline-records.js'
+import { turnEndReason } from './turn-end-reason.js'
 import { array, isRecord, normalizeTime, record, string, type JsonRecord } from './virtual-values.js'
 
 type Size = { messages: number; bytes: number }
@@ -26,11 +27,16 @@ const MAX_EXPECTED_PROMPTS = 16
 
 interface Turn {
   readonly id: string
-  /** The turn as it was reported live from its beginning. It wins over the stored form, which has other item ids. */
+  /** The turn as it was reported. A running turn that was read from the disk is continued from there. */
   live?: LiveTurn
-  /** The stored form until it is projected, and what it looked like. */
+  /** What was read, if the turn was already running then. The disk alone counts until something is reported. */
+  adopted?: LiveTurn
+  /** The stored form until it is projected, and what it looked like when it was last compared. */
   source?: TimelineTurn
   fingerprint?: string
+  /** The end was noticed, by the disk or only by the state of the thread, but has not been reported yet. */
+  ending?: { since: number; stored: boolean; timer: ReturnType<typeof setTimeout> }
+  /** When the end was reported or noticed. */
   endedAt?: number
   running: boolean
   records: readonly CodexTimelineRecord[]
@@ -111,7 +117,7 @@ export class CodexTimelines {
     for (const message of messages.slice(numbers.length)) {
       const opener = numbers.length === 0
       const text = messageText(message.content)
-      const claimed = this.expected.get(threadId)?.find(prompt =>
+      const claimed = message[STORED] ? undefined : this.expected.get(threadId)?.find(prompt =>
         prompt.opener === opener && (prompt.turnId ?? turnId) === turnId && prompt.text === text)
       numbers.push(claimed?.promptId)
       this.forgetPrompt(threadId, claimed)
@@ -146,7 +152,7 @@ export class CodexTimeline {
   private loaded = false
   private readonly changed = new Set<Turn>()
   private readonly followers = new Set<CodexTimelineFollower>()
-  private missedEnd?: ReturnType<typeof setTimeout>
+  private again?: ReturnType<typeof setTimeout>
   private read?: () => Promise<JsonRecord>
   private reading?: Promise<void>
   private nextReading?: Promise<void>
@@ -154,36 +160,44 @@ export class CodexTimeline {
   constructor(private readonly threadId: string, private readonly owner: CodexTimelines) {}
 
   inUse(): boolean {
-    return this.followers.size > 0 || this.reading !== undefined || this.turns.some(turn => turn.live?.running === true)
+    return this.followers.size > 0 || this.reading !== undefined || this.turns.some(turn => turn.live?.running === true && turn.adopted === undefined)
   }
 
   observe(method: string, params: JsonRecord, receivedAt: number): void {
-    if (method === 'thread/closed') return this.endMissed('interrupted')
-    if (method === 'thread/status/changed') {
-      const type = string(record(params.status).type)
-      if (type === 'active') clearTimeout(this.missedEnd)
-      else if (type !== undefined) this.endSoon(type === 'systemError' ? 'failed' : 'completed')
+    if (method === 'thread/closed' || method === 'thread/status/changed') {
+      const state = method === 'thread/closed' ? 'closed' : string(record(params.status).type)
+      for (const turn of this.turns) {
+        if (state === 'closed') this.end(turn, 'interrupted')
+        else if (state !== 'active') this.endSoon(turn, state === 'systemError' ? 'failed' : 'completed')
+        else if (turn.ending?.stored === false) this.goesOn(turn)
+      }
+      // What is being read can be older than this.
+      if (this.reading !== undefined) this.refreshInBackground()
       return
     }
     const turnId = string(params.turnId) ?? string(record(params.turn).id)
     if (turnId === undefined) return
     let turn = this.turns.findLast(({ id }) => id === turnId)
-    if (method === 'turn/started' || method === 'turn/completed') clearTimeout(this.missedEnd)
-    if (method === 'turn/started' && turn?.live === undefined && !turn?.records.some(isAnswer)) {
+    if (method === 'turn/started') {
       // CodeX runs one turn at a time.
-      this.endMissed('completed')
-      if (turn === undefined) this.turns.push(turn = emptyTurn(turnId))
-      turn.live = { id: turnId, turn: {}, items: [], running: true }
+      for (const other of this.turns) if (other !== turn) this.end(other, 'completed')
+      if (turn === undefined) this.turns.push(turn = { ...emptyTurn(turnId), live: { id: turnId, turn: {}, items: [], running: true } })
     }
     if (turn?.live === undefined) {
-      // Its beginning was not reported here, so only the disk has all of it.
-      if ((turn === undefined || method === 'turn/completed' || method === 'item/completed') && this.followers.size > 0) this.refreshInBackground()
+      // Only the disk has this turn, and what is being read can be older than this.
+      if ((turn === undefined || method === 'turn/completed' || method === 'item/completed')
+        && (this.followers.size > 0 || this.reading !== undefined)) this.refreshInBackground()
       return
     }
     const live = reduceLiveTurn(turn.live, method, this.owner.payloads.withoutPictures(this.threadId, turnId, params) as JsonRecord, receivedAt)
     if (live === turn.live) return
     turn.live = live
-    if (method === 'turn/completed') turn.endedAt = Date.now()
+    if (method === 'turn/completed') {
+      this.goesOn(turn)
+      turn.endedAt = Date.now()
+      // Then something was not reported, or the turn was stopped.
+      if (turn.adopted !== undefined || live.items.some(item => item[OPEN])) this.lookAgain()
+    }
     this.owner.claimPrompts(this.threadId, turnId, live.items)
     this.touch(turnId, method === 'turn/started' || method === 'turn/completed' || method === 'item/started')
   }
@@ -243,7 +257,8 @@ export class CodexTimeline {
   }
 
   close(): void {
-    clearTimeout(this.missedEnd)
+    for (const turn of this.turns) this.goesOn(turn)
+    clearTimeout(this.again)
     for (const follower of this.followers) follower.close()
   }
 
@@ -292,23 +307,38 @@ export class CodexTimeline {
     return { epoch: this.epoch, base: revision, revision: this.revision, activeTurnId: this.activeTurnId(), changes }
   }
 
-  /** The running turn has ended elsewhere already. Its own end is probably still on the way and says more. */
-  private endSoon(status: string): void {
-    clearTimeout(this.missedEnd)
-    this.missedEnd = setTimeout(() => this.endMissed(status), this.owner.settleMs)
-    this.missedEnd.unref?.()
+  /** Some turns end without a notification. But probably it is still on the way, and it says more. */
+  private endSoon(turn: Turn, status: string, stored = false): void {
+    if (turn.live?.running !== true) return
+    if (turn.ending !== undefined) {
+      turn.ending.stored ||= stored
+      return
+    }
+    const timer = setTimeout(() => this.end(turn, status), this.owner.settleMs)
+    timer.unref?.()
+    turn.ending = { since: Date.now(), stored, timer }
   }
 
-  /** Some turns end without a notification, for example when their thread is closed. */
-  private endMissed(status: string): void {
-    clearTimeout(this.missedEnd)
-    for (const turn of this.turns) {
-      if (turn.live?.running !== true) continue
-      turn.endedAt = Date.now()
-      turn.live = { ...turn.live, running: false, turn: { completedAt: turn.endedAt, ...turn.live.turn, status } }
-      this.touch(turn.id, true)
-      if (this.followers.size > 0) this.refreshInBackground()
-    }
+  private goesOn(turn: Turn): void {
+    clearTimeout(turn.ending?.timer)
+    turn.ending = undefined
+  }
+
+  private end(turn: Turn, status: string): void {
+    const endedAt = turn.ending?.since ?? Date.now()
+    this.goesOn(turn)
+    if (turn.live?.running !== true) return
+    turn.endedAt = endedAt
+    turn.live = { ...turn.live, running: false, turn: { completedAt: endedAt, ...turn.live.turn, status } }
+    this.touch(turn.id, true)
+    if (this.followers.size > 0) this.refreshInBackground()
+  }
+
+  /** CodeX may not have written everything yet. An open chat is compared with the disk once more when it had the time. */
+  private lookAgain(): void {
+    clearTimeout(this.again)
+    this.again = setTimeout(() => { if (this.followers.size > 0) this.refreshInBackground() }, this.owner.settleMs)
+    this.again.unref?.()
   }
 
   private refreshInBackground(read?: () => Promise<JsonRecord>): void {
@@ -316,6 +346,7 @@ export class CodexTimeline {
   }
 
   private applyStored(thread: JsonRecord, readAt: number): void {
+    this.project()
     const before = this.turns.map(({ id }) => id)
     const known = new Map(this.turns.map(turn => [turn.id, turn]))
     this.createdAt = normalizeTime(thread.createdAt)
@@ -324,20 +355,16 @@ export class CodexTimeline {
       const id = string(raw.id) ?? `turn-${index}`
       const turn = known.get(id) ?? emptyTurn(id)
       known.delete(id)
-      if (turn.live?.running && !isRunning(raw)) this.endSoon(string(raw.status) ?? 'completed')
-      if (turn.live !== undefined && keepsLive(turn.live, raw)) return turn
-      const source: TimelineTurn = {
+      this.applyStoredTurn(turn, {
         id, turn: rest, running: isRunning(raw),
         items: this.owner.payloads.withoutPictures(this.threadId, id, items ?? []) as LiveItem[],
-      }
-      const fingerprint = createHash('sha256').update(JSON.stringify([source, this.owner.promptIds(this.threadId, id), this.createdAt])).digest('base64')
-      if (turn.live === undefined && turn.fingerprint === fingerprint) return turn
-      Object.assign(turn, { live: undefined, source, fingerprint })
-      this.changed.add(turn)
+      }, readAt)
       return turn
     })
     // CodeX may not have stored the last turn yet. Any other that is missing was taken back.
-    const unstored = [...known.values()].filter(({ live, endedAt = 0 }) => live?.running || endedAt + this.owner.settleMs > readAt)
+    const unstored = [...known.values()].filter(({ live, adopted, endedAt }) =>
+      adopted === undefined && live !== undefined && (live.running || this.mayBeUnwritten(endedAt, readAt)))
+    if (unstored.some(({ live }) => !live!.running)) this.lookAgain()
     this.turns = [...stored, ...unstored]
     this.loaded = true
     this.project()
@@ -350,19 +377,62 @@ export class CodexTimeline {
     for (const follower of this.followers) follower.changed(true)
   }
 
+  /** While CodeX writes, what was reported is ahead of the disk. When it had the time for it, the disk counts. */
+  private applyStoredTurn(turn: Turn, source: TimelineTurn, readAt: number): void {
+    const fingerprint = createHash('sha256').update(JSON.stringify([source, this.owner.promptIds(this.threadId, turn.id), this.createdAt])).digest('base64')
+    if (turn.fingerprint === fingerprint) return
+    const { live } = turn
+    if (live !== undefined && live !== turn.adopted) {
+      if (!source.running) this.endSoon(turn, string(source.turn.status) ?? 'completed', true)
+      const reported = saidIn(turn.records)
+      const stored = saidIn(this.recordsOf(turn, source))
+      const [allReported, allStored] = [includes(stored, reported), includes(reported, stored)]
+      if (live.running || source.running || this.mayBeUnwritten(turn.endedAt, readAt)) {
+        // Only what was missed is taken from the disk now.
+        if (!allReported || allStored) {
+          if (!live.running && this.mayBeUnwritten(turn.endedAt, readAt) && !(allReported && allStored)) this.lookAgain()
+          return
+        }
+      } else if (allStored && sameMessages(stored, reported) && sameEnd(live.turn, source.turn)) {
+        // Not every version of CodeX stores all steps, and the ids need not change.
+        turn.fingerprint = fingerprint
+        return
+      }
+    }
+    turn.fingerprint = fingerprint
+    turn.adopted = undefined
+    if (source.running) {
+      const read = storedLiveTurn(source.id, source.turn, source.items)
+      // An end that was reported stays.
+      turn.live = live?.running === false ? { ...live, items: read.items, storedIds: read.storedIds } : turn.adopted = read
+    } else {
+      turn.live = undefined
+      turn.source = source
+    }
+    this.changed.add(turn)
+  }
+
+  private mayBeUnwritten(endedAt: number | undefined, readAt: number): boolean {
+    return endedAt !== undefined && readAt < endedAt + this.owner.settleMs
+  }
+
+  private recordsOf(turn: Turn, source: TimelineTurn): CodexTimelineRecord[] {
+    return timelineRecords(source, {
+      threadId: this.threadId,
+      createdAt: this.createdAt,
+      promptIds: this.owner.promptIds(this.threadId, turn.id),
+      cache: turn.cache,
+      keep: (id, value, size) => this.owner.payloads.keep(this.threadId, turn.id, id, value, size),
+    })
+  }
+
   /** Projects the turns that have changed and numbers the change. */
   private project(): void {
     const revision = this.revision + 1
     for (const turn of this.changed) {
       const source = turn.live ?? turn.source
       if (source === undefined) continue
-      const records = timelineRecords(source, {
-        threadId: this.threadId,
-        createdAt: this.createdAt,
-        promptIds: this.owner.promptIds(this.threadId, turn.id),
-        cache: turn.cache,
-        keep: (id, value, size) => this.owner.payloads.keep(this.threadId, turn.id, id, value, size),
-      }).map((value, at) => {
+      const records = this.recordsOf(turn, source).map((value, at) => {
         const old = turn.records[at]
         return old !== undefined && old !== value && JSON.stringify(old) === JSON.stringify(value) ? old : value
       })
@@ -403,15 +473,25 @@ function emptyTurn(id: string): Turn {
   return { id, running: false, records: [], marks: [], revision: 0, cache: new WeakMap() }
 }
 
-const isAnswer = ({ event }: CodexTimelineRecord): boolean => event.type !== 'turn/start' && event.type !== 'user/message'
 const isRunning = (turn: JsonRecord): boolean => turn.status === 'inProgress' || turn.status === 'running'
 
-/** The live form is the better one, unless it turns out in the end that messages were missed. */
-function keepsLive(live: LiveTurn, stored: JsonRecord): boolean {
-  if (live.running) return true
-  const messages = (items: readonly unknown[]) => items.filter(item => ['userMessage', 'agentMessage'].includes(String(record(item).type))).length
-  return messages(live.items) >= messages(array(stored.items))
+type Said = ReturnType<typeof saidIn>
+
+/** Whether everything in the part is also said in the whole, in this order. There a text can be longer. */
+function includes(whole: Said, part: Said): boolean {
+  let at = 0
+  return part.every(({ text }) => {
+    while (at < whole.length) if (whole[at++]!.text.startsWith(text)) return true
+    return false
+  })
 }
+
+function sameMessages(left: Said, right: Said): boolean {
+  const messages = (said: Said) => JSON.stringify(said.filter(({ step }) => !step))
+  return messages(left) === messages(right)
+}
+
+const sameEnd = (left: JsonRecord, right: JsonRecord): boolean => JSON.stringify(turnEndReason(left)) === JSON.stringify(turnEndReason(right))
 
 function messageText(content: unknown): string {
   return array(content).flatMap(part => string(record(part).text) ?? []).join('\n').trim()
