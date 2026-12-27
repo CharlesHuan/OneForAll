@@ -178,7 +178,7 @@ test('a notification that is too large loses picture bytes, never the words of a
   const said = fitCodexFrame({ method: 'item/completed', params: { threadId: THREAD, turnId: 'turn-1', item: { id: 'a', type: 'agentMessage', text: words } } }).params
   assert.equal(said.turnId, 'turn-1')
   assert.ok(said.item.text.startsWith(words.slice(0, 256 * 1024)))
-  assert.match(said.item.text, /\[Shortened for live delivery\. The history has the complete text\.\]$/)
+  assert.match(said.item.text, /\[Shortened for live delivery\.\]$/)
   const quoted = `data:${'text/plain,'.repeat(30_000)}`
   const generated = png(3_000_000)
   for (const item of [
@@ -208,7 +208,7 @@ test('a notification that is too large loses picture bytes, never the words of a
   assert.deepEqual(fitCodexFrame(nested).params, { threadId: THREAD, a: { b: { c: {} } }, list: [] })
   assert.equal(isOversizedCodexFrame(fitCodexFrame(nested)), false)
 
-  // The history has the complete text of what was shortened live.
+  // Up to the limit of one message the history has the complete text of what was shortened live.
   const codex = await codexFixture()
   t.after(() => codex.close())
   const { peer, frames } = codex.connect()

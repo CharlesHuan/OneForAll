@@ -2743,6 +2743,19 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     codexImageReads.clear()
     expect(await open()(known, signal)).toBe(expectedUri)
     expect(pictureReads()).toHaveLength(2)
+    // A picture of another chat is neither read nor checked with the access of this one, also after its own chat has shown it.
+    const sibling: RemoteSession = { ...codexSession, sessionId: 'codex:sibling', nativeId: 'sibling' }
+    useAppStore.setState({ selectedSession: sibling, sessions: [codexSession, sibling] })
+    codex.request.mockClear()
+    const siblings = sessionChatImageLoader(sibling)
+    for (let view = 0; view < 2; view += 1) expect(await siblings({ ...known, sessionId: 'codex:sibling' }, signal)).toBe(expectedUri)
+    expect(codex.request.mock.calls.map(([method, params]: any[]) => [method, params.threadId])).toEqual([['dsh/sessionAttachment', 'sibling'], ['thread/read', 'sibling']])
+    codex.request.mockClear()
+    const own = open()
+    for (let view = 0; view < 2; view += 1) {
+      await expect(own({ ...known, sessionId: 'codex:sibling' }, signal)).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+    }
+    expect(codex.request).not.toHaveBeenCalled()
     // An earlier Host numbers pictures by item. After a rollback the same id belongs to another picture of the same size.
     const numbered = { attachmentId: 'codex-image:0a1b2c3d:0', mediaType: 'image/png', bytes: 68, width: 1, height: 1 }
     codex.request.mockClear()

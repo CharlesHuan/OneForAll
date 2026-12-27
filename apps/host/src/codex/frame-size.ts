@@ -8,7 +8,7 @@ const MAX_STREAM_ID_PROBE = 'x'.repeat(128)
 const VISIBLE_TEXT = 256 * 1024
 const SHORT_TEXT = 16 * 1024
 const IDENTITY_TEXT = 1024
-const SHORTENED = '\n[Shortened for live delivery. The history has the complete text.]'
+const SHORTENED = '\n[Shortened for live delivery.]'
 
 export function isOversizedCodexFrame(frame: CodexFrame): boolean {
   return encodeMessage(createEvent('codex.app.frame', { streamId: MAX_STREAM_ID_PROBE, frame })).byteLength > MAX_SECURE_MESSAGE_BYTES
@@ -18,7 +18,7 @@ export function isOversizedCodexFrame(frame: CodexFrame): boolean {
  * Codex repeats every picture of a message in item/started, item/completed and turn/completed, so two
  * ordinary photos already exceed one encrypted message. Such a notification loses the picture bytes first,
  * then the end of long texts. It is never dropped: at least its identity and status reach the phone.
- * Pictures stay readable through dsh/sessionAttachment and texts through the history.
+ * Pictures stay readable through dsh/sessionAttachment. The history repeats texts as far as its own limits allow.
  */
 export function fitCodexFrame(frame: CodexFrame): CodexFrame {
   if (!isOversizedCodexFrame(frame)) return frame

@@ -218,7 +218,7 @@ export function sessionChatImageLoader(session: RemoteSession): ChatImageLoader 
       if (session.backend === 'codex') {
         if (image.attachmentId === undefined) throw new Error('Image attachment unavailable')
         return runtime.connection.requireCodex().request('dsh/sessionAttachment', {
-          threadId: sessionId.replace(/^codex:/u, ''), attachmentId: image.attachmentId,
+          threadId: codexThreadId(session), attachmentId: image.attachmentId,
         }, signal, largeCodexImage(image))
       }
       if (isAcpManagedBackend(session.backend)) {
@@ -260,9 +260,11 @@ export function sessionChatImageLoader(session: RemoteSession): ChatImageLoader 
   return async (image, signal) => {
     if (image.attachmentId === undefined || image.uri?.startsWith('data:')) return load(image, signal)
     assertCurrent()
+    // A CodeX chat shows its own pictures only, so the read, the key and the access check always mean the same chat.
+    if ((image.sessionId ?? session.sessionId) !== session.sessionId) throw invalidImage('invalid')
     if ((image.bytes ?? 0) > MAX_PREVIEW_BYTES) throw invalidImage('bytes-too-large', { maxBytes: MAX_PREVIEW_BYTES })
     return codexImageReads.load({
-      key: hasContentId(image) ? browseKey(scope, JSON.stringify([image.sessionId ?? session.sessionId, image.attachmentId])) : undefined,
+      key: hasContentId(image) ? browseKey(scope, JSON.stringify([session.sessionId, image.attachmentId])) : undefined,
       connection: generation, large: largeCodexImage(image), signal, confirm,
       read: current => load(image, current),
     })
