@@ -12,7 +12,8 @@ const png = (bytes: number) => Buffer.concat([PNG, Buffer.alloc(bytes - PNG.leng
 function hostWith(answer: unknown) {
   const response = Buffer.from(JSON.stringify(answer))
   const requests: Buffer[] = []
-  const rpc = vi.fn(async (method: string, params: { transferId: string; index: number; data: string }) => {
+  const rpc = vi.fn(async (method: string, params: { transferId: string; index: number; data: string }, signal?: AbortSignal) => {
+    if (signal?.aborted) throw Object.assign(new Error('aborted'), { code: 'RPC_ABORTED' })
     if (method === 'codex.app.call') return answer
     if (method === 'codex.app.transfer.chunk') requests.push(Buffer.from(params.data, 'base64'))
     if (method === 'codex.app.transfer.commit') return {
@@ -24,7 +25,8 @@ function hostWith(answer: unknown) {
     }
     return {}
   })
-  return { rpc, requests, client: new CodexRemoteClient({ rpc } as unknown as RemoteClientCore) }
+  return { rpc, requests, steps: () => rpc.mock.calls.map(([method]) => method.replace('codex.app.transfer.', '')),
+    client: new CodexRemoteClient({ rpc } as unknown as RemoteClientCore) }
 }
 
 describe('large CodeX pictures on the phone', () => {
@@ -60,6 +62,30 @@ describe('large CodeX pictures on the phone', () => {
     expect(large.rpc.mock.calls.map(([method]) => method)).not.toContain('codex.app.call')
     const small = hostWith({ ...answer, data: png(70) })
     await small.client.request('dsh/sessionAttachment', params, undefined, false)
-    expect(small.rpc.mock.calls.map(([method]) => method)).toEqual(['codex.app.call'])
+    expect(small.steps()).toEqual(['codex.app.call'])
+  })
+
+  it('closes a transfer that was cancelled while the Host opened it, but not before the Host has done that', async () => {
+    const params = { threadId: 't1', attachmentId: 'a1' }
+    const { client, rpc, steps } = hostWith({})
+    let opened: () => void = () => {}
+    rpc.mockImplementationOnce(() => new Promise(resolve => { opened = () => resolve({}) }))
+    const left = new AbortController()
+    const reading = client.request('dsh/sessionAttachment', params, left.signal)
+    left.abort()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(steps()).toEqual(['open'])
+    opened()
+    await expect(reading).rejects.toMatchObject({ code: 'RPC_ABORTED' })
+    // What is not sent cannot disturb: the next step fails here, and the last one takes the transfer back.
+    expect(steps().at(-1)).toBe('close')
+    expect(rpc.mock.lastCall![1].transferId).toBe(rpc.mock.calls[0]![1].transferId)
+    // Without a transfer there is nothing to close.
+    rpc.mockClear()
+    await expect(client.request('dsh/sessionAttachment', params, left.signal)).rejects.toMatchObject({ code: 'RPC_ABORTED' })
+    expect(steps()).toEqual([])
+    rpc.mockRejectedValueOnce(Object.assign(new Error('Too many'), { code: 'RATE_LIMITED' }))
+    await expect(client.request('dsh/sessionAttachment', params)).rejects.toMatchObject({ code: 'RATE_LIMITED' })
+    expect(steps()).toEqual(['open'])
   })
 })

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatImage } from '../src/types'
 import { image, png, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc } from './helpers/codex-phone'
 
@@ -191,7 +192,7 @@ describe('live', () => {
     expect(largest()).toBeLessThan(20_000)
     const { images } = phone.row('Look')
     expect(images!.map(({ uri, bytes }) => [uri, bytes])).toEqual([[undefined, 1_650_000], [undefined, 1_650_000]])
-    const loaded = Promise.all(images!.map(phone.load))
+    const loaded = Promise.all(images!.map(picture => phone.load(picture)))
     await settle(phone)
     expect((await loaded).map(uri => uri === `data:image/png;base64,${png(1_650_000, 1)}` ? 1 : uri === `data:image/png;base64,${png(1_650_000, 2)}` ? 2 : 0)).toEqual([1, 2])
     expect(largest()).toBeLessThan(1024 * 1024)
@@ -199,6 +200,57 @@ describe('live', () => {
     app.pc.codex.turn([text('Thanks')], 'Welcome')
     await settle(phone)
     expect(phone.seen()).toEqual(['Look +2', 'Two pictures', 'Thanks', 'Welcome'])
+  })
+
+  it('pictures that leave the screen while they load make room for the next ones, and for a prompt', async () => {
+    const phone = await startApp()
+    await phone.show()
+    const sizes = [1_340_000, 1_430_000, 1_550_000]
+    app.pc.codex.turn([text('Look'), ...sizes.map(image)], 'Three pictures')
+    await settle(phone)
+    const pictures = phone.row('Look').images!
+    /** The user goes on when the first request for the picture is on its way. */
+    const pass = async (picture: ChatImage) => {
+      const left = new AbortController()
+      const loading = phone.load(picture, left.signal).catch(({ code }) => code)
+      await Promise.resolve()
+      await Promise.resolve()
+      left.abort()
+      return loading
+    }
+    for (const picture of pictures.slice(0, 2)) {
+      const passed = pass(picture)
+      await settle(phone)
+      expect(await passed).toBe('RPC_ABORTED')
+    }
+    // Also when nothing had the time to come back in between.
+    for (let time = 0; time < 5; time += 1) expect(await pass(pictures[time % 3]!)).toBe('RPC_ABORTED')
+    const loaded = phone.load(pictures[2]!)
+    await settle(phone)
+    expect(await loaded === `data:image/png;base64,${png(1_550_000, 2)}`).toBe(true)
+    expect(await phone.send('And this one?', [picked(72_000, 4)])).toBe('sent')
+  })
+
+  // Each of these pictures is more than one answer holds, so the PC keeps the rest until it has been fetched.
+  it.each(['open', 'chunk', 'commit', 'read'])('a picture that nobody wants any more during "%s" leaves nothing behind on the PC', async step => {
+    const phone = await startApp()
+    await phone.show()
+    app.pc.codex.turn([text('Look'), ...[1, 2, 3].map(fill => image(1_650_000, fill))], 'Three pictures')
+    await settle(phone)
+    const [first, second, third] = phone.row('Look').images!
+    for (const picture of [first!, second!]) {
+      const left = new AbortController()
+      app.pc.before = async method => { if (method === `codex.app.transfer.${step}`) left.abort(); return undefined }
+      const loading = phone.load(picture, left.signal).catch(({ code }) => code)
+      await settle(phone)
+      expect(left.signal.aborted).toBe(true)
+      expect(await loading).toBe('RPC_ABORTED')
+    }
+    app.pc.before = undefined
+    const loaded = phone.load(third!)
+    await settle(phone)
+    expect(await loaded === `data:image/png;base64,${png(1_650_000, 3)}`).toBe(true)
+    expect(await phone.send('And this one?', [picked(72_000, 4)])).toBe('sent')
   })
 
   it('a connection that breaks in the middle of an answer goes on where it had stopped', async () => {
@@ -274,6 +326,16 @@ describe('live', () => {
     expect(long!.text.length).toBeLessThan(300_000)
     expect(words.startsWith(long!.text.slice(0, 200_000))).toBe(true)
     expect(long!.remoteDetail).toBeDefined()
+    // Twice the user leaves while it is on its way.
+    for (let time = 0; time < 2; time += 1) {
+      const left = new AbortController()
+      const passed = phone.get().loadWholeMessage(long!, left.signal).catch(({ code }) => code)
+      await Promise.resolve()
+      left.abort()
+      await settle(phone)
+      expect(await passed).toBe('RPC_ABORTED')
+      expect(phone.rows()[0]).toBe(long)
+    }
     const loading = phone.get().loadWholeMessage(long!, new AbortController().signal)
     await settle(phone)
     await loading

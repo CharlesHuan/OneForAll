@@ -75,6 +75,8 @@ export class CodexPeerBridge {
     maxBytes: MAX_CODEX_APP_TRANSFER_BYTES,
     maxActiveTransfers: MAX_ACTIVE_TRANSFERS,
   })
+  /** Transferred requests that Codex is answering. */
+  private readonly answering = new Set<string>()
   private closed = false
 
   constructor(
@@ -248,6 +250,8 @@ export class CodexPeerBridge {
     const params = transferIdSchema.parse(input)
     const request = this.transfers.takeIncomingRequest(params.transferId, value => value)
     let response: unknown
+    let wanted: boolean
+    this.answering.add(params.transferId)
     try {
       response = await this.callDomain(request, false)
     } catch (error) {
@@ -256,8 +260,12 @@ export class CodexPeerBridge {
         code: safeErrorCode(error),
       })
       throw error
+    } finally {
+      wanted = this.answering.delete(params.transferId)
     }
     this.requireOpen()
+    // Nobody would fetch the answer to a request that was closed meanwhile, and it would keep one of the few places.
+    if (!wanted) throw new RpcError('TRANSFER_NOT_FOUND', 'The Codex transfer was closed.')
     return this.transfers.encodeResponse(params.transferId, response)
   }
 
@@ -268,7 +276,7 @@ export class CodexPeerBridge {
 
   closeTransfer(input: unknown): { closed: boolean; transferId: string } {
     const params = transferIdSchema.parse(input)
-    return { closed: this.transfers.close(params.transferId), transferId: params.transferId }
+    return { closed: this.answering.delete(params.transferId) || this.transfers.close(params.transferId), transferId: params.transferId }
   }
 
   hasThreadSubscription(threadId: string): boolean {

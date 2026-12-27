@@ -116,7 +116,7 @@ export async function startApp() {
         await loading
       }
     },
-    load: (image: ChatImage) => sessionChatImageLoader(CHAT)(image, new AbortController().signal),
+    load: (image: ChatImage, signal = new AbortController().signal) => sessionChatImageLoader(CHAT)(image, signal),
     /** The prompts of which this phone does not know yet whether they have arrived, by their numbers. */
     pending: () => memory.useBrowseMemory.getState().entries[memory.browseKey(memory.browseScope(phone.get()), SESSION)]?.pending ?? [],
     /** The process ends at once, and writes nothing any more. */

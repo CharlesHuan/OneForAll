@@ -286,10 +286,11 @@ export class CodexRemoteClient {
     }
     const transferId = createCodexTransferId()
     const totalChunks = Math.ceil(encoded.byteLength / CODEX_APP_TRANSFER_CHUNK_BYTES)
-    let opened = false
+    if (signal?.aborted) throw new RemoteGatewayError('RPC_ABORTED', 'The Codex request was aborted.')
+    // Without the signal: the Host takes the transfer up in any case, and only after its answer a close cannot be too
+    // early. A request that is aborted meanwhile ends before the next step, and frees its place.
+    await this.core.rpc('codex.app.transfer.open', { transferId, totalBytes: encoded.byteLength, totalChunks })
     try {
-      await this.core.rpc('codex.app.transfer.open', { transferId, totalBytes: encoded.byteLength, totalChunks }, signal)
-      opened = true
       for (let index = 0; index < totalChunks; index += 1) {
         const start = index * CODEX_APP_TRANSFER_CHUNK_BYTES
         const chunk = encoded.subarray(start, Math.min(start + CODEX_APP_TRANSFER_CHUNK_BYTES, encoded.byteLength))
@@ -324,7 +325,7 @@ export class CodexRemoteClient {
       }
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response)) as unknown
     } finally {
-      if (opened) await this.core.rpc('codex.app.transfer.close', { transferId }).catch(() => undefined)
+      await this.core.rpc('codex.app.transfer.close', { transferId }).catch(() => undefined)
     }
   }
 }

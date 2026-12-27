@@ -21,6 +21,15 @@ async function allPages(read, maxLength = 256 * 1024) {
   return records
 }
 
+/** Sends one request in chunks. The Host keeps a long answer until it has been fetched, or until the transfer is closed. */
+function transferred(peer, method, params) {
+  const request = Buffer.from(JSON.stringify({ method, params }))
+  const transferId = randomUUID()
+  peer.openTransfer({ transferId, totalBytes: request.length, totalChunks: 1 })
+  peer.appendTransfer({ transferId, index: 0, data: request.toString('base64') })
+  return { transferId, answer: peer.commitTransfer({ transferId }) }
+}
+
 const history = peer => beforeSeq => peer.call({ method: 'dsh/sessionHistory', params: { threadId: THREAD, ...(beforeSeq === undefined ? {} : { beforeSeq }) } })
 
 test('the base64 check keeps its rules and has no size at which it fails', () => {
@@ -77,11 +86,9 @@ test('one large picture inside the preview limit is projected, listed by referen
   const picture = records.find(entry => entry.event.type === 'user/message').event.data.content[1]
   assert.equal(picture.attachment.bytes, 4_100_000)
   // The original is larger than one message, so it is read in chunks.
-  const request = Buffer.from(JSON.stringify({ method: 'dsh/sessionAttachment', params: { threadId: THREAD, attachmentId: picture.attachment.attachmentId } }))
-  const transferId = randomUUID()
-  peer.openTransfer({ transferId, totalBytes: request.length, totalChunks: 1 })
-  peer.appendTransfer({ transferId, index: 0, data: request.toString('base64') })
-  const { totalBytes, totalChunks } = await peer.commitTransfer({ transferId })
+  const wanted = { threadId: THREAD, attachmentId: picture.attachment.attachmentId }
+  const { transferId, answer: committed } = transferred(peer, 'dsh/sessionAttachment', wanted)
+  const { totalBytes, totalChunks } = await committed
   const chunks = []
   for (let index = 0; index < totalChunks; index += 1) {
     chunks.push(Buffer.from(peer.readTransfer({ transferId, index }).data, 'base64'))
@@ -90,6 +97,16 @@ test('one large picture inside the preview limit is projected, listed by referen
   const answer = Buffer.concat(chunks)
   assert.equal(answer.length, totalBytes)
   assert.equal(JSON.parse(answer).data, png(4_100_000))
+  // There are two places. Whoever leaves before the answer is there takes none of them.
+  for (let time = 0; time < 3; time += 1) {
+    const left = transferred(peer, 'dsh/sessionAttachment', wanted)
+    assert.deepEqual(peer.closeTransfer({ transferId: left.transferId }), { closed: true, transferId: left.transferId })
+    await assert.rejects(left.answer, { code: 'TRANSFER_NOT_FOUND' })
+  }
+  const others = [1, 2].map(() => transferred(peer, 'dsh/sessionAttachment', wanted))
+  assert.deepEqual((await Promise.all(others.map(other => other.answer))).map(({ kind }) => kind), ['chunked', 'chunked'])
+  await assert.rejects(transferred(peer, 'dsh/sessionAttachment', wanted).answer, { code: 'RATE_LIMITED' })
+  for (const { transferId: id } of others) assert.equal(peer.closeTransfer({ transferId: id }).closed, true)
 })
 
 test('notifications with large pictures do not end the chat', async t => {
