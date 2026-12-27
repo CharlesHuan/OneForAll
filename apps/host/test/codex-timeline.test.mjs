@@ -242,8 +242,34 @@ test('prompts keep the number the phone gave them, also with equal texts and add
   codex.finish()
   await prompt('turn/start', 'prompt-number-3')
   codex.finish()
+  // Another device begins a turn. CodeX adds the prompt of this phone to it, and returns the id of a turn that never comes.
+  codex.begin([text('Go on')])
+  await codex.settled()
+  await prompt('turn/start', 'prompt-number-4')
+  codex.finish()
+  // Another device can be faster by a moment, and what CodeX reports arrives before its answer or after it.
+  const { call, inbound } = codex.app
+  const send = async (number, { other, late = false }) => {
+    const held = []
+    if (late) codex.app.inbound = message => held.push(message)
+    codex.app.call = (method, params) => {
+      if (method === 'turn/start' && other) codex.begin([text('From another device')])
+      return call.call(codex.app, method, params)
+    }
+    await prompt('turn/start', number)
+    Object.assign(codex.app, { call, inbound })
+    for (const message of held) inbound(message)
+  }
+  await send('prompt-number-5', { other: true })
+  codex.finish()
+  await send('prompt-number-6', { other: true, late: true })
+  codex.finish()
+  await send('prompt-number-7', { late: true })
+  codex.steer([text('Go on')])
+  codex.finish()
   await phone.take()
-  const expected = ['prompt-number-1', 'prompt-number-2', undefined, 'prompt-number-3']
+  const expected = ['prompt-number-1', 'prompt-number-2', undefined, 'prompt-number-3', undefined, 'prompt-number-4',
+    undefined, 'prompt-number-5', undefined, 'prompt-number-6', 'prompt-number-7', undefined]
   assert.deepEqual(numbers(phone.view), expected)
   // The numbers belong to the turns and also hold for what is read from the disk.
   codex.app.lost('CODEX_EXITED')
@@ -528,6 +554,33 @@ test('a turn that ends while the chat is read for the first time has ended', asy
     assert.deepEqual(spoken(phone.view), ['Quick', 'ab'], reported)
     assert.equal(phone.view.activeTurnId, null, reported)
   }
+})
+
+test('only the last turn can run, and a turn that was taken back before it was written ends', async t => {
+  const codex = await codexFixture()
+  t.after(() => codex.close())
+  codex.domain.timelines.settleMs = 25
+  codex.turn([text('One')], 'First')
+  codex.turn([text('Two')], 'Second')
+  // The PC was switched off in the middle of the first turn, so its end was never written.
+  codex.turns[0].status = 'inProgress'
+  codex.domain.timelines.clear()
+  const phone = timelinePhone(codex)
+  await phone.open()
+  assert.equal(phone.view.activeTurnId, null)
+  assert.deepEqual(phone.view.turns.map(({ records }) => records.at(-1).event.data.reason.kind), ['interrupted', 'completed'])
+  codex.begin([text('Three')])
+  await phone.take()
+  assert.equal(phone.view.activeTurnId, 'turn-3')
+  codex.silent = true
+  codex.turns.pop()
+  codex.silent = false
+  await wait(30)
+  await phone.call('dsh/timeline')
+  await wait(80)
+  await phone.take()
+  assert.equal(phone.view.activeTurnId, null)
+  assert.deepEqual(spoken(phone.view), ['One', 'First', 'Two', 'Second'])
 })
 
 test('a phone that saves data gets short tool texts and complete messages', async t => {

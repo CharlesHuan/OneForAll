@@ -46,6 +46,7 @@ interface Turn {
   readonly cache: WeakMap<JsonRecord, { promptId: string | undefined; records: CodexTimelineRecord[] }>
 }
 
+/** `turnId` is the turn that CodeX has named for the prompt. */
 interface ExpectedPrompt { promptId: string; opener: boolean; text: string; turnId?: string }
 
 /** The chats that are open or run, in the order in which the PC has them. */
@@ -97,9 +98,9 @@ export class CodexTimelines {
     return {
       accepted: turnId => {
         if (turnId === undefined) return
-        if (!opener) { prompt.turnId = turnId; return }
+        prompt.turnId = turnId
+        if (!opener) return
         // CodeX names the turn, so this is certain even if the message has not been reported yet.
-        this.forgetPrompt(threadId, prompt)
         const numbers = this.promptIds(threadId, turnId)
         if (numbers[0] === promptId) return
         this.setPromptIds(threadId, turnId, [promptId, ...numbers.slice(1)])
@@ -117,8 +118,10 @@ export class CodexTimelines {
     for (const message of messages.slice(numbers.length)) {
       const opener = numbers.length === 0
       const text = messageText(message.content)
-      const claimed = message[STORED] ? undefined : this.expected.get(threadId)?.find(prompt =>
-        prompt.opener === opener && (prompt.turnId ?? turnId) === turnId && prompt.text === text)
+      const expected = message[STORED] ? [] : (this.expected.get(threadId) ?? []).filter(prompt => prompt.text === text)
+      const claimed = expected.find(prompt => prompt.opener === opener && (prompt.turnId ?? turnId) === turnId)
+        // If a turn runs already, CodeX adds the prompt to it. Then the new turn that it names never comes.
+        ?? (opener ? undefined : expected.find(prompt => prompt.opener && !this.timelines.get(threadId)?.has(prompt.turnId)))
       numbers.push(claimed?.promptId)
       this.forgetPrompt(threadId, claimed)
     }
@@ -158,6 +161,10 @@ export class CodexTimeline {
   private nextReading?: Promise<void>
 
   constructor(private readonly threadId: string, private readonly owner: CodexTimelines) {}
+
+  has(turnId: string | undefined): boolean {
+    return this.turns.some(({ id }) => id === turnId)
+  }
 
   inUse(): boolean {
     return this.followers.size > 0 || this.reading !== undefined || this.turns.some(turn => turn.live?.running === true && turn.adopted === undefined)
@@ -350,21 +357,29 @@ export class CodexTimeline {
     const before = this.turns.map(({ id }) => id)
     const known = new Map(this.turns.map(turn => [turn.id, turn]))
     this.createdAt = normalizeTime(thread.createdAt)
-    const stored = array(thread.turns).filter(isRecord).map((raw, index) => {
+    const stored = array(thread.turns).filter(isRecord).map((raw, index, all) => {
       const { items, ...rest } = raw
       const id = string(raw.id) ?? `turn-${index}`
       const turn = known.get(id) ?? emptyTurn(id)
       known.delete(id)
+      // CodeX runs one turn at a time. The end of an earlier one was never written.
+      const running = isRunning(raw) && index === all.length - 1 && ![...known.values()].some(isUnwritten)
+      if (isRunning(raw) && !running) rest.status = 'interrupted'
       this.applyStoredTurn(turn, {
-        id, turn: rest, running: isRunning(raw),
+        id, turn: rest, running,
         items: this.owner.payloads.withoutPictures(this.threadId, id, items ?? []) as LiveItem[],
       }, readAt)
       return turn
     })
     // CodeX may not have stored the last turn yet. Any other that is missing was taken back.
-    const unstored = [...known.values()].filter(({ live, adopted, endedAt }) =>
-      adopted === undefined && live !== undefined && (live.running || this.mayBeUnwritten(endedAt, readAt)))
+    const unstored = [...known.values()].filter(turn =>
+      isUnwritten(turn) || turn.adopted === undefined && turn.live !== undefined && this.mayBeUnwritten(turn.endedAt, readAt))
     if (unstored.some(({ live }) => !live!.running)) this.lookAgain()
+    const status = string(record(thread.status).type)
+    if (status !== undefined && status !== 'active') {
+      // Nothing runs there, so this was taken back. But a turn that has only just begun can be newer than the status.
+      for (const turn of unstored) if (normalizeTime(turn.live!.turn.startedAt) + this.owner.settleMs < readAt) this.endSoon(turn, 'completed')
+    }
     this.turns = [...stored, ...unstored]
     this.loaded = true
     this.project()
@@ -474,6 +489,8 @@ function emptyTurn(id: string): Turn {
 }
 
 const isRunning = (turn: JsonRecord): boolean => turn.status === 'inProgress' || turn.status === 'running'
+/** It runs according to CodeX, and was not read from the disk. */
+const isUnwritten = ({ live, adopted }: Turn): boolean => adopted === undefined && live?.running === true
 
 type Said = ReturnType<typeof saidIn>
 

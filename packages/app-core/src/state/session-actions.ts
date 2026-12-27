@@ -38,8 +38,10 @@ import { saveCodexPermissionPreset } from '../services/storage'
 import * as browseMemoryModule from '../services/browse-memory'
 import { browseKey, browseScope, getCachedSessionMessages, legacyCodexNativeId, recordHandoffOrigin, saveSessionMessagesSnapshot, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
 import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../types'
+import { checkUnansweredPrompts, loadOlderCodexPage, loadWholeCodexMessage, saveCodexRows } from './codex-chat-actions'
 import { syncActiveCodexTurn } from './codex-reconcile'
 import { loadSavedCodexPermissions, withBestCodexPermission, withCodexPermissionState } from './codex-session-state'
+import { supportsCodexTimeline } from './codex-timeline'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { inboxRpcIds, isPendingInteraction, isSettledEphemeralInteraction, mapApprovalOutcome, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
@@ -98,8 +100,9 @@ import { acpClientForBackend, hasAcpBackendFor } from './acp-backend-helpers'
 export { acpClientForBackend, hasAcpBackendFor }
 
 /** Session actions use the store's single connection/session runtime. */
-export function createSessionActions({ get, set, runtime }: SessionAccess): Pick<AppState,
-  'refreshSessionStatus' | 'syncHarnessCatalog' | 'restoreCodexSession' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'loadSessionHandoffItems' | 'handoffSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'setAgentTeamEnabled' | 'loadOlderHistory'> {
+export function createSessionActions(access: SessionAccess): Pick<AppState,
+  'refreshSessionStatus' | 'syncHarnessCatalog' | 'restoreCodexSession' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'loadSessionHandoffItems' | 'handoffSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'setAgentTeamEnabled' | 'loadOlderHistory' | 'loadWholeMessage'> {
+  const { get, set, runtime } = access
   let modelSelectToken = 0
   let permissionSelectToken = 0
   let agentPresetLoadToken = 0
@@ -115,6 +118,9 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     const effectiveBackend = backend ?? target?.backend ?? 'harness'
     return isHarnessBackend(effectiveBackend) && (!target || isHarnessBackend(target.backend))
   }
+
+  /** The Host keeps the order of its CodeX chats, and the chat knows what is loaded. */
+  const keepsItsOwnPages = (session: RemoteSession) => session.backend === 'codex' && supportsCodexTimeline(runtime.connection)
 
   const persistCatalogState = () => {
     const state = get()
@@ -519,6 +525,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const historyModeChanged = runtime.historyCompactMode !== undefined && runtime.historyCompactMode !== compact
       if (historyModeChanged) {
         runtime.browsePages.clear()
+        runtime.clearCodexChats()
         set(state => ({ messages: Object.fromEntries(Object.entries(state.messages).map(([id, items]) =>
           [id, items.filter(item => isPendingInteraction(item)
             || (item.kind === 'tool' && item.state === 'running')
@@ -575,7 +582,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       }
 
       const previous = get().selectedSession
-      if (!historyModeChanged && previous !== undefined && !get().busyAction?.startsWith('session:') && !get().historyLoadingOlder) {
+      if (!historyModeChanged && previous !== undefined && !keepsItsOwnPages(previous)
+        && !get().busyAction?.startsWith('session:') && !get().historyLoadingOlder) {
         runtime.browsePages.set(pageKey(previous.sessionId), {
           oldestLoadedSeq: get().oldestLoadedSeq, historyHasMore: get().historyHasMore,
         })
@@ -676,6 +684,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           void runtime.closeActiveCursorStream()
           const client = runtime.connection.requireCodex()
           const threadId = codexThreadId(session)
+          const chat = keepsItsOwnPages(session) ? runtime.codexChat(pageKey(session.sessionId), session.sessionId) : undefined
           const recoveryDelaysMs = [1_500, 3_000, 6_000, 12_000] as const
           const nonRetryableRecoveryCodes = new Set([
             'FEATURE_NOT_SUPPORTED',
@@ -688,10 +697,21 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const isCurrentCodexSession = () => current()
             && get().connection.phase === 'connected'
             && get().selectedSession?.sessionId === session.sessionId
+          type CodexRead = Awaited<ReturnType<typeof readCodexSession>>
+          type SavedPermissions = Awaited<ReturnType<typeof loadSavedCodexPermissions>>
+          const withReadSession = (state: AppState, read: CodexRead, savedPermissions: SavedPermissions, recovering: boolean, running: boolean) => {
+            const latestSession = state.sessions.find(item => item.sessionId === session.sessionId) ?? session
+            const baseSession = recovering ? latestSession : withBestCodexPermission(latestSession, undefined, savedPermissions)
+            const nextSession = { ...baseSession, ...read.session, running }
+            return {
+              selectedSession: state.selectedSession?.sessionId === session.sessionId ? nextSession : state.selectedSession,
+              sessions: state.sessions.map(item => item.sessionId === session.sessionId ? nextSession : item),
+            }
+          }
           const applyCodexSnapshot = (
-            read: Awaited<ReturnType<typeof readCodexSession>>,
+            read: CodexRead,
             history: Awaited<ReturnType<typeof readCodexHistoryPage>>,
-            savedPermissions: Awaited<ReturnType<typeof loadSavedCodexPermissions>>,
+            savedPermissions: SavedPermissions,
             recovering = false,
           ) => {
             completed = history.activeTurnId === undefined && read.session.running === false
@@ -705,13 +725,6 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             runtime.activeCodexTimeline = syncActiveCodexTurn(timeline, activeTurnId)
             const items = foldHistory(history.events, session.sessionId, true)
             set(state => {
-              const latestSession = state.sessions.find(item => item.sessionId === session.sessionId) ?? session
-              const baseSession = recovering ? latestSession : withBestCodexPermission(latestSession, undefined, savedPermissions)
-              const nextSession = {
-                ...baseSession,
-                ...read.session,
-                running: activeTurnId !== undefined,
-              }
               const prevList = state.messages[session.sessionId]
               const codexMerged = mergeHistoryAndLive(items,
                 reconcileCodexSubAgentActivityCache(items, browseLive(items, prevList ?? [], activeTurnId)))
@@ -723,8 +736,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
               syncHandoffOrigin(nextList)
               return {
-                selectedSession: state.selectedSession?.sessionId === session.sessionId ? nextSession : state.selectedSession,
-                sessions: state.sessions.map(item => item.sessionId === session.sessionId ? nextSession : item),
+                ...withReadSession(state, read, savedPermissions, recovering, activeTurnId !== undefined),
                 messages: nextList === prevList
                   ? state.messages
                   : {
@@ -798,16 +810,21 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               item.kind === 'approval' && !waiting.has(item.approvalId)
                 ? mapApprovalOutcome(next, session.sessionId, item.id, 'unavailable') : next, messages)
           }
-          const openCodexSubscription = async (recovering: boolean) => {
+          const openCodexSubscription = async (recovering: boolean, loading: Promise<boolean>) => {
             const snapshotActiveTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
               ? runtime.activeCodexTimeline.activeTurnId
               : undefined
             let subscribedStream: import('@dsh-remote/client-core').CodexStream | undefined
             let streamClosed = false
             let ready = false
-            const stream = await client.subscribe(
+            // The first frames can arrive before the chat itself has been read.
+            let held: { method: string; params: unknown }[] | undefined = chat && []
+            const subscription = client.subscribe(
               threadId,
-              frame => { if (current()) runtime.enqueueCodexFrame(loadGeneration, frame) },
+              frame => {
+                if (held !== undefined) held.push(frame)
+                else if (current()) runtime.enqueueCodexFrame(loadGeneration, frame)
+              },
               // History reads can abort locally. An open must retain its ACK so
               // a superseded load can close the subscription created on the Host.
               undefined,
@@ -818,6 +835,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                 if (subscribedStream === undefined && runtime.activeCodexTimeline?.session.nativeId !== threadId) return
                 runtime.activeCodexStream = undefined
                 runtime.activeCodexTimeline = undefined
+                runtime.activeCodexChat = undefined
                 set(state => ({
                   codexReadySessionId: undefined,
                   sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: false } : item),
@@ -831,7 +849,16 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                   scheduleCodexRecovery(0)
                 }
               },
+              ...(chat === undefined ? [] as const : [chat.open()] as const),
             )
+            const abandon = () => { void subscription.then(opened => opened.close()).catch(() => undefined) }
+            try {
+              if (!await loading) { abandon(); return }
+            } catch (error) {
+              abandon()
+              throw error
+            }
+            const stream = await subscription
             if (!current()) { await stream.close().catch(() => undefined); return }
             if (streamClosed) {
               await stream.close().catch(() => undefined)
@@ -839,7 +866,9 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             }
             subscribedStream = stream
             runtime.activeCodexStream = stream
-            if (stream.replayTruncated === true) {
+            for (const frame of held ?? []) runtime.enqueueCodexFrame(loadGeneration, frame)
+            held = undefined
+            if (chat === undefined && stream.replayTruncated === true) {
               let refreshed: Awaited<ReturnType<typeof readCodexHistoryPage>>
               try {
                 refreshed = await readCodexHistoryPage(client, threadId, undefined, 16, readAbort.signal)
@@ -865,6 +894,11 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               applyCodexRefreshedHistory(refreshed, snapshotActiveTurnId)
             }
             runtime.flushPendingCodexFrames()
+            // The Host sends the chat before it confirms the stream.
+            if (chat !== undefined && (!chat.loaded || runtime.activeCodexStream !== stream)) {
+              if (runtime.activeCodexStream === stream) void runtime.closeActiveCodexStream()
+              throw new Error(zhCN.runtime.codexInvalidResponse)
+            }
             ready = true
             set(state => ({
               ...(recovering ? {} : { busyAction: undefined }),
@@ -873,12 +907,29 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               ...(recovering && state.error === zhCN.runtime.codexUnavailable ? { error: undefined } : {}),
             }))
             void runtime.refreshCodexModels(session.sessionId)
+            if (chat === undefined) return
+            const rows = get().messages[session.sessionId] ?? []
+            completed = chat.activeTurnId === undefined && !rows.some(isPendingInteraction)
+            hasPrompt = rows.some(isHistoryPrompt)
+            saveCodexRows(access, session.sessionId)
+            syncHandoffOrigin(rows)
+            checkUnansweredPrompts(access, session.sessionId)
           }
           const loadAndApplyCodexSnapshot = async (recovering: boolean, activeCheck: () => boolean) => {
             const savedPermissions = await loadSavedCodexPermissions(get().selectedDevice?.deviceId)
             if (!activeCheck()) return false
             const sessionWithPermission = withBestCodexPermission(session, undefined, savedPermissions)
             const permission = codexPermissionPreset(sessionWithPermission)
+            if (chat !== undefined) {
+              const read = await readCodexSession(client, threadId, permission, readAbort.signal)
+              if (!activeCheck()) return false
+              const timeline = createCodexTimelineState({ ...read.thread, turns: [] })
+              if (timeline === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
+              runtime.activeCodexTimeline = timeline
+              runtime.activeCodexChat = chat
+              set(state => withReadSession(state, read, savedPermissions, recovering, read.session.running))
+              return true
+            }
             const [read, history] = await Promise.all([
               readCodexSession(client, threadId, permission, readAbort.signal),
               readCodexHistoryPage(client, threadId, undefined, 16, readAbort.signal),
@@ -897,8 +948,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                   && !get().busyAction?.startsWith('session:')
                 if (!canRecover()) return
                 try {
-                  if (!await loadAndApplyCodexSnapshot(true, canRecover)) return
-                  await openCodexSubscription(true)
+                  await openCodexChat(true, canRecover)
                 } catch (error) {
                   if (!canRecover()) return
                   const code = typeof (error as { code?: unknown })?.code === 'string'
@@ -910,8 +960,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               })()
             })
           }
-          if (!await loadAndApplyCodexSnapshot(false, current)) return
-          await openCodexSubscription(false)
+          const openCodexChat = async (recovering: boolean, activeCheck: () => boolean) => {
+            const loading = loadAndApplyCodexSnapshot(recovering, activeCheck)
+            // An ordered chat comes through the stream, so there is nothing to wait for.
+            if (chat === undefined && !await loading) return
+            await openCodexSubscription(recovering, loading)
+          }
+          await openCodexChat(false, current)
           return
         }
         if (isAcpManagedBackend(session.backend)) {
@@ -2190,11 +2245,17 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       }
     },
 
+    async loadWholeMessage(item, signal) {
+      await loadWholeCodexMessage(access, item, signal)
+    },
+
     async loadOlderHistory(mode = 'page') {
       runtime.flushPendingMuxFrames()
       const session = get().selectedSession
       let beforeSeq = get().oldestLoadedSeq
       if (!session || beforeSeq === undefined || get().historyLoadingOlder || !get().historyHasMore || get().busyAction?.startsWith('session:')) return
+      const chat = session.backend === 'codex' ? runtime.activeCodexChat : undefined
+      if (chat === undefined && keepsItsOwnPages(session)) return
       const id = session.sessionId
       const generation = runtime.sessionLoadGeneration
       const connectionGeneration = runtime.connectionGeneration
@@ -2208,6 +2269,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           if (filling && (!get().historyTurnIncomplete || !canFillTurn(get(), id))) {
             set({ historyTurnIncomplete: false })
             return
+          }
+          if (chat !== undefined) {
+            if (!await loadOlderCodexPage(access, chat, session, current)) return
+            set(state => ({ historyTurnIncomplete: state.historyTurnIncomplete && state.historyHasMore
+              && !(state.messages[id] ?? []).some(isHistoryPrompt) }))
+            if (!get().historyTurnIncomplete) return
+            continue
           }
           if (isAcpManagedBackend(session.backend)) {
             const buffer = acpOlderHistory.get(id) ?? []

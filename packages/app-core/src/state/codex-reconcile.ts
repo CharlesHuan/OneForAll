@@ -2,6 +2,7 @@ import type { CodexTimelineState } from '@dsh-remote/client-core'
 import { browseKey, browseScope, saveSessionMessagesSnapshot } from '../services/browse-memory'
 import { codexThreadId, readCodexHistoryPage } from '../services/codex'
 import type { ChatItem, RemoteSession } from '../types'
+import { refreshCodexChat } from './codex-chat-actions'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { codexLivePromptTurn, isTerminalLocalMessage, mergeHistoryAndLive, oldestSeq, reuseUnchangedChatItems, reconcileCodexEchoes, positionCodexOpeners } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
@@ -47,11 +48,13 @@ export function syncActiveCodexTurn(
  * otherwise healthy encrypted transport and subscription open.
  */
 export async function reconcileActiveCodexSession(
-  { get, set, runtime }: SessionAccess,
+  access: SessionAccess,
   target: RemoteSession,
   expectedGeneration: number,
 ): Promise<void> {
+  const { get, set, runtime } = access
   if (target.backend !== 'codex' || !runtime.connection.hasCodex()) return
+  if (runtime.activeCodexChat !== undefined) return refreshCodexChat(access, runtime.activeCodexChat, target)
   runtime.flushPendingCodexFrames()
   const stream = runtime.activeCodexStream
   if (stream === undefined) return

@@ -3,6 +3,7 @@ import type {
   CodexAppStreamClosedData,
   CodexAppTransferCommitResult,
   CodexAppTransferReadResult,
+  CodexTimelineCursor,
 } from '@dsh-remote/protocol'
 import {
   base64ToBytes as decodeCanonicalBase64,
@@ -95,6 +96,8 @@ export interface CodexTimelineState {
 export interface CodexStream {
   streamId: string
   replayTruncated?: boolean
+  /** The Host keeps the order of this chat and sends it as `dsh/timeline` frames. */
+  timeline?: true
   close(): Promise<void>
 }
 
@@ -192,6 +195,7 @@ export class CodexRemoteClient {
     onFrame: (frame: CodexAppFrameData['frame']) => void,
     signal?: AbortSignal,
     onClose?: (reason: CodexAppStreamClosedData['reason']) => void,
+    timeline?: CodexTimelineCursor | Record<string, never>,
   ): Promise<CodexStream> {
     const streamId = createRemoteId()
     let closed = false
@@ -235,7 +239,7 @@ export class CodexRemoteClient {
       : () => undefined
     let openResult: unknown
     try {
-      openResult = await this.core.rpc('codex.app.stream.open', { streamId, threadId }, signal)
+      openResult = await this.core.rpc('codex.app.stream.open', { streamId, threadId, ...(timeline === undefined ? {} : { timeline }) }, signal)
       if (signal?.aborted) {
         markClosed()
         await this.core.rpc('codex.app.stream.close', { streamId }).catch(() => undefined)
@@ -257,6 +261,7 @@ export class CodexRemoteClient {
     return {
       streamId,
       ...(replayTruncated ? { replayTruncated: true as const } : {}),
+      ...(isRecord(openResult) && openResult.timeline === true ? { timeline: true as const } : {}),
       close: async () => {
         if (!markClosed()) return
         await this.core.rpc('codex.app.stream.close', { streamId }).catch(() => undefined)
@@ -691,11 +696,19 @@ function reduceCodexFrame(
       details: {
         kind: approval.kind,
         ...(approval.reason === undefined ? {} : { reason: approval.reason }),
+        ...(typeof params.itemId === 'string' ? { itemId: params.itemId } : {}),
       },
     }
     return { ...state, approval, items: upsertItems(state.items, [approvalItem]), session: { ...state.session, status: 'waiting' } }
   }
   return state
+}
+
+/** Only reports an actual exit status for single, recognized test commands. */
+export function codexTestExitCode(command: unknown, exitCode: unknown): number | undefined {
+  const test = typeof command === 'string' && !/[;&|<>$\x60\r\n]/.test(command) &&
+    /^(?:(?:npm|yarn|pnpm|bun|cargo|go|dotnet) (?:run )?test|(?:python3? -m )?(?:pytest|unittest)|(?:npx )?(?:vitest|jest)|node --test)(?:\s|$)/.test(command.trim())
+  return test && Number.isInteger(exitCode) ? exitCode as number : undefined
 }
 
 export function projectCodexItem(
@@ -737,11 +750,9 @@ export function projectCodexItem(
     }
   }
   if (type === 'commandExecution') {
-    // Only report an actual exit status for single, recognized test commands.
-    const test = typeof item.command === 'string' && !/[;&|<>$\x60\r\n]/.test(item.command) &&
-      /^(?:(?:npm|yarn|pnpm|bun|cargo|go|dotnet) (?:run )?test|(?:python3? -m )?(?:pytest|unittest)|(?:npx )?(?:vitest|jest)|node --test)(?:\s|$)/.test(item.command.trim())
-    const result = test && Number.isInteger(item.exitCode) ? { testExitCode: item.exitCode } : {}
-    return { ...base, kind: 'tool', text: commandExecutionText(item), status: projectItemStatus(item.status), details: { type, ...result } }
+    const testExitCode = codexTestExitCode(item.command, item.exitCode)
+    return { ...base, kind: 'tool', text: commandExecutionText(item), status: projectItemStatus(item.status),
+      details: { type, ...(testExitCode === undefined ? {} : { testExitCode }) } }
   }
   if (type === 'subAgentActivity') {
     const kind = subAgentActivityKind(item.kind)

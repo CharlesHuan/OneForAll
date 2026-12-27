@@ -58,6 +58,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         runtime.webRtcFallbackStreak = 0
         runtime.offlineOnlySessionIds.clear()
         runtime.clearCompletedCodexTurns()
+        runtime.clearCodexChats()
       }
       // reconnect() marks recovery before delegating here. A direct connect starts
       // a new usage lifecycle even when choosing the same Host again.
@@ -579,6 +580,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       runtime.codexModelSelections.clear()
       runtime.offlineOnlySessionIds.clear()
       runtime.clearCompletedCodexTurns()
+      runtime.clearCodexChats()
       set({
         connection: disconnected,
         connectionStage: undefined,

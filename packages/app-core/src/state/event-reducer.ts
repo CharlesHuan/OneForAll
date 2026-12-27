@@ -7,9 +7,9 @@ type UnknownRecord = Record<string, unknown>
 const MAX_TOOL_DETAIL_CHARS = 64_000
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-/** Fold a native history event window into ordered chat items. */
-export function foldHistory(events: HistoryEntry[], sessionId: string, captureContext = false): ChatItem[] {
-  let items: ChatItem[] = []
+/** Fold a native history event window into ordered chat items, after those that are given. */
+export function foldHistory(events: HistoryEntry[], sessionId: string, captureContext = false, before: ChatItem[] = []): ChatItem[] {
+  let items = before
   let codexTurnId: string | undefined
   for (const entry of events) {
     const event = entry.event
@@ -340,6 +340,7 @@ function addUserMessage(current: ChatItem[], data: UnknownRecord, sessionId: str
     kind: 'message', id, sessionId, role: 'user', text, createdAt: now(data),
     ...(typeof data.codexTurnId === 'string' ? { codexTurnId: data.codexTurnId } : {}),
     ...(typeof data.codexTurnOpener === 'boolean' ? { codexTurnOpener: data.codexTurnOpener } : {}),
+    ...remoteDetail(data.complete),
     ...(rpcId === undefined ? {} : { requestRpcId: rpcId }),
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),
@@ -395,6 +396,7 @@ function addAssistantMessage(current: ChatItem[], data: UnknownRecord, sessionId
   const message: ChatMessage = {
     kind: 'message', id, sessionId, role: 'assistant', text: finalText, createdAt: now(data),
     ...(typeof data.codexTurnId === 'string' ? { codexTurnId: data.codexTurnId } : {}),
+    ...remoteDetail(data.complete),
     ...(images.length === 0 ? {} : { images }),
     ...(group === undefined ? {} : { replyGroup: group }),
     ...(finalReasoning === undefined ? {} : { reasoning: finalReasoning }),
@@ -475,8 +477,7 @@ function applyToolCall(
     id,
     sessionId,
     toolName: name,
-    ...(isRecord(data.remoteDetail) && typeof data.remoteDetail.threadId === 'string' && typeof data.remoteDetail.detailId === 'string'
-      ? {remoteDetail: {threadId: data.remoteDetail.threadId, detailId: data.remoteDetail.detailId}} : {}),
+    ...remoteDetail(data.remoteDetail),
     ...(stringValue(data.name) ?? stringValue(data.toolName) ? { toolKey: stringValue(data.name) ?? stringValue(data.toolName) } : {}),
     ...(argumentsText.length > 0 ? { arguments: argumentsText } : {}),
     ...(summary === undefined ? {} : { summary }),
@@ -512,7 +513,9 @@ function toolCallDetail(view: UnknownRecord | undefined, argumentsText: string):
     if (card === 'terminal') {
       const command = stringValue(view.title)
       const cwd = stringValue(view.cwd)
-      const text = [cwd === undefined ? undefined : `cwd: ${cwd}`, command === undefined ? undefined : `$ ${command}`]
+      // What a command that still runs has written so far. Later its result has everything.
+      const output = stringValue(view.output)
+      const text = [cwd === undefined ? undefined : `cwd: ${cwd}`, command === undefined ? undefined : `$ ${command}`, output]
         .filter((value): value is string => value !== undefined).join('\n')
       const detail = boundedToolDetail(text, 'code')
       if (detail !== undefined) return detail
@@ -780,6 +783,12 @@ function resolveQuestion(current: ChatItem[], payload: UnknownRecord): ChatItem[
   return current.map(item => item.kind === 'question' && item.frameRpcId === questionRpcId
     ? { ...item, outcome: outcome === 'answered' ? 'answered' as const : outcome === 'queued' ? 'queued' as const : 'cancelled' as const }
     : item)
+}
+
+/** Where the complete form of a shortened record can be read. */
+function remoteDetail(value: unknown): Pick<ToolActivity, 'remoteDetail'> {
+  return isRecord(value) && typeof value.threadId === 'string' && typeof value.detailId === 'string'
+    ? { remoteDetail: { threadId: value.threadId, detailId: value.detailId } } : {}
 }
 
 function messageId(data: UnknownRecord): string {

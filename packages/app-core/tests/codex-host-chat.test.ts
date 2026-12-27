@@ -1,0 +1,398 @@
+import { describe, expect, it, vi } from 'vitest'
+import { image, png, text } from './helpers/codex-pc.mjs'
+import { app, picked, SESSION, settle, setUp, startApp, useTestPc } from './helpers/codex-phone'
+
+// The real Host and the whole state of the real app in one process.
+vi.setConfig({ testTimeout: 60_000 })
+useTestPc()
+
+const bytesSent = () => app.pc.sent.reduce((total, [, bytes]) => total + bytes, 0)
+const largest = () => Math.max(...app.pc.sent.map(([, bytes]) => bytes))
+const promptsAtCodex = () => app.pc.codex.calls.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
+
+describe('order', () => {
+  it('four rounds with two pictures each and one without stay in order, live, after a disconnect and after restarts', async () => {
+    let phone = await startApp()
+    await phone.show()
+    const expected: string[] = []
+    for (let round = 1; round <= 5; round += 1) {
+      const pictures = round < 5 ? [picked(72_000, 2 * round), picked(72_000, 2 * round + 1)] : []
+      expect(await phone.send(`Question ${round}`, pictures)).toBe('sent')
+      app.pc.codex.say(`Answer ${round}`)
+      app.pc.codex.finish()
+      await settle(phone)
+      expected.push(`Question ${round}${round < 5 ? ' +2' : ''}`, `Answer ${round}`)
+      expect(phone.seen()).toEqual(expected)
+    }
+    await app.pc.disconnect()
+    await settle(phone)
+    expect(phone.seen()).toEqual(expected)
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+    phone = await phone.startAgain()
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+    // Now CodeX has other ids for all messages.
+    await app.pc.restart()
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+    phone = await phone.startAgain()
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+    expect(phone.rows().every(({ id }) => !id.startsWith('local:'))).toBe(true)
+  })
+
+  it('twenty rounds are forty messages, also after a restart with kept rows and page by page', async () => {
+    const expected: string[] = []
+    for (let round = 1; round <= 20; round += 1) {
+      const withPictures = round % 5 !== 0
+      app.pc.codex.turn([text(`Question ${round}`), ...withPictures ? [image(72_000, round), image(72_000, 100 + round)] : []], `Answer ${round}`)
+      expected.push(`Question ${round}${withPictures ? ' +2' : ''}`, `Answer ${round}`)
+    }
+    let phone = await startApp()
+    await phone.show()
+    // The latest part comes first, without the bytes of the pictures.
+    expect(phone.seen()).toEqual(expected.slice(-phone.rows().length))
+    expect(phone.get().historyHasMore).toBe(true)
+    expect(bytesSent()).toBeLessThan(40_000)
+    await phone.showAll()
+    expect(phone.seen()).toEqual(expected)
+    phone = await phone.startAgain()
+    await app.pc.restart()
+    await phone.show()
+    await phone.showAll()
+    expect(phone.seen()).toEqual(expected)
+    expect(new Set(phone.rows().map(({ id }) => id)).size).toBe(40)
+  })
+
+  it('equal words in several turns, and in one turn, stay several messages', async () => {
+    let phone = await startApp()
+    await phone.show()
+    for (let round = 1; round <= 3; round += 1) {
+      await phone.send('Go on')
+      app.pc.codex.say(`Part ${round}`)
+      if (round === 2) {
+        expect(await phone.send('Go on')).toBe('sent')
+        app.pc.codex.say('And more')
+      }
+      app.pc.codex.finish()
+      await settle(phone)
+    }
+    const expected = ['Go on', 'Part 1', 'Go on', 'Part 2', 'Go on', 'And more', 'Go on', 'Part 3']
+    expect(phone.seen()).toEqual(expected)
+    phone = await phone.startAgain()
+    await app.pc.restart()
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+  })
+
+  it('what the app has kept is shown until the PC answers, and then the chat is what the PC has', async () => {
+    let phone = await startApp()
+    await phone.show()
+    for (const round of [1, 2, 3]) app.pc.codex.turn([text(`Question ${round}`)], `Answer ${round}`)
+    await settle(phone)
+    const kept = ['Question 1', 'Answer 1', 'Question 2', 'Answer 2', 'Question 3', 'Answer 3']
+    expect(phone.seen()).toEqual(kept)
+    phone = await phone.startAgain()
+    // Meanwhile the last two turns were taken back, and another program went on from there.
+    app.pc.codex.turns.splice(1)
+    app.pc.codex.elsewhere([text('Another question')], 'Another answer')
+    await app.pc.restart()
+    // Without a connection the kept rows can be read.
+    await phone.open()
+    expect(phone.seen()).toEqual(kept)
+    await phone.show()
+    expect(phone.seen()).toEqual(['Question 1', 'Answer 1', 'Another question', 'Another answer'])
+  })
+})
+
+describe('live', () => {
+  it('two pictures of 1.65 MB each arrive as references, the stream goes on, and each can be loaded', async () => {
+    const phone = await startApp()
+    await phone.show()
+    // CodeX repeats both in item/started, item/completed and turn/completed. Each of these is over the limit of 4 MiB.
+    app.pc.codex.begin([text('Look'), image(1_650_000, 1), image(1_650_000, 2)])
+    app.pc.codex.say('Two pictures')
+    app.pc.codex.finish()
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Look +2', 'Two pictures'])
+    expect(phone.get().selectedSession?.running).toBe(false)
+    expect(largest()).toBeLessThan(20_000)
+    const { images } = phone.row('Look')
+    expect(images!.map(({ uri, bytes }) => [uri, bytes])).toEqual([[undefined, 1_650_000], [undefined, 1_650_000]])
+    const loaded = Promise.all(images!.map(phone.load))
+    await settle(phone)
+    expect((await loaded).map(uri => uri === `data:image/png;base64,${png(1_650_000, 1)}` ? 1 : uri === `data:image/png;base64,${png(1_650_000, 2)}` ? 2 : 0)).toEqual([1, 2])
+    expect(largest()).toBeLessThan(1024 * 1024)
+    // The stream has survived all of it.
+    app.pc.codex.turn([text('Thanks')], 'Welcome')
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Look +2', 'Two pictures', 'Thanks', 'Welcome'])
+  })
+
+  it('a connection that breaks in the middle of an answer goes on where it had stopped', async () => {
+    const phone = await startApp()
+    for (let round = 1; round <= 5; round += 1) app.pc.codex.turn([text(`Question ${round}`)], `${round} `.repeat(4_000))
+    await phone.show()
+    await phone.send('And now?')
+    const answer = app.pc.codex.answer()
+    answer.more('One ')
+    await settle(phone)
+    expect(phone.seen().slice(-2)).toEqual(['And now?', 'One  …'])
+    // The next update is lost together with the connection.
+    app.pc.loseAfter = 0
+    answer.more('two ')
+    await settle(phone)
+    answer.more('three')
+    app.pc.codex.tool({ type: 'commandExecution', command: 'ls', status: 'completed', aggregatedOutput: 'a b c', exitCode: 0 })
+    app.pc.sent.length = 0
+    await phone.show()
+    expect(phone.seen().slice(-3)).toEqual(['And now?', 'One two three …', '[ls]'])
+    expect(phone.rows()).toHaveLength(13)
+    // The five long answers were not sent again.
+    expect(bytesSent()).toBeLessThan(8_000)
+    answer.done()
+    app.pc.codex.finish()
+    await settle(phone)
+    expect(phone.seen().slice(-3)).toEqual(['And now?', 'One two three', '[ls]'])
+    expect(phone.get().selectedSession?.running).toBe(false)
+  })
+
+  it('a turn that is taken back disappears, and what comes instead has its place', async () => {
+    const phone = await startApp()
+    await phone.show()
+    for (const round of [1, 2]) app.pc.codex.turn([text(`Question ${round}`), image(72_000, round)], `Answer ${round}`)
+    await settle(phone)
+    const [, second] = phone.rows().flatMap(row => row.kind === 'message' ? row.images ?? [] : [])
+    // What is missing right after its end may not be written yet.
+    await vi.advanceTimersByTimeAsync(3_000)
+    app.pc.codex.turns.splice(-1)
+    app.pc.codex.turn([text('Question 2'), image(72_000, 9)], 'Another answer')
+    await settle(phone)
+    await phone.show()
+    expect(phone.seen()).toEqual(['Question 1 +1', 'Answer 1', 'Question 2 +1', 'Another answer'])
+    // The picture has the same place and size, but another content.
+    const replaced = phone.row('Question 2').images![0]!
+    expect(replaced.attachmentId).not.toBe(second!.attachmentId)
+    const loaded = phone.load(replaced)
+    await settle(phone)
+    expect(await loaded === `data:image/png;base64,${png(72_000, 9)}`).toBe(true)
+  })
+
+  it('after an update that does not fit the chat is loaded again', async () => {
+    const phone = await startApp()
+    await phone.show()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await settle(phone)
+    phone.get().handleCodexFrames([{ method: 'dsh/timeline', params: { epoch: 'other', base: 5, revision: 6, activeTurnId: null, changes: [] } }])
+    app.pc.codex.turn([text('Next')], 'Next answer')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Question', 'Answer', 'Next', 'Next answer'])
+    expect(phone.get().codexReadySessionId).toBe(SESSION)
+  })
+
+  it('a very long message is shortened until all of it is wanted', async () => {
+    const phone = await startApp()
+    await phone.show()
+    const words = 'word '.repeat(200_000).trim()
+    app.pc.codex.turn([text(words)], 'That was long')
+    app.pc.codex.turn([text('Next')], 'Answer')
+    await settle(phone)
+    const [long] = phone.rows() as Array<ReturnType<typeof phone.row>>
+    expect(long!.text.length).toBeLessThan(300_000)
+    expect(words.startsWith(long!.text.slice(0, 200_000))).toBe(true)
+    expect(long!.remoteDetail).toBeDefined()
+    const loading = phone.get().loadWholeMessage(long!, new AbortController().signal)
+    await settle(phone)
+    await loading
+    const [whole, ...others] = phone.rows() as Array<ReturnType<typeof phone.row>>
+    expect(whole!.id).toBe(long!.id)
+    expect(whole!.text === words).toBe(true)
+    expect(whole!.remoteDetail).toBeUndefined()
+    expect(others.map(({ text: value }) => value)).toEqual(['That was long', 'Next', 'Answer'])
+  })
+})
+
+describe('prompts', () => {
+  it('an added instruction stands where CodeX has taken it up', async () => {
+    let phone = await startApp()
+    await phone.show()
+    await phone.send('Build it')
+    app.pc.codex.say('Working')
+    await settle(phone)
+    expect(await phone.send('And test it', [picked(3_000, 5)])).toBe('sent')
+    app.pc.codex.say('Testing')
+    app.pc.codex.finish()
+    await settle(phone)
+    const expected = ['Build it', 'Working', 'And test it +1', 'Testing']
+    expect(phone.seen()).toEqual(expected)
+    expect(promptsAtCodex().map(({ method }) => method)).toEqual(['turn/start', 'turn/steer'])
+    phone = await phone.startAgain()
+    await app.pc.restart()
+    await phone.show()
+    expect(phone.seen()).toEqual(expected)
+  })
+
+  it('a prompt that meets a turn of another device joins it, and is shown once', async () => {
+    // The answer of CodeX is faster than what it reports, or slower.
+    for (const delay of [0, 200]) {
+      await setUp()
+      const phone = await startApp()
+      await phone.show()
+      const server = app.pc.codex.app
+      const { call } = server
+      server.call = async (method, params) => {
+        if (method !== 'turn/start') return call.call(server, method, params)
+        app.pc.codex.begin([text('From the PC')])
+        const result = await call.call(server, method, params)
+        await new Promise(resolve => setTimeout(resolve, delay))
+        return result
+      }
+      expect(await phone.send('From the phone')).toBe('sent')
+      expect(await phone.send('And this')).toBe('sent')
+      app.pc.codex.say('All done')
+      app.pc.codex.finish()
+      await settle(phone)
+      expect(phone.seen()).toEqual(['From the PC', 'From the phone', 'And this', 'All done'])
+      expect(promptsAtCodex().map(({ method }) => method)).toEqual(['turn/start', 'turn/steer'])
+      expect(phone.get().selectedSession?.running).toBe(false)
+    }
+  })
+
+  it('a prompt that the PC shows has arrived, even if the answer to it never comes', async () => {
+    const phone = await startApp()
+    await phone.show()
+    const server = app.pc.codex.app
+    const { call } = server
+    server.call = async (method, params) => {
+      const result = await call.call(server, method, params)
+      return method === 'turn/start' ? new Promise(() => {}) : result
+    }
+    const sent = phone.get().sendMessage('Do it')
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Do it'])
+    expect(phone.pending()).toEqual([])
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(await sent).toBe('kept')
+    app.pc.codex.say('Done')
+    app.pc.codex.finish()
+    await settle(phone)
+    expect(phone.seen()).toEqual(['Do it', 'Done'])
+    expect(phone.pending()).toEqual([])
+  })
+
+  it('wherever the connection breaks while a prompt is sent, it arrives once or not at all, and is shown once', async () => {
+    const outcomes = new Set<string>()
+    for (let messages = 0; messages < 8; messages += 1) {
+      await setUp()
+      const phone = await startApp()
+      await phone.show()
+      app.pc.loseAfter = messages
+      const result = await phone.send('Do it')
+      app.pc.loseAfter = undefined
+      await phone.show()
+      const arrived = promptsAtCodex().length
+      outcomes.add(`${result}, ${arrived} at CodeX`)
+      expect(phone.seen()).toEqual(arrived === 1 ? ['Do it'] : [])
+      expect(phone.pending()).toEqual([])
+      if (arrived === 1) app.pc.codex.finish()
+      await settle(phone)
+      expect(await phone.send('Go on')).toBe('sent')
+      expect(phone.seen()).toEqual(arrived === 1 ? ['Do it', 'Go on'] : ['Go on'])
+      phone.kill()
+    }
+    // It was lost on the way there, on the way back, and not at all.
+    expect([...outcomes].sort()).toEqual(['kept, 1 at CodeX', 'rejected, 0 at CodeX', 'sent, 1 at CodeX'])
+  })
+
+  it('an app that ends while it sends finds out later what became of the prompt', async () => {
+    const outcomes = new Set<string>()
+    for (let moments = 0; moments < 16; moments += 1) {
+      await setUp()
+      let phone = await startApp()
+      await phone.show()
+      void phone.get().sendMessage('Do it')
+      for (let moment = 0; moment < moments; moment += 1) await vi.advanceTimersByTimeAsync(0)
+      phone.kill()
+      await app.pc.disconnect()
+      // The PC program starts again as well. It still knows which prompts it has taken.
+      await app.pc.codex.settled()
+      await app.pc.restart()
+      phone = await startApp()
+      await phone.show()
+      const arrived = app.pc.codex.turns.length
+      const waiting = phone.pending().map(prompt => prompt.text)
+      outcomes.add(`${arrived} at CodeX, ${waiting.length} without an answer`)
+      // It stands in the chat, or in the list of prompts for which the user decides. It is never sent again by itself.
+      expect(phone.seen()).toEqual(arrived === 1 ? ['Do it'] : [])
+      expect(waiting).toEqual(arrived === 1 ? [] : waiting.slice(0, 1))
+      expect(promptsAtCodex()).toEqual([])
+      phone.kill()
+    }
+    expect([...outcomes].sort()).toEqual(['0 at CodeX, 1 without an answer', '1 at CodeX, 0 without an answer'])
+  })
+})
+
+describe('approvals', () => {
+  const ask = (id: number) => app.pc.codex.app.inbound({ kind: 'request', id, method: 'item/commandExecution/requestApproval', params: {
+    threadId: 'thread-1', turnId: app.pc.codex.last().id, itemId: app.pc.codex.last().items.at(-1)!.live.id, command: 'rm file',
+  } })
+  const answers = () => app.pc.codex.calls.filter(({ method }) => method === 'respond').map(({ params }) => params)
+
+  it('a request follows its command, survives a new connection, and is answered once', async () => {
+    const phone = await startApp()
+    await phone.show()
+    await phone.send('Clean up')
+    app.pc.codex.tool({ type: 'commandExecution', command: 'rm file', status: 'completed', aggregatedOutput: '', exitCode: 0 })
+    ask(1)
+    app.pc.codex.say('I have asked')
+    await settle(phone)
+    const waiting = ['Clean up', '[rm file]', '[approval]', 'I have asked']
+    expect(phone.seen()).toEqual(waiting)
+    await app.pc.disconnect()
+    await phone.show()
+    expect(phone.seen()).toEqual(waiting)
+    const request = phone.rows().find(row => row.kind === 'approval')!
+    const answered = phone.get().respondApproval(request.id, 'allowed-once', SESSION)
+    await settle(phone)
+    await answered
+    expect(answers()).toEqual([{ id: 1, result: { decision: 'accept' } }])
+    expect(phone.rows().filter(row => row.kind === 'approval' && row.outcome === undefined)).toEqual([])
+    app.pc.codex.finish()
+    await settle(phone)
+    expect(phone.get().selectedSession?.running).toBe(false)
+  })
+
+  it('a request that was not answered ends with its turn', async () => {
+    const phone = await startApp()
+    await phone.show()
+    await phone.send('Clean up')
+    app.pc.codex.tool({ type: 'commandExecution', command: 'rm file', status: 'completed', aggregatedOutput: '', exitCode: 0 })
+    ask(1)
+    await settle(phone)
+    await app.pc.disconnect()
+    app.pc.codex.finish('interrupted')
+    await phone.show()
+    expect(phone.rows().filter(row => row.kind === 'approval' && row.outcome === undefined)).toEqual([])
+    expect(phone.get().selectedSession?.running).toBe(false)
+    expect(answers()).toEqual([])
+  })
+})
+
+it('a phone that may not see the workspace any more gets nothing of the chat', async () => {
+  const phone = await startApp()
+  await phone.show()
+  app.pc.codex.turn([text('Question')], 'Answer')
+  await settle(phone)
+  app.pc.codex.root = '/other'
+  await app.pc.disconnect()
+  await phone.connect()
+  const opened = phone.open()
+  app.pc.codex.turn([text('Secret question')], 'Secret answer')
+  await settle(phone)
+  await opened
+  expect(phone.get().codexReadySessionId).toBeUndefined()
+  expect(JSON.stringify(phone.rows())).not.toContain('Secret')
+  expect(JSON.stringify(app.pc.sent)).not.toContain('dsh/timeline')
+})

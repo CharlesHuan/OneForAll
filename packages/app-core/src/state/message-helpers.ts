@@ -936,6 +936,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
         && a.codexTurnId === b.codexTurnId
         && a.codexTurnOpener === b.codexTurnOpener
         && a.reasoning === b.reasoning
+        && sameRemoteDetail(a.remoteDetail, b.remoteDetail)
         && a.streaming === b.streaming
         && a.streamingPhase === b.streamingPhase
         && a.requestRpcId === b.requestRpcId
@@ -956,6 +957,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
       return a.toolName === b.toolName
         && a.toolKey === b.toolKey
         && a.state === b.state
+        && a.testExitCode === b.testExitCode
         && a.arguments === b.arguments
         && a.summary === b.summary
         && sameToolDetail(a.callDetail, b.callDetail)

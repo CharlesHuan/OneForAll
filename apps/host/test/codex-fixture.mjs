@@ -68,8 +68,15 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
         case 'thread/unsubscribe': loaded = false; return { status: 'notLoaded' }
         case 'thread/resume': loaded = true; return { thread: summary() }
         case 'model/list': return { data: [{ model: 'model-1' }] }
-        case 'turn/start': return { turn: { id: fixture.begin(params.input).id, status: 'inProgress', items: [] } }
-        case 'turn/steer': fixture.steer(params.input); return { turnId: last().id }
+        case 'turn/start': {
+          // CodeX adds the prompt to a turn that runs already. Then nothing else ever has the id it returns.
+          if (running()) fixture.steer(params.input)
+          return { turn: { id: running() ? `turn-${++turnIds}` : fixture.begin(params.input).id, status: 'inProgress', items: [] } }
+        }
+        case 'turn/steer':
+          if (!running() || params.expectedTurnId !== last().id) throw Object.assign(new Error('no active turn to steer'), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32600 })
+          fixture.steer(params.input)
+          return { turnId: last().id }
         case 'turn/interrupt': void setImmediate().then(() => fixture.finish('interrupted')); return {}
       }
       throw Object.assign(new Error(`Unexpected Codex call ${method}`), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32601 })
