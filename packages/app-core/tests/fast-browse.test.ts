@@ -575,12 +575,12 @@ describe('fast browsing without changing writer ownership', () => {
     expect(state.messages.dsh?.length).toBe(1); old.resolve()
   })
 
-  it('reads a slow chat once more on a connection that still answers', async () => {
-    client.checkHealth.mockResolvedValue(true)
+  it.each([{ answers: [true] }, { answers: [false, true] }])('reads a slow chat once more on a connection that answers one of two probes: $answers', async ({ answers }) => {
+    for (const answer of answers) client.checkHealth.mockResolvedValueOnce(answer)
     client.request.mockRejectedValue(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' }))
     expect(await state.openSession(session('a'))).toBe(false)
     expect(client.request.mock.calls.filter(([method]) => method === 'thread/read')).toHaveLength(2)
-    expect(client.checkHealth).toHaveBeenCalledOnce()
+    expect(client.checkHealth).toHaveBeenCalledTimes(answers.length)
     expect(state.reconnect).not.toHaveBeenCalled()
     expect(state.connection.phase).toBe('connected')
     expect(state.error).toBe(zhCN.errors.RPC_TIMEOUT)
@@ -592,8 +592,34 @@ describe('fast browsing without changing writer ownership', () => {
     client.request.mockRejectedValue(timeout)
     state.reconnect = vi.fn(async () => { runtime.connectionGeneration++; runtime.sessionLoadGeneration++; runtime.sessionReadAbort?.abort(); return true })
     expect(await state.openSession(a)).toBe(false)
+    expect(client.checkHealth).toHaveBeenCalledTimes(2)
     expect(state.reconnect).toHaveBeenCalledTimes(1)
     expect(state.error).toBeDefined()
+  })
+
+  it.each([['TRANSPORT_CLOSED', 'The connection was closed.'], ['STREAM_TIMEOUT', 'The stream timed out.']])('makes a connection again without asking it after %s', async (code, message) => {
+    client.request.mockRejectedValue(Object.assign(new Error(message), { code }))
+    state.reconnect = vi.fn(async () => false)
+    expect(await state.openSession(session('a'))).toBe(false)
+    expect(client.checkHealth).not.toHaveBeenCalled()
+    expect(state.reconnect).toHaveBeenCalledOnce()
+    expect(state.reconnect).toHaveBeenCalledWith({ forceRelay: true, restoreSession: false })
+  })
+
+  it.each(['chat', 'connection', 'host'])('gives up the recovery of a chat if there is another %s after a failed probe', async other => {
+    const probe = deferred<boolean>()
+    client.checkHealth.mockReturnValueOnce(probe.promise)
+    client.request.mockRejectedValue(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' }))
+    const old = state.openSession(session('a'))
+    await vi.waitFor(() => expect(client.checkHealth).toHaveBeenCalledOnce())
+    if (other === 'chat') runtime.sessionLoadGeneration++
+    else if (other === 'connection') runtime.connectionGeneration++
+    else state.selectedDevice = { deviceId: 'another-host' } as never
+    probe.resolve(false)
+    expect(await old).toBe(false)
+    expect(client.checkHealth).toHaveBeenCalledOnce()
+    expect(state.reconnect).not.toHaveBeenCalled()
+    expect(client.request.mock.calls.filter(([method]) => method === 'thread/read')).toHaveLength(1)
   })
 
   it('does not reopen an abandoned conversation after a delayed reconnect', async () => {

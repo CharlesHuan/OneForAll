@@ -2098,7 +2098,7 @@ describe('session-actions handoff integration', () => {
             useAppStore.setState({ workspaces: [ws], sessions: [target] })
 
             const timeoutErr = Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' })
-            transport.checkHealth.mockResolvedValueOnce(false)
+            transport.checkHealth.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
             proxy.sessionHistory
               .mockRejectedValueOnce(timeoutErr)
               .mockResolvedValueOnce({ events: [historyEvent(1, 'user', 'Existing')], throughSeq: 1, hasMore: false })

@@ -1259,11 +1259,15 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
             set({ busyAction: undefined, error: friendlyError(error) })
             return false
           }
-          // One slow answer says nothing about the connection. While that answers
-          // it stays, with everything else that runs on it, and the chat is asked for again.
-          const alive = isRpcTimeoutError(error) && !isStreamTimeoutError(error)
-            && await runtime.connection.checkHealth().catch(() => false)
-          if (!current()) return false
+          // One slow answer says nothing about the connection, and neither does one
+          // slow probe: as after a resume, only the second that fails in a row does.
+          // While it answers it stays, with everything else that runs on it, and
+          // the chat is asked for again. Another chat or Host ends this at once.
+          let alive = false
+          for (let probes = isRpcTimeoutError(error) && !isStreamTimeoutError(error) ? 2 : 0; probes > 0 && !alive; probes -= 1) {
+            alive = await runtime.connection.checkHealth().catch(() => false)
+            if (!current() || get().selectedDevice?.deviceId !== hostId) return false
+          }
           // session.history is read-only, so it is safe to recover the stale
           // path with a fresh Relay-only connection and retry exactly once.
           // Mutating Harness calls deliberately do not use this path because a
