@@ -106,9 +106,12 @@ export async function loadOlderCodexPage(
 /** Puts the complete text of a shortened message in its place. */
 export async function loadWholeCodexMessage({ set, runtime }: SessionAccess, item: ChatMessage, signal: AbortSignal): Promise<void> {
   const chat = runtime.activeCodexChat
-  if (chat?.sessionId !== item.sessionId || item.remoteDetail === undefined) return
-  const whole = await runtime.connection.requireCodex().request('dsh/historyDetail', item.remoteDetail, signal) as CodexTimelineRecord
+  const { remoteDetail } = item
+  // Before the chat is open, its rows are only what the phone has kept.
+  if (remoteDetail === undefined || chat?.sessionId !== item.sessionId) throw new Error(strings.comfort.toolUnavailable)
+  const whole = await runtime.connection.requireCodex().request('dsh/historyDetail', remoteDetail, signal) as CodexTimelineRecord
   if (signal.aborted) return
-  chat.complete(item.remoteDetail.detailId, whole)
-  if (runtime.activeCodexChat === chat) set(state => codexChatState(state, chat))
+  if (runtime.activeCodexChat !== chat) throw new Error(strings.comfort.toolUnavailable)
+  chat.complete(remoteDetail.detailId, whole)
+  set(state => codexChatState(state, chat))
 }

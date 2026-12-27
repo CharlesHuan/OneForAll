@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatImage } from '../src/types'
+import type { ChatImage, ChatMessage } from '../src/types'
 import { image, png, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc } from './helpers/codex-phone'
 
@@ -364,34 +364,51 @@ describe('live', () => {
   })
 
   it('a very long message is shortened until all of it is wanted', async () => {
-    const phone = await startApp()
+    let phone = await startApp()
     await phone.show()
     const words = 'word '.repeat(200_000).trim()
-    app.pc.codex.turn([text(words)], 'That was long')
+    const answer = 'answer '.repeat(150_000).trim()
+    app.pc.codex.turn([text(words), image(3_000, 1)], answer)
     app.pc.codex.turn([text('Next')], 'Answer')
     await settle(phone)
-    const [long] = phone.rows() as Array<ReturnType<typeof phone.row>>
-    expect(long!.text.length).toBeLessThan(300_000)
-    expect(words.startsWith(long!.text.slice(0, 200_000))).toBe(true)
-    expect(long!.remoteDetail).toBeDefined()
-    // Twice the user leaves while it is on its way.
-    for (let time = 0; time < 2; time += 1) {
-      const left = new AbortController()
-      const passed = phone.get().loadWholeMessage(long!, left.signal).catch(({ code }) => code)
-      await Promise.resolve()
-      left.abort()
+    const load = async (row: ChatMessage, signal = new AbortController().signal) => {
+      const loading = phone.get().loadWholeMessage(row, signal).then(() => 'loaded', ({ code }) => code ?? 'failed')
       await settle(phone)
-      expect(await passed).toBe('RPC_ABORTED')
-      expect(phone.rows()[0]).toBe(long)
+      return loading
     }
-    const loading = phone.get().loadWholeMessage(long!, new AbortController().signal)
-    await settle(phone)
-    await loading
-    const [whole, ...others] = phone.rows() as Array<ReturnType<typeof phone.row>>
-    expect(whole!.id).toBe(long!.id)
-    expect(whole!.text === words).toBe(true)
-    expect(whole!.remoteDetail).toBeUndefined()
-    expect(others.map(({ text: value }) => value)).toEqual(['That was long', 'Next', 'Answer'])
+    const start = async () => { phone = await phone.startAgain(); await app.pc.restart(); await phone.show(); await phone.showAll() }
+    for (const begin of [async () => {}, start]) {
+      await begin()
+      const before = phone.rows() as ChatMessage[]
+      const [long, longAnswer] = before
+      for (const [row, all] of [[long!, words], [longAnswer!, answer]] as const) {
+        expect(row.text.length).toBeLessThan(300_000)
+        expect(all.startsWith(row.text.slice(0, 200_000))).toBe(true)
+        expect(row.remoteDetail).toBeDefined()
+      }
+      // Twice the user leaves while it is on its way.
+      for (let time = 0; time < 2; time += 1) {
+        const left = new AbortController()
+        const passed = load(long!, left.signal)
+        await Promise.resolve()
+        left.abort()
+        expect(await passed).toBe('RPC_ABORTED')
+      }
+      // Once the connection breaks. The rows that are left can still be read, and tell that there is more.
+      const broken = load(long!)
+      await app.pc.disconnect()
+      expect(await broken).not.toBe('loaded')
+      expect(await load(long!)).not.toBe('loaded')
+      expect(phone.rows()).toEqual(before)
+      await phone.show()
+      expect(await load(long!)).toBe('loaded')
+      expect(await load(longAnswer!)).toBe('loaded')
+      const [whole, wholeAnswer, ...others] = phone.rows() as ChatMessage[]
+      expect([whole!.id, wholeAnswer!.id]).toEqual([long!.id, longAnswer!.id])
+      expect([whole!.text === words, wholeAnswer!.text === answer]).toEqual([true, true])
+      expect([whole!.remoteDetail, wholeAnswer!.remoteDetail, whole!.images]).toEqual([undefined, undefined, long!.images])
+      expect(others.map(({ text: value }) => value)).toEqual(['Next', 'Answer'])
+    }
   })
 })
 

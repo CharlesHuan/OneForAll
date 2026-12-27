@@ -54,6 +54,7 @@ import { IntelligentUiCard } from '../intelligent-ui-card'
 import { harnessDisplayName, handoffPresetLabel } from './handoff-modal'
 import { createStyles } from './styles'
 import type { MarkdownChunkSection } from './transcript-chunks'
+import { WholeText } from './whole-text'
 import {
   countChatMessageMatches,
   pagedUserBoundary,
@@ -515,6 +516,7 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
           searchHighlight={searchHighlight}
         />
       </View>
+      {isLast && <WholeText item={item} />}
       {isLast && artifacts.map(ui => (
         <IntelligentUiCard key={ui.hostId + ':' + ui.sessionId + ':' + ui.uiId} artifact={ui} />
       ))}
@@ -922,6 +924,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
         {showText && (
           <AssistantMessageCallout item={item} searchHighlight={searchHighlight} />
         )}
+        <WholeText item={item} />
         {showStreaming && (
           <View style={styles.assistantText}>
             <StreamingCursor />
@@ -1008,6 +1011,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
           )}
         </View>
       )}
+      <WholeText item={item} text={displayBody} />
       {item.sendState === 'canceled'
         ? <Text style={styles.canceledText}>{zhCN.chat.sendCanceled}</Text>
         : undelivered
