@@ -327,7 +327,7 @@ export class CodexRemoteDomain {
       try {
         const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId)
         assertCurrent()
-        return result
+        return call.method === 'thread/resume' || call.method === 'thread/fork' ? withoutTurns(result) : result
       } catch (error) {
         const mapped = mapAppServerError(error)
         const upstream = this.resolveAuthorizedUpstreamFailure(
@@ -2627,6 +2627,13 @@ function codexDirectoryCrumbs(root: string, path: string): CodexDirectoryEntry[]
 
 function extractThread(result: unknown): Record<string, unknown> | undefined {
   return isRecord(result) && isRecord(result.thread) ? result.thread : undefined
+}
+
+/** Resume and fork ask CodeX for no turns. If it sends them all the same, they are replaced by the empty list that belongs there. */
+function withoutTurns(result: unknown): unknown {
+  const thread = extractThread(result)
+  return Array.isArray(thread?.turns) && thread.turns.length > 0
+    ? { ...result as Record<string, unknown>, thread: { ...thread, turns: [] } } : result
 }
 
 function extractTurnId(result: unknown): string | undefined {

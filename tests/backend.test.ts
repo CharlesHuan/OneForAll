@@ -47,10 +47,15 @@ it.skipIf(!process.env.EVA_E2E_WORKSPACE)('opens a Codex thread, approves a turn
       .resolves.toMatchObject({thread: {id: 'new-thread'}, sandbox: 'workspace-write', approvalPolicy: 'on-request'})
     await expect(codex.request('thread/resume', {threadId, permissionPreset: 'workspace-write'}))
       .resolves.toMatchObject({sandbox: {type: 'workspaceWrite'}, approvalPolicy: 'on-request'})
-    const history = await codex.request('dsh/sessionHistory', { threadId })
+    const history = await codex.request('dsh/sessionHistory', { threadId }) as { records: Array<{ event: { type: string; data: any } }> }
     expect(history).toMatchObject({ records: expect.arrayContaining([
       expect.objectContaining({ event: expect.objectContaining({ type: 'assistant/message' }) }),
     ]) })
+    // The history refers to the pictures, and each is read for itself.
+    const [, first, second] = history.records.find(({ event }) => event.type === 'user/message')!.event.data.content
+    expect(second.attachment.bytes).toBe(1_650_000)
+    const { data } = await codex.request('dsh/sessionAttachment', { threadId, attachmentId: first.attachment.attachmentId }) as { data: string }
+    expect(Buffer.from(data, 'base64').byteLength).toBe(1_650_000)
     expect((await codex.resume(threadId)).nativeId).toBe(threadId)
     const frames = vi.fn()
     const stream = await codex.subscribe(threadId, frames)
@@ -68,6 +73,12 @@ it.skipIf(!process.env.EVA_E2E_WORKSPACE)('opens a Codex thread, approves a turn
     } finally {
       await stream.close()
     }
+    const updates = vi.fn()
+    const ordered = await codex.subscribe(threadId, updates, undefined, undefined, {})
+    await ordered.close()
+    expect(ordered.timeline).toBe(true)
+    expect(updates.mock.calls.map(([{ method, params }]) => [method, params.changes.map((change: { records: unknown[] }) => change.records.length)]))
+      .toEqual([['dsh/timeline', [4, 4]]])
     expect((await codex.history(threadId)).items).toEqual(expect.arrayContaining([
       expect.objectContaining({ text: 'history reply' }),
       expect.objectContaining({ text: 'Approved: continue' }),
@@ -87,11 +98,11 @@ it.skipIf(!process.env.EVA_E2E_WORKSPACE)('opens a Codex thread, approves a turn
     const session = await acp.createSession(workspace, undefined, backend)
     await checkDenied(acp.selectPermission(session.sessionId, backend, 'danger-full-access'))
     await expect(acp.selectPermission(session.sessionId, backend, 'workspace-write')).resolves.toEqual({preset: 'workspace-write'})
-    const updates = vi.fn()
-    const subscription = await acp.openStream(session.sessionId, updates)
+    const answers = vi.fn()
+    const subscription = await acp.openStream(session.sessionId, answers)
     try {
       await acp.prompt(session.sessionId, 'hello', undefined, [], backend)
-      await vi.waitFor(() => expect(updates.mock.calls.some(([message]) =>
+      await vi.waitFor(() => expect(answers.mock.calls.some(([message]) =>
         message.frame.params?.update?.content?.text === 'ACP: hello')).toBe(true), { timeout: 5000 })
     } finally {
       await subscription.close()
