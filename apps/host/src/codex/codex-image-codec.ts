@@ -32,7 +32,7 @@ export function toolOutputImageBlocks(item: JsonRecord): JsonRecord[] {
     if (!Array.isArray(candidate)) continue
     const images = candidate.flatMap(value => {
       const block = record(value)
-      return isImageContent(block) && parseImageBlock(block) !== undefined ? [block] : []
+      return isImageContent(block) && (isPictureReference(block) || parseImageBlock(block) !== undefined) ? [block] : []
     })
     if (images.length > 0) return images
   }
@@ -64,6 +64,7 @@ export function contentBlocks(value: unknown, attachmentSeed: string): JsonRecor
 
 function imageContentBlock(block: JsonRecord, attachmentSeed: string, index: number): JsonRecord | undefined {
   if (!isImageContent(block)) return undefined
+  if (isPictureReference(block)) return { ...block }
   const image = parseImageBlock(block)
   if (image === undefined) return undefined
   const dimensions = imageDimensions(image.mediaType, image.data)
@@ -94,7 +95,7 @@ export function imageContentDigest(block: JsonRecord): string | undefined {
 }
 
 /** Finds the bytes of a picture by its id. The id of an earlier Host is only good if it means a single picture. */
-export function findImageAttachment(value: unknown, attachmentId: string): { attachment: JsonRecord; data: string; contentSha256?: string } | undefined {
+export function findImageAttachment(value: unknown, attachmentId: string): CodexPicture | undefined {
   let earlier: JsonRecord | undefined
   for (const image of projectedImages(value)) {
     if (record(image.attachment).attachmentId === attachmentId) return imageAttachment(image, attachmentId)
@@ -105,7 +106,7 @@ export function findImageAttachment(value: unknown, attachmentId: string): { att
   return earlier && imageAttachment(earlier, attachmentId)
 }
 
-function imageAttachment(image: JsonRecord, attachmentId: string) {
+function imageAttachment(image: JsonRecord, attachmentId: string): CodexPicture {
   return { attachment: { ...record(image.attachment), attachmentId }, data: image.data as string, contentSha256: imageContentDigest(image) }
 }
 
@@ -118,16 +119,33 @@ function* projectedImages(value: unknown): Generator<JsonRecord> {
   }
 }
 
-/** The same value without picture bytes. Only fields that hold a picture lose them, never a text that looks like one. */
-export function withoutPictureBytes(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutPictureBytes)
+export interface CodexPicture {
+  attachment: JsonRecord
+  data: string
+  contentSha256?: string
+}
+
+/**
+ * The same value with references in the place of pictures; `keep` receives the pictures. Only fields that hold
+ * a picture lose their bytes, never a text that looks like one.
+ */
+export function withoutPictureBytes(value: unknown, keep?: (attachmentId: string, picture: CodexPicture) => void): unknown {
+  if (Array.isArray(value)) return value.map(child => withoutPictureBytes(child, keep))
   if (!isRecord(value)) return value
   if (value.type === 'imageGeneration' && typeof value.result === 'string') return { ...value, result: '' }
   if (isImageContent(value) || value.type === 'inputImage') {
-    const { data: _data, url: _url, image_url: _image_url, imageUrl: _imageUrl, ...rest } = imageContentBlock(value, '', 0) ?? value
+    const block = imageContentBlock(value, '', 0)
+    const attachmentId = string(record(block?.attachment).attachmentId)
+    if (block !== undefined && attachmentId !== undefined && typeof block.data === 'string') keep?.(attachmentId, imageAttachment(block, attachmentId))
+    const { data: _data, url: _url, image_url: _image_url, imageUrl: _imageUrl, ...rest } = block ?? value
     return rest
   }
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, withoutPictureBytes(child)]))
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, withoutPictureBytes(child, keep)]))
+}
+
+/** A picture whose bytes were taken out earlier. */
+function isPictureReference(block: JsonRecord): boolean {
+  return block.data === undefined && block.url === undefined && /^codex-image:[\w-]{43}$/u.test(string(record(block.attachment).attachmentId) ?? '')
 }
 
 function isImageContent(block: JsonRecord): boolean {

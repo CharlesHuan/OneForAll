@@ -13,14 +13,17 @@ export const png = (bytes, fill = 7) => Buffer.concat([PNG, Buffer.alloc(bytes -
 export const image = (bytes, fill) => ({ type: 'image', url: `data:image/png;base64,${png(bytes, fill)}` })
 export const text = value => ({ type: 'text', text: value })
 
-export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
-  const turns = []
+/** With the `turns` of another fixture this is the same PC after a restart: only what is stored is left. */
+export async function codexFixture({ threadId = THREAD, paged = true, turns = [] } = {}) {
   const calls = []
   const logs = []
   let clock = 1_700_000_000_000
   let liveIds = 0
   let diskIds = 0
+  // Codex never uses the id of a turn again, but it does number items again.
+  let turnIds = Math.max(0, ...turns.map(turn => Number(turn.id.replace(/\D/g, ''))))
   let loaded = true
+  let read = Promise.resolve()
   const now = () => (clock += 1000)
   const last = () => turns.at(-1)
   const running = () => last()?.status === 'inProgress'
@@ -50,11 +53,16 @@ export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
       calls.push({ method, params })
       switch (method) {
         case 'account/read': return { requiresOpenaiAuth: false }
-        case 'project/list': return { data: [{ id: 'project', name: 'Demo', roots: [{ path: ROOT }] }] }
-        case 'thread/list': return { data: [summary()] }
+        case 'project/list': return { data: [{ id: fixture.root === ROOT ? 'project' : 'other', name: 'Demo', roots: [{ path: fixture.root }] }] }
+        case 'thread/list': return { data: fixture.root === ROOT ? [summary()] : [] }
         case 'thread/read': return { thread: params.includeTurns ? { ...summary(), turns: turns.map(stored) } : summary() }
-        case 'thread/turns/list': if (paged) return { data: turns.map(stored) }; break
-        case 'thread/items/list': if (paged) return { data: stored(turns.find(turn => turn.id === params.turnId)).items }; break
+        case 'thread/turns/list': {
+          if (!paged) break
+          const data = structuredClone(turns.map(stored))
+          await read
+          return { data }
+        }
+        case 'thread/items/list': if (paged) return { data: stored(turns.find(turn => turn.id === params.turnId)).items.map(item => ({ item })) }; break
         case 'thread/goal/get': return { goal: null }
         case 'thread/unsubscribe': loaded = false; return { status: 'notLoaded' }
         case 'thread/resume': loaded = true; return { thread: summary() }
@@ -74,12 +82,15 @@ export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
     turn.items.push(item)
     return item
   }
+  const start = () => turns.push({ id: `turn-${++turnIds}`, status: 'inProgress', startedAt: now(), items: [] })
   const report = (item, method = 'item/completed') => emit(method, { turnId: last().id, item: item.live })
   const fixture = {
     turns, calls, logs, app, last,
+    /** The workspace that phones may see. Another one takes the chat away from them. */
+    root: ROOT,
     /** A user starts a turn: turn/started and the message with everything it contains. */
     begin(input) {
-      turns.push({ id: `turn-${turns.length + 1}`, status: 'inProgress', startedAt: now(), items: [] })
+      start()
       emit('turn/started', { turn: { id: last().id, status: 'inProgress', items: [], ...time(last()) } })
       fixture.steer(input)
       return last()
@@ -89,17 +100,27 @@ export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
       report(item, 'item/started')
       report(item)
     },
-    /** An answer that arrives in parts. */
-    say(value, parts = 1) {
+    /** An answer that is still being written. The disk has it when it is complete. */
+    answer() {
       const item = append({ type: 'agentMessage', text: '' })
       report(item, 'item/started')
-      const size = Math.ceil(value.length / parts)
-      for (let index = 0; index < value.length; index += size) {
-        item.live.text = value.slice(0, index + size)
-        emit('item/agentMessage/delta', { turnId: last().id, itemId: item.live.id, delta: value.slice(index, index + size) })
+      return {
+        more(delta) {
+          item.live.text += delta
+          emit('item/agentMessage/delta', { turnId: last().id, itemId: item.live.id, delta })
+        },
+        done() {
+          item.disk.text = item.live.text
+          report(item)
+        },
       }
-      item.disk.text = value
-      report(item)
+    },
+    /** A complete answer that arrives in parts. */
+    say(value, parts = 1) {
+      const answer = fixture.answer()
+      const size = Math.ceil(value.length / parts)
+      for (let index = 0; index < value.length; index += size) answer.more(value.slice(index, index + size))
+      answer.done()
     },
     tool(live) {
       const item = append(live)
@@ -116,6 +137,20 @@ export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
       fixture.say(answer)
       fixture.finish()
     },
+    /** Another program writes a turn. Nothing reports it. */
+    elsewhere(input, answer) {
+      start()
+      append({ type: 'userMessage', content: content(input) })
+      append({ type: 'agentMessage', text: answer })
+      Object.assign(last(), { status: 'completed', completedAt: now() })
+    },
+    /** What is read from the disk now arrives only after the returned function was called. */
+    slowDisk() {
+      let release
+      read = new Promise(resolve => { release = resolve })
+      return () => { read = Promise.resolve(); release() }
+    },
+    emit,
     domain: undefined,
     /** An authenticated phone connection. */
     connect(connectionId = 'first', peerDeviceId = 'phone') {
@@ -127,10 +162,14 @@ export async function codexFixture({ threadId = THREAD, paged = true } = {}) {
       })
       return { peer, events, frames: () => events.filter(entry => entry.event === 'codex.app.frame').map(entry => entry.data.frame) }
     },
-    /** Waits until everything reported so far has passed the domain. */
+    /** Waits until everything reported so far has passed the domain and has been sent. */
     async settled() {
       do await setImmediate()
       while (domain.inboundChains.size > 0)
+      for (const timeline of domain.timelines.timelines.values()) {
+        while (timeline.reading !== undefined) await timeline.reading.catch(() => {})
+        await Promise.all([...timeline.followers].map(follower => follower.flush()))
+      }
     },
     async close() { await domain.close() },
   }

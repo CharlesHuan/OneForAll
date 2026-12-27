@@ -40,7 +40,7 @@ function shorterParams(params: unknown): Array<() => unknown> {
   return [() => params, visible, () => shortenTexts(params, SHORT_TEXT)]
 }
 
-function shortenTexts(value: unknown, limit: number): unknown {
+export function shortenTexts(value: unknown, limit: number): unknown {
   if (typeof value === 'string') return value.length <= limit ? value : value.slice(0, limit) + SHORTENED
   if (Array.isArray(value)) return value.map(child => shortenTexts(child, limit))
   if (!isRecord(value)) return value

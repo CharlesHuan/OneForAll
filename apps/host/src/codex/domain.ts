@@ -5,8 +5,8 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
-import type { CodexAppFrameData, CodexAppStreamClosedData, CodexNativeWriterStatus, CodexPermissionPreset, CodexThreadWriterStatus } from '@dsh-remote/protocol'
-import { codexThreadWriterProcessSchema } from '@dsh-remote/protocol'
+import type { CodexAppFrameData, CodexAppStreamClosedData, CodexNativeWriterStatus, CodexPermissionPreset, CodexThreadWriterStatus, CodexTimelineCursor } from '@dsh-remote/protocol'
+import { CODEX_TIMELINE_METHOD, codexThreadWriterProcessSchema } from '@dsh-remote/protocol'
 import {
   clampDetachedApprovalGraceSec,
   DEFAULT_DETACHED_APPROVAL_GRACE_SEC,
@@ -44,10 +44,13 @@ import {
 import { findImageAttachment } from './codex-image-codec.js'
 import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
+import { CodexPayloadStore } from './payload-store.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
 import { CodexThreadLifecycle } from './thread-lifecycle.js'
 import { inspectThreadWriterStatus } from './thread-writer-status.js'
+import { CodexTimelines } from './timeline.js'
+import type { CodexTimelineFollower, FollowerOptions } from './timeline-follower.js'
 import { paginateCodexNativeHistory, projectCodexNativeHistory } from './virtual-history.js'
 
 const APPROVAL_TTL_MS = 5 * 60_000
@@ -61,6 +64,8 @@ const MAX_CODEX_PAGES = 32
 const CODEX_HISTORY_PAGE_LIMIT = 25
 const MAX_CODEX_HISTORY_PAGES = 64
 const CODEX_DIRECTORY_ENTRY_LIMIT = 500
+/** Hosts before the content ids numbered pictures by their position in the chat. */
+const EARLIER_ATTACHMENT_ID = /^codex-image:[0-9a-f]{8}:\d+$/u
 export const MAX_BUFFERED_CODEX_FRAMES = 200
 const MAX_BUFFERED_CODEX_THREADS = 64
 const CODEX_FRAME_BUFFER_TTL_MS = 5 * 60_000
@@ -175,6 +180,9 @@ export class CodexRemoteDomain {
   private readonly settledApprovals = new Map<string | number, { handle: string; threadId: string }>()
   private readonly permissionPresets = new Map<string, { preset: CodexPermissionPreset; selectedBy?: string }>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
+  private readonly payloads = new CodexPayloadStore()
+  private readonly payloadReads = new Map<string, Promise<Map<string, unknown>>>()
+  private readonly timelines = new CodexTimelines(this.payloads)
   private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
   private readonly detachedApprovalGraceMs: number
   private nextBufferSeq = 1
@@ -309,7 +317,7 @@ export class CodexRemoteDomain {
     return bridge
   }
 
-  async call(connectionId: string, input: unknown): Promise<unknown> {
+  async call(connectionId: string, input: unknown, promptId?: string): Promise<unknown> {
     const envelope = parseCallEnvelope(input)
     const call = parseCodexCall(envelope.method, envelope.params, this.allowFullAccess)
     const assertCurrent = this.captureCallScope(connectionId)
@@ -317,7 +325,7 @@ export class CodexRemoteDomain {
     const threadId = threadIdFromParams(call.params)
     const action = async () => {
       try {
-        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope)
+        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId)
         assertCurrent()
         return result
       } catch (error) {
@@ -430,6 +438,7 @@ export class CodexRemoteDomain {
     call: ReturnType<typeof parseCodexCall>,
     assertCurrent: () => void,
     diagnosticScope: { authorized: boolean },
+    promptId?: string,
   ): Promise<unknown> {
     assertCurrent()
     const attached = this.peers.has(connectionId)
@@ -513,10 +522,14 @@ export class CodexRemoteDomain {
       })
       assertCurrent()
       if (watermark !== undefined) this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
+      // Pictures would fill the pages. The phone reads them one by one.
+      const turns = (thread.turns as Record<string, unknown>[]).map(turn => ({
+        ...turn, items: this.payloads.withoutPictures(threadId!, String(turn.id), turn.items),
+      }))
       let page: ReturnType<typeof paginateCodexNativeHistory>
       try {
         page = paginateCodexNativeHistory(
-          projectCodexNativeHistory(thread, `codex:${threadId}`),
+          projectCodexNativeHistory({ ...thread, turns }, `codex:${threadId}`),
           {
             beforeSeq: optionalInteger(call.params.beforeSeq),
             throughSeq: optionalInteger(call.params.throughSeq),
@@ -544,18 +557,6 @@ export class CodexRemoteDomain {
         permissionPreset: this.permissionPresets.get(threadId!)?.preset ?? null,
       }
     }
-    if (call.method === 'dsh/sessionAttachment') {
-      const attachmentId = call.params.attachmentId as string
-      const thread = await this.readThreadForHistory(connectionId, threadId!, () => {
-        diagnosticScope.authorized = true
-      })
-      const history = projectCodexNativeHistory(thread, `codex:${threadId}`)
-      const found = findImageAttachment(history.entries, attachmentId)
-      if (found === undefined) {
-        throw new RpcError('CODEX_ATTACHMENT_NOT_FOUND', 'The CodeX image is not available in this Session.')
-      }
-      return found
-    }
     if (call.method === 'dsh/directoryList') {
       return this.listCodexDirectory(call.params.path as string)
     }
@@ -566,6 +567,21 @@ export class CodexRemoteDomain {
       if (!allowedThread?.cwd) throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The original workspace is not available.')
       await this.requireCodexWorkspacePath(allowedThread.cwd)
       assertCurrent()
+    }
+    if (call.method === CODEX_TIMELINE_METHOD) {
+      diagnosticScope.authorized = true
+      const timeline = this.timelines.get(threadId!)
+      if (call.params.before !== undefined) return timeline.page(call.params.before as { epoch: string; turnId: string; at: number })
+      await timeline.refresh(() => this.readThreadForHistory(connectionId, threadId!))
+      return { epoch: timeline.epoch, revision: timeline.revision }
+    }
+    if (call.method === 'dsh/sessionAttachment' || call.method === 'dsh/historyDetail') {
+      diagnosticScope.authorized = true
+      const picture = call.method === 'dsh/sessionAttachment'
+      const found = await this.readPayload(connectionId, threadId!, (picture ? call.params.attachmentId : call.params.detailId) as string)
+      if (found !== undefined) return found
+      throw picture ? new RpcError('CODEX_ATTACHMENT_NOT_FOUND', 'The CodeX image is not available in this Session.')
+        : new RpcError('HISTORY_DETAIL_EXPIRED', 'Tool details expired. Reopen the conversation and try again.')
     }
     if (call.method === 'dsh/threadWriterStatus') {
       diagnosticScope.authorized = true
@@ -687,10 +703,15 @@ export class CodexRemoteDomain {
               ...(inherit ? {} : codexTurnPermissionParams(permission.fullAccess, allowedThread?.cwd)),
             }
           : permission.params
+      const prompt = promptId === undefined || threadId === undefined ? undefined
+        : this.timelines.expectPrompt(threadId, promptId, call.method === 'turn/start', call.params.input)
       let result: unknown
       try {
         result = await this.callUpstream(call.method, upstreamParams)
+        prompt?.accepted(extractTurnId(result))
       } catch (error) {
+        // After a timeout the prompt can still arrive.
+        if (errorCode(error) !== 'CODEX_REQUEST_TIMEOUT') prompt?.failed()
         assertCurrent()
         // App Server rejects thread/resume when this process already has the
         // thread loaded. Remote callers should be able to resume defensively
@@ -862,6 +883,8 @@ export class CodexRemoteDomain {
       this.turnOwners.clear()
       this.permissionPresets.clear()
       this.recentFrames.clear()
+      this.timelines.clear()
+      this.payloads.clear()
       this.knownThreadPromises.clear()
       const pendingOnReconfigure = [...this.approvals.values()]
       this.approvals.clear()
@@ -918,6 +941,8 @@ export class CodexRemoteDomain {
     this.turnOwners.clear()
     this.permissionPresets.clear()
     this.recentFrames.clear()
+    this.timelines.clear()
+    this.payloads.clear()
     this.threadMeta.clear()
     this.inboundChains.clear()
     this.pendingRequestThreads.clear()
@@ -998,6 +1023,7 @@ export class CodexRemoteDomain {
     this.turnOwners.clear()
     this.permissionPresets.clear()
     this.recentFrames.clear()
+    this.timelines.clear()
     this.approvals.clear()
     this.detachedApprovalBudget.releasePrefix('codex:')
     if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
@@ -1176,6 +1202,15 @@ export class CodexRemoteDomain {
     }, receivedAt)
   }
 
+  followTimeline(
+    connectionId: string,
+    threadId: string,
+    cursor: CodexTimelineCursor | undefined,
+    options: FollowerOptions,
+  ): Promise<CodexTimelineFollower> {
+    return this.timelines.get(threadId).follow(cursor, () => this.readThreadForHistory(connectionId, threadId), options)
+  }
+
   /** Synthesize live pending approvals for a newly attached stream without polluting `recentFrames`. */
   async deliverPendingApprovals(
     connectionId: string,
@@ -1297,10 +1332,12 @@ export class CodexRemoteDomain {
     rawFrame: { method: string; params: unknown },
     receivedAt = Date.now(),
   ): Promise<void> {
-    const frame = fitCodexFrame({
+    const complete = {
       method: rawFrame.method,
       params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
-    })
+    }
+    this.timelines.observe(threadId, complete, receivedAt)
+    const frame = fitCodexFrame(complete)
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
       this.bufferFrame(threadId, frame, receivedAt)
@@ -1691,6 +1728,41 @@ export class CodexRemoteDomain {
       // of replacing a previously populated baseline with a successful blank.
       throw legacyError
     }
+  }
+
+  /**
+   * A picture or a long record by its id: from memory, else from its turn, else from the whole chat. The caller
+   * has checked that the chat may be read. Requests at the same time share one reading.
+   */
+  private async readPayload(connectionId: string, threadId: string, id: string): Promise<unknown> {
+    if (EARLIER_ATTACHMENT_ID.test(id)) {
+      const thread = await this.readThreadForHistory(connectionId, threadId)
+      return findImageAttachment(projectCodexNativeHistory(thread, `codex:${threadId}`).entries, id)
+    }
+    const kept = this.payloads.find(threadId, id)
+    if (kept !== undefined) return kept
+    for (const turnId of new Set([this.payloads.turnOf(threadId, id), undefined])) {
+      const key = JSON.stringify([threadId, turnId])
+      const reading = this.payloadReads.get(key) ?? this.readPayloads(connectionId, threadId, turnId).finally(() => this.payloadReads.delete(key))
+      this.payloadReads.set(key, reading)
+      const found = (await reading).get(id)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+
+  private async readPayloads(connectionId: string, threadId: string, turnId: string | undefined): Promise<Map<string, unknown>> {
+    if (turnId !== undefined) {
+      try {
+        return this.payloads.keepTurn(threadId, turnId, await this.readThreadItems(threadId, turnId))
+      } catch (error) {
+        // Older CodeX versions cannot read a single turn.
+        if (!isHistoryReadRecoverable(error)) throw error
+        return new Map()
+      }
+    }
+    const { turns } = await this.readThreadForHistory(connectionId, threadId)
+    return new Map((turns as Record<string, unknown>[]).flatMap(turn => [...this.payloads.keepTurn(threadId, String(turn.id), turn.items)]))
   }
 
   private async readThreadTurns(

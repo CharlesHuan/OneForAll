@@ -6,10 +6,25 @@ type Detail = {threadId: string; record: unknown; bytes: number; until: number}
 const details = new WeakMap<object, Map<string, Detail>>()
 const MAX_CACHE = 16 * 1024 * 1024
 const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v), 'utf8')
+/** Results from this size on are loaded when they are opened. */
+export const TOOL_DETAIL_BYTES = 4096
+/** The handles of the timeline name the content. They hold on every connection and are answered by the domain. */
+export const CONTENT_DETAIL_PREFIX = 'codex-detail:'
+const isContentDetail = (id: unknown) => typeof id === 'string' && id.startsWith(CONTENT_DETAIL_PREFIX)
+/** The row of a tool result without its output, with the handle to load it. */
+export function toolResultPreview(raw: unknown, remoteDetail: {threadId: string; detailId: string}): Obj {
+  const record = object(raw), event = object(record.event), data = object(event.data), message = object(data.message)
+  return {...record, view: undefined, event: {...event, data: {
+    id: data.id, callId: data.callId, name: data.name, toolName: data.toolName, turn: data.turn, step: data.step,
+    message: {source: message.source, isError: message.isError === true || (Array.isArray(message.content) && message.content.some(v => object(v).isError === true)), content: [{type: 'text', text: 'Expand to load tool output'}]},
+    isError: data.isError === true, failed: data.failed, error: data.error ? {message: 'Tool execution failed'} : undefined,
+    remoteDetail,
+  }}}
+}
 /** Ephemeral read-only detail handles are bound to one authenticated peer, never written to disk. */
 export async function previewCall(peer: object, input: unknown, invoke: (input: unknown) => Promise<unknown>): Promise<unknown> {
   const call = object(input), params = object(call.params)
-  if (call.method === 'dsh/historyDetail') {
+  if (call.method === 'dsh/historyDetail' && !isContentDetail(params.detailId)) {
     if (Object.keys(call).some(k => !['method', 'params'].includes(k)) || Object.keys(params).some(k => !['threadId', 'detailId'].includes(k))
       || typeof params.threadId !== 'string' || typeof params.detailId !== 'string') throw new RpcError('INVALID_MESSAGE', 'Invalid history detail request.')
     const detail = details.get(peer)?.get(params.detailId)
@@ -30,8 +45,8 @@ export async function previewCall(peer: object, input: unknown, invoke: (input: 
   const pending = new Map<string, Detail>()
   let pendingBytes = 0
   const records = result.records.map(raw => {
-    const record = object(raw), event = object(record.event), data = object(event.data)
-    if (event.type !== 'tool/result' || size(record) < 4096) return raw
+    const record = object(raw)
+    if (object(record.event).type !== 'tool/result' || size(record) < TOOL_DETAIL_BYTES) return raw
     const bytes = size(record)
     if (bytes > MAX_CACHE) return raw
     if (pending.size >= 64 || pendingBytes + bytes > MAX_CACHE) {
@@ -40,13 +55,7 @@ export async function previewCall(peer: object, input: unknown, invoke: (input: 
     const id = randomUUID()
     pending.set(id, {threadId: params.threadId as string, record: raw, bytes, until: Date.now() + 10 * 60_000})
     pendingBytes += bytes
-    const message = object(data.message)
-    return {...record, view: undefined, event: {...event, data: {
-      id: data.id, callId: data.callId, name: data.name, toolName: data.toolName, turn: data.turn, step: data.step,
-      message: {source: message.source, isError: message.isError === true || (Array.isArray(message.content) && message.content.some(v => object(v).isError === true)), content: [{type: 'text', text: 'Expand to load tool output'}]},
-      isError: data.isError === true, failed: data.failed, error: data.error ? {message: 'Tool execution failed'} : undefined,
-      remoteDetail: {threadId: params.threadId, detailId: id},
-    }}}
+    return toolResultPreview(raw, {threadId: params.threadId as string, detailId: id})
   })
   const preview = {...result, records}
   if (size(preview) > 2 * 1024 * 1024) throw new RpcError('RESPONSE_TOO_LARGE', 'History requires chunked transfer.')

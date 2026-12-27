@@ -143,7 +143,9 @@ test('a picture is identified by its content, because Codex numbers items again 
   assert.notEqual(second.attachment.attachmentId, first.attachment.attachmentId)
   assert.deepEqual({ ...second.attachment, attachmentId: '' }, { ...first.attachment, attachmentId: '' })
   assert.equal((await read(second.attachment.attachmentId)).data, png(72_000, 2))
-  await assert.rejects(read(first.attachment.attachmentId), { code: 'CODEX_ATTACHMENT_NOT_FOUND' })
+  // An id means one picture for ever, also when that is no longer part of the chat.
+  assert.equal((await read(first.attachment.attachmentId)).data, png(72_000, 1))
+  await assert.rejects(read(`codex-image:${'A'.repeat(43)}`), { code: 'CODEX_ATTACHMENT_NOT_FOUND' })
   // The same picture keeps its id under any item id. An id saved from an earlier Host still finds what is there now and says which picture it is.
   codex.turns[0].items[0].disk.id = 'item-7'
   assert.deepEqual((await reference()).attachment, second.attachment)

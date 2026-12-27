@@ -67,6 +67,15 @@ export interface ProjectedNativeEvent {
   view?: ToolEventView
 }
 
+/** The items of a turn in their order, each with the tool pictures that are shown with it. */
+export function codexTurnItems(value: unknown): Array<{ item: JsonRecord; images: JsonRecord[]; opener: boolean }> {
+  const items = coalesceCodexSubAgentActivities(array(value))
+  const toolImages = items.flatMap(toolOutputImageBlocks)
+  const opener = items.findIndex(item => item.type === 'userMessage')
+  const imageOwner = items.findLastIndex(item => item.type === 'agentMessage')
+  return items.map((item, index) => ({ item, images: index === imageOwner ? toolImages : [], opener: index === opener }))
+}
+
 export function projectCodexNativeHistory(
   thread: JsonRecord,
   sessionId: string,
@@ -109,21 +118,13 @@ export function projectCodexNativeHistory(
   }
   for (const rawTurn of array(thread.turns)) {
     const turn = record(rawTurn)
-    const turnItems = coalesceCodexSubAgentActivities(array(turn.items))
-    const toolImages = turnItems.flatMap(toolOutputImageBlocks)
-    const openerIndex = turnItems.findIndex(item => item.type === 'userMessage')
-    let imageOwner = -1
-    for (let index = 0;index < turnItems.length;index += 1) {
-      if (turnItems[index]!.type === 'agentMessage') imageOwner = index
-    }
     turnNumber += 1
     const turnActive = isActiveCodexTurn(turn)
     const nativeTurnId = typeof turn.id === 'string' && turn.id.length > 0 ? turn.id : undefined
     const time = normalizeTime(turn.createdAt) || normalizeTime(turn.startedAt) || normalizeTime(thread.createdAt) || Date.now()
     append('turn/start', { turn: turnNumber, ...(nativeTurnId === undefined ? {} : { nativeTurnId }) }, time)
     append('step/start', { turn: turnNumber, step: 1 }, time)
-    for (let itemIndex = 0;itemIndex < turnItems.length;itemIndex += 1) {
-      const item = turnItems[itemIndex]!
+    for (const { item, images, opener } of codexTurnItems(turn.items)) {
       let toolCallSeq: number | undefined
       const turnModel = projectCodexModel(turn)
       const selection: CodexModelSelection = turnModel.model === undefined
@@ -140,7 +141,7 @@ export function projectCodexNativeHistory(
         undefined,
         selection,
         sessionId,
-        itemIndex === imageOwner ? toolImages : [],
+        images,
         cacheToolImages,
       )) {
         // An image prompt can fill a page by itself, without turn/start.
@@ -148,7 +149,7 @@ export function projectCodexNativeHistory(
         const eventSeq = append(
           event.type,
           (prompt || event.type === 'assistant/message') && nativeTurnId !== undefined
-            ? { ...record(event.data), codexTurnId: nativeTurnId, ...(prompt ? { codexTurnOpener: itemIndex === openerIndex } : {}) }
+            ? { ...record(event.data), codexTurnId: nativeTurnId, ...(prompt ? { codexTurnOpener: opener } : {}) }
             : event.data,
           normalizeTime(item.createdAt) || time,
           event.view,
