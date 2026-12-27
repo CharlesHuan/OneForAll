@@ -1,5 +1,6 @@
 import { coalesceCodexSubAgentActivities, projectCodexModel, projectCodexThread } from '@dsh-remote/client-core'
 import type { CodexPermissionSnapshot } from '@dsh-remote/protocol'
+import { atOnce, type Steps } from '../event-loop.js'
 import type { HarnessSessionGeneration } from '../harness-version.js'
 import {
   selectVirtualHistorySlice,
@@ -76,12 +77,17 @@ export function codexTurnItems(value: unknown): Array<{ item: JsonRecord; images
   return items.map((item, index) => ({ item, images: index === imageOwner ? toolImages : [], opener: index === opener }))
 }
 
-export function projectCodexNativeHistory(
+export function projectCodexNativeHistory(...values: Parameters<typeof codexNativeHistorySteps>): CodexNativeHistory {
+  return atOnce(codexNativeHistorySteps(...values))
+}
+
+/** The same, one item after the other. */
+export function* codexNativeHistorySteps(
   thread: JsonRecord,
   sessionId: string,
   sessionGeneration: HarnessSessionGeneration = 'legacy',
   cacheToolImages?: (images: JsonRecord[]) => void,
-): CodexNativeHistory {
+): Steps<CodexNativeHistory> {
   const entries: CodexNativeHistory['entries'] = []
   let seq = 0
   let turnNumber = 0
@@ -157,6 +163,7 @@ export function projectCodexNativeHistory(
         )
         if (event.type === 'tool/call') toolCallSeq = eventSeq
       }
+      yield
     }
     if (turnActive) continue
     append('step/end', { turn: turnNumber, step: 1 }, normalizeTime(turn.updatedAt) || normalizeTime(turn.completedAt) || time)

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { CodexAppServerError } from '../src/codex/app-server.ts'
 import { PromptReceipts } from '../src/prompt-receipts.ts'
 import {
   applyCodexTimelineUpdate, codexTimelineCursor, createCodexTimelineJoiner, prependCodexTimelinePage,
@@ -44,7 +45,16 @@ function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'phone') {
     close: () => peer.closeStream({ streamId: `stream-${streams}` }),
     async older() {
       const { epoch, turnId, at } = codexTimelineCursor(phone.view)
-      const page = await peer.call({ method: 'dsh/timeline', params: { threadId: THREAD, before: { epoch, turnId, at } } })
+      let page
+      try {
+        page = await peer.call({ method: 'dsh/timeline', params: { threadId: THREAD, before: { epoch, turnId, at } } })
+      } catch (error) {
+        // The order has changed. The new one arrives through the stream.
+        if (error.code !== 'REQUEST_CONFLICT') throw error
+        await phone.take()
+        assert.notEqual(phone.view.epoch, epoch)
+        return
+      }
       assert.ok(JSON.stringify(page).length < 600 * 1024)
       phone.view = prependCodexTimelinePage(phone.view, page)
       assert.ok(phone.view)
@@ -215,13 +225,13 @@ test('a page that was read before its part changed is refused, and read again', 
   await phone.open()
   const { epoch, turnId, at } = codexTimelineCursor(phone.view)
   const page = await phone.call('dsh/timeline', { before: { epoch, turnId, at } })
-  // Another program completes an answer in the part that is not loaded.
-  pc.turns[3].items[1].disk.text = 'A4 and more'
+  // Another program completes an answer in the part that the phone has not loaded.
+  pc.turns[30].items[1].disk.text = 'A31 and more'
   await phone.call('dsh/timeline')
   await phone.take()
   assert.equal(prependCodexTimelinePage(phone.view, page), undefined)
   await phone.all()
-  assert.equal(spoken(phone.view)[7], 'A4 and more')
+  assert.equal(spoken(phone.view)[61], 'A31 and more')
   assert.equal(spoken(phone.view).length, 80)
 })
 
@@ -277,6 +287,190 @@ test('prompts keep the number the phone gave them, also with equal texts and add
   const again = timelinePhone(codex, 'later')
   await again.open()
   assert.deepEqual(numbers(again.view), expected)
+})
+
+/** From now on every page of turns but the first one is on its way for a while. Returns those, and a function that lets all arrive. */
+function holdOlderPages({ app }) {
+  const { call } = app
+  const waiting = []
+  app.call = async (method, params, ...rest) => {
+    const answer = await call.call(app, method, params, ...rest)
+    if (method === 'thread/turns/list' && params.cursor !== undefined) await new Promise(go => waiting.push(go))
+    return answer
+  }
+  return { waiting, release() { app.call = call; for (const go of waiting.splice(0)) go() } }
+}
+const talk = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => [`Q${from + index}`, `A${from + index}`]).flat()
+const pagesOf = codex => codex.calls.filter(call => call.method === 'thread/turns/list')
+
+test('a long chat is there after its first page, goes on while a phone waits for more, and keeps its order', { timeout: 10_000 }, async t => {
+  const codex = await codexFixture({ pageTurns: 25 })
+  t.after(() => codex.close())
+  for (let turn = 1; turn <= 300; turn += 1) codex.elsewhere([text(`Q${turn}`), image(5_000, turn)], `A${turn}`)
+  const disk = holdOlderPages(codex)
+  const phone = timelinePhone(codex)
+  await phone.open()
+  assert.deepEqual(spoken(phone.view), talk(293, 300))
+  assert.equal(phone.view.hasMore, true)
+  assert.equal(pagesOf(codex).length, 1)
+
+  // The user scrolls up, and gets on with the chat.
+  const older = phone.older()
+  codex.begin([text('Q301')])
+  const answer = codex.answer()
+  answer.more('A3')
+  await phone.take()
+  assert.equal(disk.waiting.length, 1)
+  assert.deepEqual(spoken(phone.view), [...talk(293, 300), 'Q301', 'A3'])
+  disk.release()
+  await older
+  answer.more('01')
+  answer.done()
+  codex.finish()
+  await phone.take()
+  const { epoch } = phone.view
+  assert.deepEqual(spoken(await phone.all()), talk(1, 301))
+  assert.equal(phone.view.epoch, epoch)
+  assert.deepEqual(ids(phone.view), [...new Set(ids(phone.view))])
+  // Every part of the chat has been read once.
+  const cursors = pagesOf(codex).flatMap(({ params }) => params.cursor ?? [])
+  assert.deepEqual(cursors, [...new Set(cursors)])
+})
+
+test('reported turns stand in the right place, although only the end of the chat was read', async t => {
+  const codex = await codexFixture({ pageTurns: 2 })
+  t.after(() => codex.close())
+  // Nobody has read the chat when these are reported.
+  for (let turn = 1; turn <= 5; turn += 1) codex.turn([text(`Q${turn}`)], `A${turn}`)
+  const phone = timelinePhone(codex)
+  await phone.open()
+  assert.deepEqual(spoken(phone.view), talk(4, 5))
+  assert.deepEqual(spoken(await phone.all()), talk(1, 5))
+
+  // CodeX only knows the second in which a turn began.
+  const quick = await codexFixture({ pageTurns: 1 })
+  t.after(() => quick.close())
+  for (let turn = 1; turn <= 2; turn += 1) quick.turn([text(`Q${turn}`)], `A${turn}`)
+  quick.turns[1].startedAt = quick.turns[0].startedAt
+  const other = timelinePhone(quick)
+  await other.open()
+  await other.all()
+  assert.deepEqual(spoken(await other.take()), talk(1, 2))
+})
+
+test('what another program has written or taken back is found without reading the whole chat', async t => {
+  const codex = await codexFixture({ pageTurns: 2 })
+  t.after(() => codex.close())
+  const phone = timelinePhone(codex)
+  await phone.open()
+  assert.deepEqual(phone.view.turns, [])
+  const write = (from, to) => { for (let turn = from; turn <= to; turn += 1) codex.elsewhere([text(`Q${turn}`)], `A${turn}`) }
+  const look = async () => {
+    const before = pagesOf(codex).length
+    await phone.call('dsh/timeline')
+    await phone.take()
+    return pagesOf(codex).length - before
+  }
+  write(1, 2)
+  await look()
+  assert.deepEqual(spoken(phone.view), talk(1, 2))
+  write(3, 40)
+  // After a few pages without anything known the phone begins again at the end.
+  assert.ok(await look() <= 4)
+  assert.deepEqual(spoken(phone.view).slice(-2), talk(40, 40))
+
+  // The turn at which the next page begins is gone.
+  codex.turns.splice(5)
+  write(6, 6)
+  await phone.older()
+  assert.deepEqual(spoken(await phone.all()), talk(1, 6))
+})
+
+test('a page that arrives after its turns were taken back is not shown', async t => {
+  const codex = await codexFixture({ pageTurns: 10 })
+  t.after(() => codex.close())
+  for (let turn = 1; turn <= 30; turn += 1) codex.elsewhere([text(`Q${turn}`)], `A${turn}`)
+  const phone = timelinePhone(codex)
+  await phone.open()
+  const disk = holdOlderPages(codex)
+  const older = phone.older()
+  while (disk.waiting.length === 0) await setImmediate()
+  codex.turns.splice(5)
+  codex.elsewhere([text('Q6')], 'A6')
+  await phone.call('dsh/timeline')
+  await phone.take()
+  assert.deepEqual(spoken(phone.view), talk(1, 6))
+  disk.release()
+  await older
+  assert.deepEqual(spoken(await phone.take()), talk(1, 6))
+  assert.deepEqual(spoken(await fresh(codex)), talk(1, 6))
+})
+
+test('a phone gets what was read for one that has left, and one that comes back the part it had', async t => {
+  const codex = await codexFixture({ pageTurns: 10 })
+  t.after(() => codex.close())
+  for (let turn = 1; turn <= 60; turn += 1) codex.elsewhere([text(`Q${turn}`)], `A${turn}`)
+  const release = codex.slowDisk()
+  const first = timelinePhone(codex)
+  const left = assert.rejects(first.open(), { code: 'CODEX_CONNECTION_CLOSED' })
+  while (pagesOf(codex).length === 0) await setImmediate()
+  await first.close()
+  const phone = timelinePhone(codex, 'second')
+  const opened = phone.open()
+  release()
+  // Another look at the disk takes its time.
+  const readAgain = codex.slowDisk()
+  while (phone.events.length === 0) await setImmediate()
+  readAgain()
+  await opened
+  await left
+  assert.deepEqual(spoken(await phone.all()), talk(1, 60))
+
+  // The PC program starts again, and has only read the end of the chat. The phone keeps its place.
+  const pc = await codexFixture({ turns: codex.turns, pageTurns: 10 })
+  t.after(() => pc.close())
+  const back = Object.assign(timelinePhone(pc), { view: phone.view })
+  assert.deepEqual(spoken(await back.open()), talk(1, 60))
+})
+
+for (const legacy of [false, true]) {
+  test(`a turn that CodeX cannot send as one message does not keep ${legacy ? 'an older' : 'a'} chat closed`, async t => {
+    const codex = await codexFixture({ legacy })
+    t.after(() => codex.close())
+    for (let turn = 1; turn <= 3; turn += 1) codex.elsewhere([text(`Q${turn}`)], `A${turn}`)
+    const step = number => ({ type: 'commandExecution', command: `step ${number}`, status: 'completed', aggregatedOutput: 'o'.repeat(1_000), exitCode: 0 })
+    codex.turns[1].items.splice(1, 0, ...Array.from({ length: 300 }, (_, number) => ({ live: step(number), disk: step(number) })))
+    const { call } = codex.app
+    codex.app.call = async (...request) => {
+      const answer = await call.apply(codex.app, request)
+      if (JSON.stringify(answer).length > 200_000) throw new CodexAppServerError('CODEX_RESPONSE_TOO_LARGE', 'The answer is too large.')
+      return answer
+    }
+    const phone = timelinePhone(codex)
+    await phone.open()
+    await phone.all()
+    const steps = phone.view.turns[1].records.filter(({ event }) => event.type === 'tool/call').length
+    assert.equal(steps, legacy ? 0 : 300)
+    // An older chat can only be read by turns. It says what is missing.
+    const missing = legacy ? ['This turn is too large to be loaded completely. Its steps are left out.'] : []
+    assert.deepEqual(spoken(phone.view), ['Q1', 'A1', 'Q2', ...missing, 'A2', 'Q3', 'A3'])
+  })
+}
+
+test('a picture that is no longer kept costs one page of an older chat', async t => {
+  const codex = await codexFixture({ legacy: true, pageTurns: 10 })
+  t.after(() => codex.close())
+  for (let turn = 1; turn <= 100; turn += 1) codex.elsewhere([text(`Q${turn}`), image(5_000, turn)], `A${turn}`)
+  const phone = timelinePhone(codex)
+  await phone.open()
+  await phone.all()
+  codex.domain.payloads.kept.clear()
+  const before = pagesOf(codex).length
+  const load = async turn => (await phone.call('dsh/sessionAttachment', { attachmentId: pictures(phone.view)[turn - 1].attachment.attachmentId })).data
+  assert.equal(await load(40), png(5_000, 40))
+  // The next ones that a phone shows with it are there then.
+  assert.equal(await load(39), png(5_000, 39))
+  assert.equal(pagesOf(codex).length - before, 1)
 })
 
 test('large outputs and long texts stay on the PC until a phone asks, and asking for one reads one turn once', async t => {
@@ -608,7 +802,9 @@ test('whatever happens, every phone ends with the chat as the PC has it', async 
 async function randomChat(t, seed) {
   let state = seed
   const random = limit => { state = (state * 48271) % 2147483647; return state % limit }
-  let codex = await codexFixture()
+  // Codex cannot read single items of an older chat, and few turns fit into a page if they are large.
+  const kind = { legacy: seed % 2 === 0, pageTurns: [1, 2, 3, 100][seed % 4] }
+  let codex = await codexFixture(kind)
   // In every third chat nothing is lost, and the phone always shows what was reported, however slow the disk is.
   const calm = seed % 3 === 0
   const settleMs = calm ? 1000 : random(2) * 4
@@ -657,7 +853,7 @@ async function randomChat(t, seed) {
       await codex.settled()
       const { turns } = codex
       await codex.close()
-      codex = await codexFixture({ turns })
+      codex = await codexFixture({ turns, ...kind })
       codex.domain.timelines.settleMs = settleMs
       phones = phones.map((phone, index) => Object.assign(timelinePhone(codex, `after-${index}`, `${index}`), { view: phone.view }))
       open.clear()

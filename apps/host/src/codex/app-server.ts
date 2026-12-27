@@ -8,13 +8,28 @@ import { PLUGIN_VERSION } from '../version.js'
 const APP_SERVER_REQUEST_TIMEOUT_MS = 60_000
 const APP_SERVER_START_TIMEOUT_MS = 15_000
 const MAX_APP_SERVER_LINE_BYTES = 288 * 1024 * 1024
+/** The beginning of a line that is enough to see which request it answers. */
+const LINE_HEAD_BYTES = 128
+const ANSWER_HEAD = /^\{(?:"jsonrpc":"2\.0",)?"id":(\d+),"(?:result|error)":/
+/** After so much output other work comes first. Windows reads a pipe on as long as more arrives. */
+const READ_AT_ONCE_BYTES = 4 * 1024 * 1024
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
 
 interface PendingRequest {
   method: string
+  maxBytes: number
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+}
+
+/** The line that is arriving. Without parts if nobody waits for it. */
+interface IncomingLine {
+  parts: Buffer[]
+  bytes: number
+  /** The request that it answers, as soon as that can be seen. */
+  id?: number
+  skipped?: true
 }
 
 export interface CodexAppServerNotification {
@@ -38,7 +53,8 @@ export type SpawnCodexAppServer = (binary: string) => ChildProcessWithoutNullStr
 export interface CodexAppServerLike {
   start(): Promise<void>
   isReady(): boolean
-  call(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
+  /** An answer is taken in as a whole. One that is larger than `maxBytes` is refused, and only this request fails. */
+  call(method: string, params: unknown, timeoutMs?: number, maxBytes?: number): Promise<unknown>
   respond(id: string | number, result: unknown): Promise<void>
   respondError(id: string | number, code: number, message: string): Promise<void>
   onInbound(handler: CodexAppServerInboundHandler): () => void
@@ -64,8 +80,8 @@ export class CodexAppServerClient implements CodexAppServerLike {
   private readonly pending = new Map<string | number, PendingRequest>()
   private readonly inboundHandlers = new Set<CodexAppServerInboundHandler>()
   private readonly unavailableHandlers = new Set<CodexAppServerUnavailableHandler>()
-  private stdoutChunks: Buffer[] = []
-  private stdoutBytes = 0
+  private line: IncomingLine = { parts: [], bytes: 0 }
+  private readAtOnce = 0
   private stderrBytes = 0
   private ready = false
   private closed = false
@@ -94,9 +110,9 @@ export class CodexAppServerClient implements CodexAppServerLike {
 
   isReady(): boolean { return this.ready }
 
-  async call(method: string, params: unknown, timeoutMs = APP_SERVER_REQUEST_TIMEOUT_MS): Promise<unknown> {
+  async call(method: string, params: unknown, timeoutMs = APP_SERVER_REQUEST_TIMEOUT_MS, maxBytes?: number): Promise<unknown> {
     if (!this.ready) throw new CodexAppServerError('CODEX_UNAVAILABLE', 'Codex App Server is not ready.')
-    return this.request(method, params, timeoutMs)
+    return this.request(method, params, timeoutMs, maxBytes)
   }
 
   async respond(id: string | number, result: unknown): Promise<void> {
@@ -121,7 +137,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
     if (!this.closed) {
       this.closed = true
       this.ready = false
-      this.resetStdoutBuffer()
+      this.line = { parts: [], bytes: 0 }
       this.failPending(new CodexAppServerError('CODEX_CLOSED', 'Codex App Server was closed.'))
       const child = this.process
       this.process = undefined
@@ -147,7 +163,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
     const exitPromise = new Promise<void>(resolve => { resolveExit = resolve })
     this.childExitPromises.set(child, exitPromise)
     this.process = child
-    this.resetStdoutBuffer()
+    this.line = { parts: [], bytes: 0 }
     this.stderrBytes = 0
     child.stdin.on('error', error => {
       if (this.process === child) this.handleProcessFailure('CODEX_APP_SERVER_EXITED', error)
@@ -173,7 +189,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
       if (this.process !== child) return
       this.process = undefined
       this.ready = false
-      this.resetStdoutBuffer()
+      this.line = { parts: [], bytes: 0 }
       this.failPending(new CodexAppServerError('CODEX_APP_SERVER_EXITED', 'Codex App Server exited unexpectedly.'))
       if (!this.closed) {
         this.logger?.warn('Codex App Server exited', {
@@ -208,7 +224,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
       this.logger?.info('Codex App Server ready')
     } catch (error) {
       this.ready = false
-      this.resetStdoutBuffer()
+      this.line = { parts: [], bytes: 0 }
       if (this.process === child) this.process = undefined
       void this.terminateChild(child)
       if (error instanceof CodexAppServerError) throw error
@@ -216,7 +232,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
     }
   }
 
-  private request(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  private request(method: string, params: unknown, timeoutMs: number, maxBytes = MAX_APP_SERVER_LINE_BYTES): Promise<unknown> {
     const id = this.nextId++
     const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -224,7 +240,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
         reject(new CodexAppServerError('CODEX_REQUEST_TIMEOUT', 'Codex App Server request timed out.'))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { method, resolve, reject, timer })
+      this.pending.set(id, { method, resolve, reject, timer, maxBytes })
     })
     try {
       this.write({ id, method, params })
@@ -244,39 +260,45 @@ export class CodexAppServerClient implements CodexAppServerLike {
   }
 
   private consumeStdout(child: ChildProcessWithoutNullStreams, chunk: Buffer): void {
+    this.readAtOnce += chunk.length
+    if (this.readAtOnce >= READ_AT_ONCE_BYTES) {
+      this.readAtOnce = 0
+      child.stdout.pause()
+      setImmediate(() => child.stdout.resume())
+    }
     let offset = 0
     while (offset < chunk.length) {
       if (this.process !== child || this.closed) return
       const newline = chunk.indexOf(0x0a, offset)
-      if (newline < 0) {
-        const tail = offset === 0 ? chunk : chunk.subarray(offset)
-        if (this.stdoutBytes + tail.length > MAX_APP_SERVER_LINE_BYTES) {
-          this.handleProcessFailure(
-            'CODEX_RESPONSE_TOO_LARGE',
-            new Error('Codex App Server emitted an oversized JSONL message.'),
-          )
-          return
-        }
-        this.stdoutChunks.push(tail)
-        this.stdoutBytes += tail.length
-        return
-      }
-      const tail = chunk.subarray(offset, newline)
-      const lineBytes = this.stdoutBytes + tail.length
-      if (lineBytes > MAX_APP_SERVER_LINE_BYTES) {
-        this.handleProcessFailure(
-          'CODEX_RESPONSE_TOO_LARGE',
-          new Error('Codex App Server emitted an oversized JSONL message.'),
-        )
-        return
-      }
-      const line = this.stdoutChunks.length === 0
-        ? tail
-        : Buffer.concat([...this.stdoutChunks, tail], lineBytes)
-      this.resetStdoutBuffer()
+      if (!this.addToLine(chunk.subarray(offset, newline < 0 ? chunk.length : newline)) || newline < 0) return
+      const { parts, bytes } = this.line
+      this.line = { parts: [], bytes: 0 }
       offset = newline + 1
-      if (line.length > 0 && !this.handleLine(line)) return
+      if (parts.length > 0 && !this.handleLine(parts.length === 1 ? parts[0]! : Buffer.concat(parts, bytes))) return
     }
+  }
+
+  /** False if the process had to be ended. */
+  private addToLine(part: Buffer): boolean {
+    const { line } = this
+    if (part.length === 0 || line.skipped) return true
+    const unknown = line.bytes < LINE_HEAD_BYTES
+    line.parts.push(part)
+    line.bytes += part.length
+    if (unknown && line.bytes >= LINE_HEAD_BYTES) {
+      const head = ANSWER_HEAD.exec(Buffer.concat(line.parts).toString('latin1', 0, LINE_HEAD_BYTES))
+      if (head !== null) line.id = Number(head[1])
+    }
+    const request = line.id === undefined ? undefined : this.pending.get(line.id)
+    if (line.bytes <= (request?.maxBytes ?? MAX_APP_SERVER_LINE_BYTES) && (request !== undefined || line.id === undefined)) return true
+    if (line.id === undefined) {
+      this.handleProcessFailure('CODEX_RESPONSE_TOO_LARGE', new Error('Codex App Server emitted an oversized JSONL message.'))
+      return false
+    }
+    // The rest is only read past: the answer is too large for this request, or came too late for it.
+    this.takePending(line.id)?.reject(new CodexAppServerError('CODEX_RESPONSE_TOO_LARGE', 'The Codex App Server answer is too large.'))
+    Object.assign(line, { parts: [], skipped: true })
+    return true
   }
 
   private handleLine(line: Buffer): boolean {
@@ -312,7 +334,7 @@ export class CodexAppServerClient implements CodexAppServerLike {
 
   private handleProcessFailure(code: string, cause: Error): void {
     this.ready = false
-    this.resetStdoutBuffer()
+    this.line = { parts: [], bytes: 0 }
     this.failPending(new CodexAppServerError(code, 'Codex App Server communication failed.', { cause }))
     const child = this.process
     this.process = undefined
@@ -356,11 +378,6 @@ export class CodexAppServerClient implements CodexAppServerLike {
 
   private hasChildExited(child: ChildProcessWithoutNullStreams): boolean {
     return this.exitedChildren.has(child) || child.exitCode != null || child.signalCode != null
-  }
-
-  private resetStdoutBuffer(): void {
-    this.stdoutChunks = []
-    this.stdoutBytes = 0
   }
 
   private notifyUnavailable(code: string): void {

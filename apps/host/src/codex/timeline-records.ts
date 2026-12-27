@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { CodexTimelineRecord } from '@dsh-remote/protocol'
+import { atOnce, type Steps } from '../event-loop.js'
 import { shortenTexts } from './frame-size.js'
 import { CONTENT_DETAIL_PREFIX, TOOL_DETAIL_BYTES, toolResultPreview } from './history-preview.js'
 import { OPEN, OUTPUT, TASK_LIST, type LiveItem } from './live-turn.js'
@@ -27,17 +28,22 @@ export interface TimelineRecordContext {
   promptIds: readonly (string | undefined)[]
   keep: (id: string, value: unknown, size: number) => void
   /** Records of items that have not changed stay the same objects. */
-  cache?: WeakMap<JsonRecord, { promptId: string | undefined; records: CodexTimelineRecord[] }>
+  cache?: TimelineRecordCache
 }
 
+export type TimelineRecordCache = WeakMap<JsonRecord, { promptId: string | undefined; records: CodexTimelineRecord[] }>
+
 /** The history events of one turn. Their ids contain the turn, because CodeX numbers items again after a rollback. */
-export function timelineRecords(source: TimelineTurn, context: TimelineRecordContext): CodexTimelineRecord[] {
+export const timelineRecords = (source: TimelineTurn, context: TimelineRecordContext): CodexTimelineRecord[] => atOnce(timelineRecordSteps(source, context))
+
+/** The same, one item after the other: a turn can have thousands, and outputs of many megabytes. */
+export function* timelineRecordSteps(source: TimelineTurn, context: TimelineRecordContext): Steps<CodexTimelineRecord[]> {
   const { id: turnId, turn } = source
   const startedAt = normalizeTime(turn.createdAt) || normalizeTime(turn.startedAt) || context.createdAt
   const event = (type: string, time: number, data: JsonRecord, view?: unknown): CodexTimelineRecord =>
     ({ type: 'event', event: { type, time, data }, ...(view === undefined ? {} : { view }) })
   let message = 0
-  const records = codexTurnItems(source.items).flatMap(({ item, images, opener }) => {
+  const recordsOf = ({ item, images, opener }: ReturnType<typeof codexTurnItems>[number]): CodexTimelineRecord[] => {
     const promptId = item.type === 'userMessage' ? context.promptIds[message++] : undefined
     const known = images.length === 0 && !Reflect.get(item, OPEN) ? context.cache?.get(item) : undefined
     if (known !== undefined && known.promptId === promptId) return known.records
@@ -53,7 +59,12 @@ export function timelineRecords(source: TimelineTurn, context: TimelineRecordCon
     })
     if (images.length === 0 && !open) context.cache?.set(item, { promptId, records })
     return records
-  })
+  }
+  const records: CodexTimelineRecord[] = []
+  for (const entry of codexTurnItems(source.items)) {
+    records.push(...recordsOf(entry))
+    yield
+  }
   const identity = { turn: turnId, nativeTurnId: turnId }
   return [
     event('turn/start', startedAt, identity),

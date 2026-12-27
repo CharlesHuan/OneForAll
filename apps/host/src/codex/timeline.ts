@@ -6,11 +6,13 @@ import type {
   CodexTimelineRecord,
   CodexTimelineUpdate,
 } from '@dsh-remote/protocol'
+import { inSlices, type Steps } from '../event-loop.js'
 import { RpcError } from '../safe-error.js'
+import { isRefused, newestAgain, type HistoryPage, type HistoryPlace } from './history-reader.js'
 import { OPEN, reduceLiveTurn, STORED, storedLiveTurn, type LiveItem, type LiveTurn } from './live-turn.js'
-import type { CodexPayloadStore } from './payload-store.js'
+import type { CodexPayloadStore, PayloadSource } from './payload-store.js'
 import { CodexTimelineFollower, sizeOfChange, sizeOfRecord, type CodexFrame, type FollowerOptions } from './timeline-follower.js'
-import { saidIn, timelineRecords, type TimelineTurn } from './timeline-records.js'
+import { saidIn, timelineRecords, timelineRecordSteps, type TimelineRecordCache, type TimelineRecordContext, type TimelineTurn } from './timeline-records.js'
 import { turnEndReason } from './turn-end-reason.js'
 import { array, isRecord, normalizeTime, record, string, type JsonRecord } from './virtual-values.js'
 
@@ -21,9 +23,32 @@ const SNAPSHOT: Size = { messages: 16, bytes: 256 * 1024 }
 const PAGE: Size = { messages: 60, bytes: 256 * 1024 }
 /** A phone that comes back keeps the part it had loaded, unless that has become too much. */
 const RESUME: Size = { messages: 400, bytes: 1024 * 1024 }
+/** For so long that part is looked for before the phone gets what is there. */
+const RESUME_MS = 5_000
+/** The number of the first turn that is loaded, as long as nobody knows how many come before it. */
+const FAR = 1_000_000
+/** After so many pages without a known turn the chat is loaded anew. */
+const MAX_STRANGE_PAGES = 3
+const PAGE_ATTEMPTS = 3
 const MAX_TIMELINES = 8
 const MAX_NUMBERED_TURNS = 500
 const MAX_EXPECTED_PROMPTS = 16
+
+/** Reads a chat from the newest turns back. */
+export interface TimelineHistory {
+  /** What CodeX says about the chat now. Fails if it may not be read. */
+  thread(): Promise<JsonRecord>
+  /** The turns at a place or the newest ones, with references in the place of their pictures. */
+  page(place?: HistoryPlace): Promise<HistoryPage>
+}
+
+/** A turn as it was read. What takes time has been done, so that it can be taken over in one step. */
+interface StoredTurn extends TimelineTurn {
+  digest: string
+  source: PayloadSource
+  /** If it was running then: the turn that is continued. */
+  live?: LiveTurn
+}
 
 interface Turn {
   readonly id: string
@@ -31,8 +56,9 @@ interface Turn {
   live?: LiveTurn
   /** What was read, if the turn was already running then. The disk alone counts until something is reported. */
   adopted?: LiveTurn
-  /** The stored form until it is projected, and what it looked like when it was last compared. */
-  source?: TimelineTurn
+  /** The stored form until it is projected. */
+  source?: StoredTurn
+  /** What the disk had when this turn was compared with it. Missing if more was reported since. */
   fingerprint?: string
   /** The end was noticed, by the disk or only by the state of the thread, but has not been reported yet. */
   ending?: { since: number; stored: boolean; timer: ReturnType<typeof setTimeout> }
@@ -43,7 +69,6 @@ interface Turn {
   /** For every record the revision in which it last changed. */
   marks: readonly number[]
   revision: number
-  readonly cache: WeakMap<JsonRecord, { promptId: string | undefined; records: CodexTimelineRecord[] }>
 }
 
 /** `turnId` is the turn that CodeX has named for the prompt. */
@@ -146,19 +171,27 @@ export class CodexTimelines {
   }
 }
 
-/** One chat: its turns in order and a number for every change. */
+/** One chat: its turns in order and a number for every change. Only its end is loaded until a phone wants more. */
 export class CodexTimeline {
   epoch = randomUUID()
   revision = 0
   private turns: Turn[] = []
+  /** The number of the first of them. */
+  private first = 0
+  /** Where the turns before them are read. */
+  private older?: HistoryPlace
+  /** How the newest ones are best read again. */
+  private newest?: HistoryPlace
   private createdAt = 0
   private loaded = false
+  private readonly cache: TimelineRecordCache = new WeakMap()
   private readonly changed = new Set<Turn>()
   private readonly followers = new Set<CodexTimelineFollower>()
   private again?: ReturnType<typeof setTimeout>
-  private read?: () => Promise<JsonRecord>
+  private history?: TimelineHistory
   private reading?: Promise<void>
   private nextReading?: Promise<void>
+  private readingOlder?: Promise<void>
 
   constructor(private readonly threadId: string, private readonly owner: CodexTimelines) {}
 
@@ -167,7 +200,7 @@ export class CodexTimeline {
   }
 
   inUse(): boolean {
-    return this.followers.size > 0 || this.reading !== undefined || this.turns.some(turn => turn.live?.running === true && turn.adopted === undefined)
+    return this.followers.size > 0 || this.reading !== undefined || this.readingOlder !== undefined || this.turns.some(turn => turn.live?.running === true && turn.adopted === undefined)
   }
 
   observe(method: string, params: JsonRecord, receivedAt: number): void {
@@ -198,7 +231,7 @@ export class CodexTimeline {
     }
     const live = reduceLiveTurn(turn.live, method, this.owner.payloads.withoutPictures(this.threadId, turnId, params) as JsonRecord, receivedAt)
     if (live === turn.live) return
-    turn.live = live
+    Object.assign(turn, { live, fingerprint: undefined })
     if (method === 'turn/completed') {
       this.goesOn(turn)
       turn.endedAt = Date.now()
@@ -218,9 +251,9 @@ export class CodexTimeline {
   }
 
   /** Looks again at what CodeX has stored: another program may have continued the chat or taken turns back. */
-  refresh(read = this.read): Promise<void> {
-    if (read === undefined) return Promise.resolve()
-    this.read = read
+  refresh(history = this.history): Promise<void> {
+    if (history === undefined) return Promise.resolve()
+    this.history = history
     if (this.reading !== undefined) {
       // It may have begun before the change that is looked for.
       return this.nextReading ??= this.reading.catch(() => undefined).then(() => {
@@ -228,14 +261,16 @@ export class CodexTimeline {
         return this.refresh()
       })
     }
-    const readAt = Date.now()
-    return this.reading = read().then(thread => this.applyStored(thread, readAt)).finally(() => { this.reading = undefined })
+    return this.reading = this.readEnd(history).finally(() => { this.reading = undefined })
   }
 
-  async follow(cursor: CodexTimelineCursor | undefined, read: () => Promise<JsonRecord>, options: FollowerOptions): Promise<CodexTimelineFollower> {
+  async follow(cursor: CodexTimelineCursor | undefined, history: TimelineHistory, options: FollowerOptions): Promise<CodexTimelineFollower> {
+    // Somebody may have given up waiting for this chat. What is being read for them is enough to begin with.
+    if (!this.loaded) await this.reading?.catch(() => undefined)
     // What is known is sent at once. The disk only adds what other programs have changed.
-    if (this.loaded) this.refreshInBackground(read)
-    else await this.refresh(read)
+    if (this.loaded) this.refreshInBackground(history)
+    else await this.refresh(history)
+    if (cursor !== undefined) await this.loadBackTo(cursor.turnId, history)
     const follower: CodexTimelineFollower = new CodexTimelineFollower(this, options, this.owner.updateIntervalMs, () => this.followers.delete(follower))
     this.followers.add(follower)
     try {
@@ -247,20 +282,37 @@ export class CodexTimeline {
     }
   }
 
-  page(before: { epoch: string; turnId: string; at: number }): CodexTimelinePage {
-    this.project()
-    const index = this.turns.findIndex(turn => turn.id === before.turnId)
-    if (before.epoch !== this.epoch || index < 0 || before.at > this.turns[index]!.records.length) {
-      throw new RpcError('REQUEST_CONFLICT', 'The CodeX chat has changed. Load it again.')
+  /** The records before a position. If there are few, the page of the chat before them is read first. */
+  async page(before: { epoch: string; turnId: string; at: number }, history: TimelineHistory): Promise<CodexTimelinePage> {
+    for (let attempts = PAGE_ATTEMPTS; ; attempts -= 1) {
+      this.project()
+      const index = this.turns.findIndex(turn => turn.id === before.turnId)
+      if (before.epoch !== this.epoch || index < 0 || before.at > this.turns[index]!.records.length) {
+        throw new RpcError('REQUEST_CONFLICT', 'The CodeX chat has changed. Load it again.')
+      }
+      const start = this.startBefore({ index, at: before.at }, PAGE)
+      if (attempts > 0 && this.older !== undefined && start.index === 0 && start.at === 0) {
+        const first = this.turns[0]
+        try {
+          await this.loadOlder(history)
+          // One page is enough. But it was read in vain if what is loaded has changed meanwhile.
+          if (this.turns[0] !== first) attempts = 0
+        } catch (error) {
+          // The turns there may have been taken back.
+          if (attempts > 1 && isRefused(error)) await this.refresh(history)
+          else if (index === 0 && before.at === 0) throw error
+          else attempts = 0
+        }
+        continue
+      }
+      const turns = this.turns.slice(start.index, index + 1).flatMap((turn, offset) => {
+        const place = start.index + offset
+        const from = offset === 0 ? start.at : 0
+        const records = turn.records.slice(from, place === index ? before.at : undefined)
+        return records.length === 0 ? [] : [{ turnId: turn.id, index: this.first + place, from, records }]
+      })
+      return { epoch: this.epoch, revision: this.revision, hasMore: this.hasMoreBefore(start), turns }
     }
-    const start = this.startBefore({ index, at: before.at }, PAGE)
-    const turns = this.turns.slice(start.index, index + 1).flatMap((turn, offset) => {
-      const place = start.index + offset
-      const from = offset === 0 ? start.at : 0
-      const records = turn.records.slice(from, place === index ? before.at : undefined)
-      return records.length === 0 ? [] : [{ turnId: turn.id, index: place, from, records }]
-    })
-    return { epoch: this.epoch, revision: this.revision, hasMore: start.index > 0 || start.at > 0, turns }
   }
 
   close(): void {
@@ -277,7 +329,7 @@ export class CodexTimeline {
       const update = this.updateSince(cursor.revision)
       if (update.changes.reduce((sum, change) => sum + sizeOfChange(change), 0) <= RESUME.bytes) return update
     }
-    const end = { index: this.turns.length - 1, at: this.turns.at(-1)?.records.length ?? 0 }
+    const end = this.bottom()
     let start = this.startBefore(end, SNAPSHOT)
     if (known >= 0 && known < start.index) {
       const furthest = this.startBefore(end, RESUME)
@@ -287,10 +339,10 @@ export class CodexTimeline {
       epoch: this.epoch,
       revision: this.revision,
       activeTurnId: this.activeTurnId(),
-      hasMore: start.index > 0 || start.at > 0,
+      hasMore: this.hasMoreBefore(start),
       changes: this.turns.slice(start.index).map(({ id: turnId, records }, offset) => {
         const at = offset === 0 ? start.at : 0
-        return { turnId, index: start.index + offset, length: records.length, at, records: records.slice(at) }
+        return { turnId, index: this.first + start.index + offset, length: records.length, at, records: records.slice(at) }
       }),
     }
   }
@@ -300,7 +352,7 @@ export class CodexTimeline {
     const changes = this.turns.flatMap((turn, index): CodexTimelineChange[] => {
       if (turn.revision <= revision) return []
       const { id: turnId, records, marks } = turn
-      const place = { turnId, index, length: records.length }
+      const place = { turnId, index: this.first + index, length: records.length }
       const runs: CodexTimelineChange[] = []
       for (let at = 0; at < records.length; at += 1) {
         if (marks[at]! <= revision) continue
@@ -335,7 +387,7 @@ export class CodexTimeline {
     const endedAt = turn.ending?.since ?? Date.now()
     this.goesOn(turn)
     if (turn.live?.running !== true) return
-    turn.endedAt = endedAt
+    Object.assign(turn, { endedAt, fingerprint: undefined })
     turn.live = { ...turn.live, running: false, turn: { completedAt: endedAt, ...turn.live.turn, status } }
     this.touch(turn.id, true)
     if (this.followers.size > 0) this.refreshInBackground()
@@ -348,53 +400,161 @@ export class CodexTimeline {
     this.again.unref?.()
   }
 
-  private refreshInBackground(read?: () => Promise<JsonRecord>): void {
-    void this.refresh(read).catch(() => undefined)
+  private refreshInBackground(history?: TimelineHistory): void {
+    void this.refresh(history).catch(() => undefined)
   }
 
-  private applyStored(thread: JsonRecord, readAt: number): void {
-    this.project()
-    const before = this.turns.map(({ id }) => id)
-    const known = new Map(this.turns.map(turn => [turn.id, turn]))
-    this.createdAt = normalizeTime(thread.createdAt)
-    const stored = array(thread.turns).filter(isRecord).map((raw, index, all) => {
-      const { items, ...rest } = raw
-      const id = string(raw.id) ?? `turn-${index}`
-      const turn = known.get(id) ?? emptyTurn(id)
-      known.delete(id)
+  /** Reads the newest turns, and as many before them as may have changed. */
+  private async readEnd(history: TimelineHistory): Promise<void> {
+    const readAt = Date.now()
+    const thread = await history.thread()
+    const createdAt = normalizeTime(thread.createdAt)
+    const read: StoredTurn[] = []
+    let place = this.newest
+    for (let strange = 0; strange < MAX_STRANGE_PAGES;) {
+      const page = await history.page(place)
+      const turns = await inSlices(this.prepare(page, createdAt, read.length === 0))
+      if (read.length === 0) this.newest = newestAgain(page)
+      read.unshift(...turns)
+      place = page.before
+      if (place === undefined || !this.loaded || this.turns.length === 0) break
+      // CodeX only adds turns and takes the last ones back. So nothing has changed before a finished turn that is still the same.
+      const unread = this.turns.findIndex(({ fingerprint }) => fingerprint === undefined)
+      const compared = unread < 0 ? this.turns.length : unread
+      const known = turns.map(source => ({ source, index: this.turns.findIndex(({ id }) => id === source.id) })).filter(({ index }) => index >= 0)
+      if (known.some(({ source, index }) => index === 0
+        || index < compared && !source.running && this.turns[index]!.fingerprint === this.fingerprint(source, false, createdAt))) break
+      strange = known.length > 0 ? 0 : strange + 1
+    }
+    this.applyStored(thread, read, place, readAt)
+  }
+
+  /** Reads the turns before the loaded ones. Who wants them meanwhile waits for the same page. */
+  private loadOlder(history: TimelineHistory): Promise<void> {
+    return this.readingOlder ??= this.readOlder(history).finally(() => { this.readingOlder = undefined })
+  }
+
+  private async readOlder(history: TimelineHistory): Promise<void> {
+    const { epoch, older } = this
+    const page = await history.page(older)
+    const read = await inSlices(this.prepare(page, this.createdAt, false))
+    // What is loaded may have changed or grown meanwhile.
+    if (this.epoch !== epoch || this.older !== older) return
+    const ids = new Set(read.map(({ id }) => id))
+    const loaded = this.turns.filter(({ id }) => !ids.has(id))
+    const moved = loaded.length < this.turns.length
+    this.turns = [...read.map(source => this.olderTurn(source)), ...loaded]
+    this.first -= read.length
+    this.older = page.before
+    // A turn that had been taken for a newer one stands here.
+    if (moved) this.startAgain()
+  }
+
+  /** A phone that comes back has more of the chat than its end. */
+  private async loadBackTo(turnId: string, history: TimelineHistory): Promise<void> {
+    const until = Date.now() + RESUME_MS
+    try {
+      while (!this.has(turnId) && this.older !== undefined && Date.now() < until) {
+        this.project()
+        const start = this.startBefore(this.bottom(), RESUME)
+        if (start.index > 0 || start.at > 0) return
+        await this.loadOlder(history)
+      }
+    } catch { /* It gets what is there. */ }
+  }
+
+  /**
+   * Compares the turns of a page and projects those that have changed, in steps. The records are only put
+   * into the cache here; they count when the whole reading is applied.
+   */
+  private *prepare({ turns, place }: HistoryPage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
+    const prepared: StoredTurn[] = []
+    for (const { items, ...turn } of turns) {
+      const { id } = turn
+      const hash = createHash('sha256').update(JSON.stringify(turn))
+      for (const item of items) {
+        hash.update(JSON.stringify(item))
+        yield
+      }
+      const running = isRunning(turn) && newest && prepared.length === turns.length - 1
       // CodeX runs one turn at a time. The end of an earlier one was never written.
-      const running = isRunning(raw) && index === all.length - 1 && ![...known.values()].some(isUnwritten)
-      if (isRunning(raw) && !running) rest.status = 'interrupted'
-      this.applyStoredTurn(turn, {
-        id, turn: rest, running,
-        items: this.owner.payloads.withoutPictures(this.threadId, id, items ?? []) as LiveItem[],
-      }, readAt)
+      if (isRunning(turn) && !running) turn.status = 'interrupted'
+      const stored: StoredTurn = { id, turn, items, running, digest: hash.digest('base64'), source: { turnId: id, place } }
+      const known = this.turns.findLast(other => other.id === id)
+      if (known?.fingerprint !== this.fingerprint(stored, running, createdAt)) {
+        if (running && (known?.live === undefined || known.live === known.adopted)) stored.live = storedLiveTurn(id, turn, items)
+        yield* timelineRecordSteps(stored.live ?? stored, this.contextOf(id, stored.source, createdAt))
+      }
+      prepared.push(stored)
+    }
+    return prepared
+  }
+
+  private fingerprint({ id, digest }: StoredTurn, running: boolean, createdAt: number): string {
+    return JSON.stringify([digest, running, createdAt, this.owner.promptIds(this.threadId, id)])
+  }
+
+  /** Takes over the end of the chat as it was read. `before` is where the reading stopped. */
+  private applyStored(thread: JsonRecord, read: readonly StoredTurn[], before: HistoryPlace | undefined, readAt: number): void {
+    this.project()
+    const earlier = this.turns
+    const known = new Map(earlier.map(turn => [turn.id, turn]))
+    this.createdAt = normalizeTime(thread.createdAt)
+    const met = read.findIndex(({ id }) => known.has(id))
+    const place = met < 0 ? -1 : earlier.indexOf(known.get(read[met]!.id)!)
+    // What stands before the part that was read stays, if the chat was loaded there. That part can also reach further back.
+    const unread = before !== undefined && met === 0 ? earlier.slice(0, place) : []
+    for (const { id } of unread) known.delete(id)
+    const kept = this.loaded ? unread : []
+    const older = this.loaded && this.older !== undefined && place === 0 ? read.slice(0, met).map(source => this.olderTurn(source)) : []
+    const stored = read.slice(older.length).map(source => {
+      const turn = known.get(source.id) ?? emptyTurn(source.id)
+      known.delete(source.id)
+      // CodeX runs one turn at a time, and this one is older than the one that was reported.
+      const over = source.running && [...known.values()].some(isUnwritten)
+      this.applyStoredTurn(turn, over ? { ...source, running: false, live: undefined, turn: { ...source.turn, status: 'interrupted' } } : source, readAt)
       return turn
     })
-    // CodeX may not have stored the last turn yet. Any other that is missing was taken back.
-    const unstored = [...known.values()].filter(turn =>
-      isUnwritten(turn) || turn.adopted === undefined && turn.live !== undefined && this.mayBeUnwritten(turn.endedAt, readAt))
+    // CodeX may not have stored the last turn yet. Any other that is missing was taken back, or comes before the part that was read.
+    const newest = normalizeTime(read.at(-1)?.turn.startedAt)
+    const unstored = [...known.values()].filter(turn => turn.live !== undefined && normalizeTime(turn.live.turn.startedAt) >= newest
+      && (isUnwritten(turn) || turn.adopted === undefined && this.mayBeUnwritten(turn.endedAt, readAt)))
     if (unstored.some(({ live }) => !live!.running)) this.lookAgain()
     const status = string(record(thread.status).type)
     if (status !== undefined && status !== 'active') {
       // Nothing runs there, so this was taken back. But a turn that has only just begun can be newer than the status.
       for (const turn of unstored) if (normalizeTime(turn.live!.turn.startedAt) + this.owner.settleMs < readAt) this.endSoon(turn, 'completed')
     }
-    this.turns = [...stored, ...unstored]
+    this.turns = [...older, ...kept, ...stored, ...unstored]
+    // The same if there is something before what was the beginning of the chat.
+    const moved = earlier.some(({ id }, index) => this.turns[older.length + index]?.id !== id)
+      || this.loaded && kept.length === 0 && this.older === undefined && before !== undefined
+    if (kept.length === 0) this.older = before
+    this.first = this.loaded && !moved ? this.first - older.length : before === undefined ? 0 : FAR
     this.loaded = true
     this.project()
-    if (before.some((id, index) => this.turns[index]?.id !== id)) {
-      // Turns were taken back or stand elsewhere: phones start again with a snapshot.
-      this.epoch = randomUUID()
-      this.revision = 1
-      for (const turn of this.turns) Object.assign(turn, { revision: 1, marks: turn.records.map(() => 1) })
-    }
+    if (moved) this.startAgain()
+    else for (const follower of this.followers) follower.changed(true)
+  }
+
+  /** Turns were taken back or stand elsewhere: phones start again with a snapshot. */
+  private startAgain(): void {
+    this.epoch = randomUUID()
+    this.revision = 1
+    for (const turn of this.turns) Object.assign(turn, { revision: 1, marks: turn.records.map(() => 1) })
     for (const follower of this.followers) follower.changed(true)
   }
 
+  /** A finished turn from before the loaded part. No phone has it, so it is not a change. */
+  private olderTurn(source: StoredTurn): Turn {
+    const turn = emptyTurn(source.id)
+    const records = this.recordsOf(turn, source)
+    return { ...turn, records, marks: records.map(() => 0), fingerprint: this.fingerprint(source, false, this.createdAt) }
+  }
+
   /** While CodeX writes, what was reported is ahead of the disk. When it had the time for it, the disk counts. */
-  private applyStoredTurn(turn: Turn, source: TimelineTurn, readAt: number): void {
-    const fingerprint = createHash('sha256').update(JSON.stringify([source, this.owner.promptIds(this.threadId, turn.id), this.createdAt])).digest('base64')
+  private applyStoredTurn(turn: Turn, source: StoredTurn, readAt: number): void {
+    const fingerprint = this.fingerprint(source, source.running, this.createdAt)
     if (turn.fingerprint === fingerprint) return
     const { live } = turn
     if (live !== undefined && live !== turn.adopted) {
@@ -417,7 +577,7 @@ export class CodexTimeline {
     turn.fingerprint = fingerprint
     turn.adopted = undefined
     if (source.running) {
-      const read = storedLiveTurn(source.id, source.turn, source.items)
+      const read = source.live ?? storedLiveTurn(source.id, source.turn, source.items)
       // An end that was reported stays.
       turn.live = live?.running === false ? { ...live, items: read.items, storedIds: read.storedIds } : turn.adopted = read
     } else {
@@ -431,14 +591,18 @@ export class CodexTimeline {
     return endedAt !== undefined && readAt < endedAt + this.owner.settleMs
   }
 
-  private recordsOf(turn: Turn, source: TimelineTurn): CodexTimelineRecord[] {
-    return timelineRecords(source, {
+  private recordsOf(turn: Turn, source: LiveTurn | StoredTurn): CodexTimelineRecord[] {
+    return timelineRecords(source, this.contextOf(turn.id, 'digest' in source ? source.source : { turnId: turn.id }, this.createdAt))
+  }
+
+  private contextOf(turnId: string, source: PayloadSource, createdAt: number): TimelineRecordContext {
+    return {
       threadId: this.threadId,
-      createdAt: this.createdAt,
-      promptIds: this.owner.promptIds(this.threadId, turn.id),
-      cache: turn.cache,
-      keep: (id, value, size) => this.owner.payloads.keep(this.threadId, turn.id, id, value, size),
-    })
+      createdAt,
+      promptIds: this.owner.promptIds(this.threadId, turnId),
+      cache: this.cache,
+      keep: (id, value, size) => this.owner.payloads.keep(this.threadId, source, id, value, size),
+    }
   }
 
   /** Projects the turns that have changed and numbers the change. */
@@ -465,6 +629,14 @@ export class CodexTimeline {
     return this.turns.findLast(turn => turn.running)?.id ?? null
   }
 
+  private hasMoreBefore({ index, at }: Position): boolean {
+    return index > 0 || at > 0 || this.older !== undefined
+  }
+
+  private bottom(): Position {
+    return { index: this.turns.length - 1, at: this.turns.at(-1)?.records.length ?? 0 }
+  }
+
   /** Where a part begins that ends at a position: whole turns, unless a turn alone is too large. */
   private startBefore(end: Position, size: Size): Position {
     let messages = 0
@@ -485,7 +657,7 @@ export class CodexTimeline {
 }
 
 function emptyTurn(id: string): Turn {
-  return { id, running: false, records: [], marks: [], revision: 0, cache: new WeakMap() }
+  return { id, running: false, records: [], marks: [], revision: 0 }
 }
 
 const isRunning = (turn: JsonRecord): boolean => turn.status === 'inProgress' || turn.status === 'running'

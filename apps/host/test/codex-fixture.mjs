@@ -15,8 +15,27 @@ export const text = value => ({ type: 'text', text: value })
 
 let liveIds = 0
 
-/** With the `turns` of another fixture this is the same PC after a restart: only what is stored is left. */
-export async function codexFixture({ threadId = THREAD, paged = true, turns = [] } = {}) {
+const unknownMethod = method => Object.assign(new Error(`Unexpected Codex call ${method}`), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32601 })
+const VIEWS = {
+  full: items => items,
+  notLoaded: () => [],
+  summary: items => [items.find(({ type }) => type === 'userMessage'), items.findLast(({ type }) => type === 'agentMessage')].filter(Boolean),
+}
+/** One page of rows and the cursor for the next one. As in Codex, the row that a cursor names has to be there. */
+function pageOf(rows, { cursor, limit = 25 }, most = 100) {
+  const { anchor } = cursor ? JSON.parse(cursor) : {}
+  const from = anchor === undefined ? 0 : rows.findIndex(({ id }) => id === anchor) + 1
+  if (anchor !== undefined && from === 0) throw Object.assign(new Error('invalid cursor: anchor turn is no longer present'), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32600 })
+  const data = structuredClone(rows.slice(from, from + Math.min(limit, most)))
+  return { data, nextCursor: from + data.length < rows.length ? JSON.stringify({ anchor: data.at(-1).id }) : null }
+}
+
+/**
+ * With the `turns` of another fixture this is the same PC after a restart: only what is stored is left.
+ * Codex cannot read single items of an older chat (`legacy`). A page has at most `pageTurns` turns.
+ * The `others` are chats with the same turns.
+ */
+export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, pageTurns = 100, turns = [] } = {}) {
   const calls = []
   const logs = []
   let clock = Math.max(1_700_000_000_000, ...turns.map(turn => turn.completedAt ?? turn.startedAt))
@@ -40,8 +59,8 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
       items: turn.items.map((item, index) => ({ id: `item-${before + index + 1}`, ...item.disk })),
     }
   }
-  const summary = () => ({
-    id: threadId, cwd: ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
+  const summary = id => ({
+    id: others.includes(id) ? id : threadId, cwd: ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
     status: !loaded ? { type: 'notLoaded' } : running() ? { type: 'active', activeFlags: [] } : { type: 'idle' },
   })
   const emit = (method, params) => { if (!fixture.silent) app.inbound({ kind: 'notification', method, params: structuredClone({ threadId, ...params }) }) }
@@ -61,19 +80,26 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
       switch (method) {
         case 'account/read': return { requiresOpenaiAuth: false }
         case 'project/list': return { data: [{ id: fixture.root === ROOT ? 'project' : 'other', name: 'Demo', roots: [{ path: fixture.root }] }] }
-        case 'thread/list': return { data: fixture.root === ROOT ? [summary()] : [] }
-        case 'thread/read': return { thread: params.includeTurns ? { ...summary(), turns: turns.map(stored) } : summary() }
+        case 'thread/list': return { data: fixture.root === ROOT ? [threadId, ...others].map(summary) : [] }
+        case 'thread/read': return { thread: { ...summary(params.threadId), ...params.includeTurns ? { turns: turns.map(stored) } : {} } }
         case 'thread/turns/list': {
           if (!paged) break
-          const data = structuredClone(turns.map(stored))
+          const rows = turns.map(stored)
+          const { itemsView = 'summary', sortDirection = 'desc' } = params
+          const page = pageOf(sortDirection === 'desc' ? rows.reverse() : rows, params, pageTurns)
+          for (const turn of page.data) Object.assign(turn, { itemsView, items: VIEWS[itemsView](turn.items) })
           await read
           for (let turn = 0; turn < fixture.lag; turn += 1) await setImmediate()
-          return { data }
+          return page
         }
-        case 'thread/items/list': if (paged) return { data: stored(turns.find(turn => turn.id === params.turnId)).items.map(item => ({ item })) }; break
+        case 'thread/items/list': {
+          if (!paged || legacy) break
+          const { data, nextCursor } = pageOf(stored(turns.find(turn => turn.id === params.turnId)).items, params)
+          return { data: data.map(item => ({ item })), nextCursor }
+        }
         case 'thread/goal/get': return { goal: null }
         case 'thread/unsubscribe': loaded = false; return { status: 'notLoaded' }
-        case 'thread/resume': loaded = true; return { thread: summary() }
+        case 'thread/resume': loaded = true; return { thread: summary(params.threadId) }
         case 'model/list': return { data: [{ model: 'model-1' }] }
         case 'turn/start': {
           // CodeX adds the prompt to a turn that runs already. Then nothing else ever has the id it returns.
@@ -86,7 +112,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
           return { turnId: last().id }
         case 'turn/interrupt': void setImmediate().then(() => fixture.finish('interrupted')); return {}
       }
-      throw Object.assign(new Error(`Unexpected Codex call ${method}`), { code: 'CODEX_UPSTREAM_ERROR', rpcCode: -32601 })
+      throw unknownMethod(method)
     },
   }
   const content = input => input.map(part => part.type === 'image' && part.data !== undefined
@@ -187,7 +213,7 @@ export async function codexFixture({ threadId = THREAD, paged = true, turns = []
       do await setImmediate()
       while (domain.inboundChains.size > 0)
       for (const timeline of domain.timelines.timelines.values()) {
-        while (timeline.reading !== undefined) await timeline.reading.catch(() => {})
+        for (let reading; (reading = timeline.nextReading ?? timeline.reading) !== undefined;) await reading.catch(() => {})
         await Promise.all([...timeline.followers].map(follower => follower.flush()))
       }
     },

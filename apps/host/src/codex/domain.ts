@@ -15,6 +15,7 @@ import {
 import { codexApprovalItemId, type AttentionBackendObserver } from '../attention-tracker.js'
 import { DetachedApprovalBudget } from '../detached-approval-budget.js'
 import type { PeerConnectionContext } from '../connection-controller.js'
+import { inSlices, slices } from '../event-loop.js'
 import type { SafeLogger } from '../logging.js'
 import { RpcError } from '../safe-error.js'
 import {
@@ -41,17 +42,20 @@ import {
   threadIdFromParams,
   type AllowedCodexAppMethod,
 } from './method-policy.js'
-import { findImageAttachment } from './codex-image-codec.js'
+import { earlierPictures, type CodexPicture } from './codex-image-codec.js'
 import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
-import { CodexPayloadStore } from './payload-store.js'
+import { CodexHistoryReader, isHistoryReadRecoverable, type HistoryAccess, type HistoryPlace, type HistoryTurn } from './history-reader.js'
+import { CONTENT_DETAIL_PREFIX } from './history-preview.js'
+import { CodexPayloadSearch, CodexPayloadStore } from './payload-store.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
 import { CodexThreadLifecycle } from './thread-lifecycle.js'
 import { inspectThreadWriterStatus } from './thread-writer-status.js'
-import { CodexTimelines } from './timeline.js'
+import { CodexTimelines, type TimelineHistory } from './timeline.js'
 import type { CodexTimelineFollower, FollowerOptions } from './timeline-follower.js'
-import { paginateCodexNativeHistory, projectCodexNativeHistory } from './virtual-history.js'
+import { timelineRecordSteps } from './timeline-records.js'
+import { codexNativeHistorySteps, paginateCodexNativeHistory, type CodexNativeHistory } from './virtual-history.js'
 
 const APPROVAL_TTL_MS = 5 * 60_000
 const MAX_THREAD_META_ENTRIES = 256
@@ -61,8 +65,6 @@ const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 const DEFAULT_TURN_SILENCE_TIMEOUT_MS = 10 * 60_000
 const CODEX_PAGE_LIMIT = 100
 const MAX_CODEX_PAGES = 32
-const CODEX_HISTORY_PAGE_LIMIT = 25
-const MAX_CODEX_HISTORY_PAGES = 64
 const CODEX_DIRECTORY_ENTRY_LIMIT = 500
 /** Hosts before the content ids numbered pictures by their position in the chat. */
 const EARLIER_ATTACHMENT_ID = /^codex-image:[0-9a-f]{8}:\d+$/u
@@ -147,6 +149,14 @@ interface CodexDirectoryListing {
   truncated: boolean
 }
 
+/** A chat as phones without a timeline page through it. */
+interface WholeHistory {
+  turns: HistoryTurn[]
+  history: CodexNativeHistory
+  /** What was buffered before is part of it. */
+  watermark: number
+}
+
 type AppServerFactory = (binary: string, logger: SafeLogger) => CodexAppServerLike
 type ThreadWriterInspector = (threadId: string) => Promise<CodexNativeWriterStatus>
 
@@ -181,7 +191,8 @@ export class CodexRemoteDomain {
   private readonly permissionPresets = new Map<string, { preset: CodexPermissionPreset; selectedBy?: string }>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
   private readonly payloads = new CodexPayloadStore()
-  private readonly payloadReads = new Map<string, Promise<Map<string, unknown>>>()
+  private readonly payloadReads = new Map<string, Promise<unknown>>()
+  private readonly historyReads = new Map<string, { upToDate: boolean; result: Promise<WholeHistory> }>()
   private readonly timelines = new CodexTimelines(this.payloads)
   private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
   private readonly detachedApprovalGraceMs: number
@@ -516,20 +527,15 @@ export class CodexRemoteDomain {
 
     if (call.method === 'dsh/sessionHistory') {
       const latestHistory = call.params.beforeSeq === undefined && call.params.throughSeq === undefined
-      const watermark = latestHistory ? this.nextBufferSeq : undefined
-      const thread = await this.readThreadForHistory(connectionId, threadId!, () => {
-        diagnosticScope.authorized = true
-      })
+      const { thread } = await this.readKnownThread(threadId!)
+      diagnosticScope.authorized = true
+      const { turns, history, watermark } = await this.readWholeHistory(connectionId, threadId!, thread)
       assertCurrent()
-      if (watermark !== undefined) this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
-      // Pictures would fill the pages. The phone reads them one by one.
-      const turns = (thread.turns as Record<string, unknown>[]).map(turn => ({
-        ...turn, items: this.payloads.withoutPictures(threadId!, String(turn.id), turn.items),
-      }))
+      if (latestHistory) this.pruneBufferedFramesAgainstHistory(threadId!, { turns }, watermark)
       let page: ReturnType<typeof paginateCodexNativeHistory>
       try {
         page = paginateCodexNativeHistory(
-          projectCodexNativeHistory({ ...thread, turns }, `codex:${threadId}`),
+          history,
           {
             beforeSeq: optionalInteger(call.params.beforeSeq),
             throughSeq: optionalInteger(call.params.throughSeq),
@@ -571,8 +577,9 @@ export class CodexRemoteDomain {
     if (call.method === CODEX_TIMELINE_METHOD) {
       diagnosticScope.authorized = true
       const timeline = this.timelines.get(threadId!)
-      if (call.params.before !== undefined) return timeline.page(call.params.before as { epoch: string; turnId: string; at: number })
-      await timeline.refresh(() => this.readThreadForHistory(connectionId, threadId!))
+      const history = this.timelineHistory(connectionId, threadId!)
+      if (call.params.before !== undefined) return timeline.page(call.params.before as { epoch: string; turnId: string; at: number }, history)
+      await timeline.refresh(history)
       return { epoch: timeline.epoch, revision: timeline.revision }
     }
     if (call.method === 'dsh/sessionAttachment' || call.method === 'dsh/historyDetail') {
@@ -1208,7 +1215,7 @@ export class CodexRemoteDomain {
     cursor: CodexTimelineCursor | undefined,
     options: FollowerOptions,
   ): Promise<CodexTimelineFollower> {
-    return this.timelines.get(threadId).follow(cursor, () => this.readThreadForHistory(connectionId, threadId), options)
+    return this.timelines.get(threadId).follow(cursor, this.timelineHistory(connectionId, threadId), options)
   }
 
   /** Synthesize live pending approvals for a newly attached stream without polluting `recentFrames`. */
@@ -1684,183 +1691,123 @@ export class CodexRemoteDomain {
     return { thread, ...(typeof thread.cwd === 'string' && thread.cwd.length > 0 ? { cwd: thread.cwd } : {}) }
   }
 
-  private async readThreadForHistory(
+  private historyReader(
     connectionId: string,
     threadId: string,
-    onAuthorized?: () => void,
-  ): Promise<Record<string, unknown>> {
-    const { thread: metadata } = await this.readKnownThread(threadId)
-    onAuthorized?.()
-    try {
-      return { ...metadata, turns: await this.readThreadTurns(connectionId, threadId, 'full') }
-    } catch (fullError) {
-      if (!isHistoryFormatFallback(fullError)) throw fullError
-      this.logHistoryFallback(connectionId, 'turns-full', fullError)
-    }
-    try {
-      return { ...metadata, turns: await this.readThreadTurns(connectionId, threadId, 'summary') }
-    } catch (summaryError) {
-      if (!isHistoryFormatFallback(summaryError)) throw summaryError
-      this.logHistoryFallback(connectionId, 'turns-summary', summaryError)
-    }
-    try {
-      const legacyResult = await this.callUpstream('thread/read', { threadId, includeTurns: true })
-      const legacyThread = extractThread(legacyResult)
-      if (legacyThread === undefined || legacyThread.id !== threadId || !Array.isArray(legacyThread.turns)) {
-        throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid Thread history.')
-      }
-      if (legacyThread.turns.some(turn => !isRecord(turn) || typeof turn.id !== 'string'
-        || !Array.isArray(turn.items) || turn.items.some(item => !isRecord(item)))) {
-        throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned invalid Thread history content.')
-      }
-      return legacyThread
-    } catch (legacyError) {
-      // Only a single legacy read happened here, so there is no earlier
-      // baseline to protect: an unmaterialized Thread is empty history.
-      if (isUnmaterializedThreadError(legacyError)) {
-        this.logEmptyUnmaterializedHistory(connectionId, 'thread-read-full')
-        return { ...metadata, turns: [] }
-      }
-      if (!isHistoryReadRecoverable(legacyError)) throw legacyError
-      this.logHistoryFallback(connectionId, 'thread-read-full', legacyError)
-      // A failed read is not an empty conversation. Let clients retry instead
-      // of replacing a previously populated baseline with a successful blank.
-      throw legacyError
+    take: HistoryAccess['take'],
+    enough?: () => boolean,
+  ): CodexHistoryReader {
+    return new CodexHistoryReader(threadId, {
+      call: (method, params, maxBytes) => this.callUpstream(method, params, undefined, maxBytes),
+      take,
+      enough,
+      failed: (stage, error) => {
+        const code = errorCode(error)
+        const details = { connectionId: maskId(connectionId), stage }
+        // Empty history is a normal state for a new Thread; keep this at debug so
+        // the reason is still observable without warning noise on every open.
+        if (code === CODEX_THREAD_UNMATERIALIZED) this.logger.debug('Codex history projected as empty unmaterialized thread', details)
+        else this.logger.warn('Codex history read fallback', { ...details, code })
+      },
+    })
+  }
+
+  /** Reads turns with references in the place of their pictures. A phone reads those one by one. */
+  private turnReader(connectionId: string, threadId: string): CodexHistoryReader {
+    return this.historyReader(connectionId, threadId, (turnId, items, place) => this.payloads.take(threadId, { turnId, place }, items))
+  }
+
+  private timelineHistory(connectionId: string, threadId: string): TimelineHistory {
+    const reader = this.turnReader(connectionId, threadId)
+    return {
+      thread: async () => (await this.readKnownThread(threadId)).thread,
+      page: (place?: HistoryPlace) => reader.page(place),
     }
   }
 
   /**
-   * A picture or a long record by its id: from memory, else from its turn, else from the whole chat. The caller
-   * has checked that the chat may be read. Requests at the same time share one reading.
+   * Phones without a timeline number the whole chat, so it is read as a whole for every page they show. Requests
+   * share one reading, unless CodeX has reported something since it began.
+   */
+  private async readWholeHistory(connectionId: string, threadId: string, thread: Record<string, unknown>): Promise<WholeHistory> {
+    for (let reading = this.historyReads.get(threadId); reading !== undefined; reading = this.historyReads.get(threadId)) {
+      if (reading.upToDate) return reading.result
+      await reading.result.catch(() => undefined)
+    }
+    const read = async (): Promise<WholeHistory> => {
+      const watermark = this.nextBufferSeq
+      const turns = await this.turnReader(connectionId, threadId).all()
+      return { turns, watermark, history: await inSlices(codexNativeHistorySteps({ ...thread, turns }, `codex:${threadId}`)) }
+    }
+    const result = read().finally(() => this.historyReads.delete(threadId))
+    this.historyReads.set(threadId, { upToDate: true, result })
+    return result
+  }
+
+  /**
+   * A picture or a long record by its id: from memory, else from its turn, else from the chat. The caller has
+   * checked that the chat may be read. One reading after the other: the next picture was probably read with this one.
    */
   private async readPayload(connectionId: string, threadId: string, id: string): Promise<unknown> {
-    if (EARLIER_ATTACHMENT_ID.test(id)) {
-      const thread = await this.readThreadForHistory(connectionId, threadId)
-      return findImageAttachment(projectCodexNativeHistory(thread, `codex:${threadId}`).entries, id)
+    for (;;) {
+      const kept = this.payloads.find(threadId, id)
+      if (kept !== undefined) return kept
+      const reading = this.payloadReads.get(threadId)
+      if (reading === undefined) break
+      await reading.catch(() => undefined)
     }
-    const kept = this.payloads.find(threadId, id)
-    if (kept !== undefined) return kept
-    for (const turnId of new Set([this.payloads.turnOf(threadId, id), undefined])) {
-      const key = JSON.stringify([threadId, turnId])
-      const reading = this.payloadReads.get(key) ?? this.readPayloads(connectionId, threadId, turnId).finally(() => this.payloadReads.delete(key))
-      this.payloadReads.set(key, reading)
-      const found = (await reading).get(id)
-      if (found !== undefined) return found
-    }
-    return undefined
+    const reading = (EARLIER_ATTACHMENT_ID.test(id) ? this.findEarlierPicture(connectionId, threadId, id) : this.findPayload(connectionId, threadId, id))
+      .finally(() => this.payloadReads.delete(threadId))
+    this.payloadReads.set(threadId, reading)
+    return reading
   }
 
-  private async readPayloads(connectionId: string, threadId: string, turnId: string | undefined): Promise<Map<string, unknown>> {
-    if (turnId !== undefined) {
+  private async findPayload(connectionId: string, threadId: string, id: string): Promise<unknown> {
+    const search = new CodexPayloadSearch(this.payloads, threadId, id)
+    const reader = this.historyReader(connectionId, threadId, (turnId, items, place) => search.take({ turnId, place }, items), () => search.done)
+    const look = async (turns: readonly HistoryTurn[], place?: HistoryPlace): Promise<unknown> => {
+      const work = slices()
+      // The id of a long record is known only when the turn has been projected.
+      for (const { id: turnId, items } of id.startsWith(CONTENT_DETAIL_PREFIX) ? turns : []) {
+        await work(timelineRecordSteps({ id: turnId, turn: {}, items, running: false }, {
+          threadId, createdAt: 0, promptIds: [], keep: (...value) => search.keep({ turnId, place }, ...value),
+        }))
+        if (search.found !== undefined) break
+      }
+      return search.found
+    }
+    const source = this.payloads.sourceOf(threadId, id)
+    // Older CodeX versions cannot read a single turn, but the page it came with.
+    for (const read of source === undefined ? [] : [
+      async () => look([await reader.turn(source.turnId, source.place)], source.place),
+      async () => source.place && look((await reader.page(source.place)).turns, source.place),
+    ]) {
       try {
-        return this.payloads.keepTurn(threadId, turnId, await this.readThreadItems(threadId, turnId))
+        if (await read() !== undefined) return search.found
       } catch (error) {
-        // Older CodeX versions cannot read a single turn.
         if (!isHistoryReadRecoverable(error)) throw error
-        return new Map()
       }
     }
-    const { turns } = await this.readThreadForHistory(connectionId, threadId)
-    return new Map((turns as Record<string, unknown>[]).flatMap(turn => [...this.payloads.keepTurn(threadId, String(turn.id), turn.items)]))
-  }
-
-  private async readThreadTurns(
-    connectionId: string,
-    threadId: string,
-    itemsView: 'full' | 'summary',
-  ): Promise<Record<string, unknown>[]> {
-    const turns: Record<string, unknown>[] = []
-    let cursor: string | undefined
-    for (let page = 0; page < MAX_CODEX_HISTORY_PAGES; page += 1) {
-      let result: unknown
-      try {
-        result = await this.callUpstream('thread/turns/list', {
-          threadId,
-          limit: CODEX_HISTORY_PAGE_LIMIT,
-          sortDirection: 'asc',
-          itemsView,
-          ...(cursor === undefined ? {} : { cursor }),
-        })
-      } catch (error) {
-        // A Thread created in this App Server process has no turns until its
-        // first user message materializes it. Only an empty first page is that
-        // state; a later failure must not replace turns already read.
-        if (page === 0 && isUnmaterializedThreadError(error)) {
-          this.logEmptyUnmaterializedHistory(connectionId, `turns-${itemsView}`)
-          return []
-        }
-        throw error
-      }
-      if (!isRecord(result) || !Array.isArray(result.data)) {
-        throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid Turn page.')
-      }
-      const pageResult = result
-      // Turn item pages are independent once the turn page is available. Fetch
-      // them together to avoid making a long history wait for every prior turn;
-      // Promise.all preserves the upstream turn order in the resulting array.
-      const pageTurns = await Promise.all(result.data.map(async rawTurn => {
-        if (!isRecord(rawTurn) || typeof rawTurn.id !== 'string' || rawTurn.id.length === 0
-          || rawTurn.itemsView === 'full' && !Array.isArray(rawTurn.items)) {
-          throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid history Turn.')
-        }
-        const inlineFull = rawTurn.itemsView === 'full'
-          || rawTurn.itemsView === undefined && itemsView === 'full' && Array.isArray(rawTurn.items)
-        const items = inlineFull ? rawTurn.items as unknown[] : await this.readThreadItems(threadId, rawTurn.id)
-        if (items.some(item => !isRecord(item))) {
-          throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid history Item.')
-        }
-        return { ...rawTurn, items }
-      }))
-      turns.push(...pageTurns)
-      cursor = historyNextCursor(pageResult.nextCursor)
-      if (cursor === undefined) return turns
+    for (let page = await reader.page(); ; page = await reader.page(page.before)) {
+      if (await look(page.turns, page.place) !== undefined || page.before === undefined) return search.found
     }
-    throw new RpcError('PAYLOAD_TOO_LARGE', 'Codex history exceeds the Turn page limit.')
   }
 
-  private async readThreadItems(threadId: string, turnId: string): Promise<unknown[]> {
-    const items: unknown[] = []
-    let cursor: string | undefined
-    for (let page = 0; page < MAX_CODEX_HISTORY_PAGES; page += 1) {
-      const result = await this.callUpstream('thread/items/list', {
-        threadId,
-        turnId,
-        limit: CODEX_HISTORY_PAGE_LIMIT,
-        sortDirection: 'asc',
-        ...(cursor === undefined ? {} : { cursor }),
-      })
-      if (!isRecord(result) || !Array.isArray(result.data)) {
-        throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid Item page.')
-      }
-      for (const entry of result.data) {
-        if (!isRecord(entry) || !isRecord(entry.item)) {
-          throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid history Item.')
+  /** Hosts before the content ids numbered pictures. Such an id is only good if it means a single one in the whole chat. */
+  private async findEarlierPicture(connectionId: string, threadId: string, id: string): Promise<CodexPicture | undefined> {
+    const reader = this.historyReader(connectionId, threadId, function* (_turnId, items) { return items })
+    const work = slices()
+    let found: CodexPicture | undefined
+    for (let page = await reader.page(); ; page = await reader.page(page.before)) {
+      for (const turn of page.turns) {
+        const { entries } = await work(codexNativeHistorySteps({ turns: [turn] }, `codex:${threadId}`))
+        for (const picture of earlierPictures(entries, id)) {
+          if (found !== undefined && found.contentSha256 !== picture.contentSha256) return undefined
+          found = picture
         }
-        items.push(entry.item)
       }
-      cursor = historyNextCursor(result.nextCursor)
-      if (cursor === undefined) return items
+      if (page.before === undefined) return found
     }
-    // Summary inline Items cannot replace a failed full read: tool output and
-    // message content may be omitted. Never publish a truncated baseline.
-    throw new RpcError('PAYLOAD_TOO_LARGE', 'Codex history exceeds the Item page limit.')
-  }
-
-  private logHistoryFallback(connectionId: string, stage: string, error: unknown): void {
-    this.logger.warn('Codex history read fallback', {
-      connectionId: maskId(connectionId),
-      stage,
-      code: errorCode(error),
-    })
-  }
-
-  private logEmptyUnmaterializedHistory(connectionId: string, stage: string): void {
-    // Empty history is a normal state for a new Thread; keep this at debug so
-    // the reason is still observable without warning noise on every open.
-    this.logger.debug('Codex history projected as empty unmaterialized thread', {
-      connectionId: maskId(connectionId),
-      stage,
-    })
   }
 
   private async assertResultThreadAllowed(result: unknown): Promise<void> {
@@ -1925,6 +1872,8 @@ export class CodexRemoteDomain {
     const receivedAt = Date.now()
     const explicitThreadId = extractThreadId(message.params)
     if (message.kind === 'notification' && explicitThreadId !== undefined && this.available) {
+      const reading = this.historyReads.get(explicitThreadId)
+      if (reading !== undefined) reading.upToDate = false
       // Not in the queue below: what is read from CodeX afterwards must not be compared with an earlier state.
       try {
         this.timelines.observe(explicitThreadId, { method: message.method, params: sanitizeCodexInboundParams(message.method, message.params) }, receivedAt)
@@ -2183,10 +2132,10 @@ export class CodexRemoteDomain {
     return this.appServer
   }
 
-  private async callUpstream(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
+  private async callUpstream(method: string, params: unknown, timeoutMs?: number, maxBytes?: number): Promise<unknown> {
     const appServer = this.requireAppServer()
     try {
-      const result = await appServer.call(method, params, timeoutMs)
+      const result = await appServer.call(method, params, timeoutMs, maxBytes)
       if (this.closed || this.appServer !== appServer || !this.isAvailable()) {
         throw new RpcError('CODEX_UNAVAILABLE', 'The Codex App Server changed while handling the request.')
       }
@@ -2885,26 +2834,6 @@ function errorCode(error: unknown): string {
   return 'CODEX_START_FAILED'
 }
 
-function isHistoryReadRecoverable(error: unknown): boolean {
-  return error instanceof RpcError
-    && ['METHOD_NOT_ALLOWED', 'METHOD_NOT_FOUND', 'CODEX_UPSTREAM_ERROR', 'CODEX_REQUEST_TIMEOUT', 'CODEX_THREAD_BUSY'].includes(error.code)
-}
-
-function historyNextCursor(value: unknown): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined
-  if (typeof value !== 'string') {
-    throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid history cursor.')
-  }
-  return value
-}
-
-// Only try another history API for version/format compatibility. Busy and
-// timeout failures must remain errors, not successful empty/partial baselines.
-function isHistoryFormatFallback(error: unknown): boolean {
-  return error instanceof RpcError
-    && ['METHOD_NOT_ALLOWED', 'METHOD_NOT_FOUND', 'CODEX_UPSTREAM_ERROR'].includes(error.code)
-}
-
 function isProjectListFallbackError(error: unknown): boolean {
   return error instanceof RpcError
     && ['METHOD_NOT_ALLOWED', 'METHOD_NOT_FOUND', 'CODEX_UPSTREAM_ERROR'].includes(error.code)
@@ -2978,12 +2907,6 @@ function extractFrameItemId(params: unknown): string | undefined {
 
 function isResponseTooLargeError(error: unknown): boolean {
   return isRecord(error) && error.code === 'RESPONSE_TOO_LARGE'
-}
-
-/** A new Thread is materialized by its first user message; before that its
- * turn list is unavailable and must be projected as an empty history. */
-function isUnmaterializedThreadError(error: unknown): boolean {
-  return error instanceof RpcError && error.code === CODEX_THREAD_UNMATERIALIZED
 }
 
 function isRetryableCodexStartError(error: unknown): boolean {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isCanonicalBase64, parseImageDataUrl } from '@dsh-remote/protocol'
+import { atOnce, type Steps } from '../event-loop.js'
 
 type JsonRecord = Record<string, unknown>
 
@@ -94,16 +95,10 @@ export function imageContentDigest(block: JsonRecord): string | undefined {
   return string(record(block.attachment).attachmentId)?.slice(CODEX_IMAGE_ATTACHMENT_PREFIX.length)
 }
 
-/** Finds the bytes of a picture by its id. The id of an earlier Host is only good if it means a single picture. */
-export function findImageAttachment(value: unknown, attachmentId: string): CodexPicture | undefined {
-  let earlier: JsonRecord | undefined
-  for (const image of projectedImages(value)) {
-    if (record(image.attachment).attachmentId === attachmentId) return imageAttachment(image, attachmentId)
-    if (Reflect.get(image, EARLIER_ATTACHMENT_ID) !== attachmentId) continue
-    if (earlier !== undefined && imageContentDigest(earlier) !== imageContentDigest(image)) return undefined
-    earlier = image
-  }
-  return earlier && imageAttachment(earlier, attachmentId)
+/** The pictures to which earlier Hosts gave this id. It is only good if they all are the same. */
+export function earlierPictures(value: unknown, attachmentId: string): CodexPicture[] {
+  return [...projectedImages(value)].filter(image => Reflect.get(image, EARLIER_ATTACHMENT_ID) === attachmentId)
+    .map(image => imageAttachment(image, attachmentId))
 }
 
 function imageAttachment(image: JsonRecord, attachmentId: string): CodexPicture {
@@ -125,12 +120,21 @@ export interface CodexPicture {
   contentSha256?: string
 }
 
+type KeepPicture = (attachmentId: string, picture: CodexPicture) => void
+
 /**
  * The same value with references in the place of pictures; `keep` receives the pictures. Only fields that hold
  * a picture lose their bytes, never a text that looks like one.
  */
-export function withoutPictureBytes(value: unknown, keep?: (attachmentId: string, picture: CodexPicture) => void): unknown {
-  if (Array.isArray(value)) return value.map(child => withoutPictureBytes(child, keep))
+export const withoutPictureBytes = (value: unknown, keep?: KeepPicture): unknown => atOnce(withoutPictureSteps(value, keep))
+
+/** The same in steps: every picture has to be checked and hashed, and a chat has very many parts. */
+export function* withoutPictureSteps(value: unknown, keep?: KeepPicture): Steps<unknown> {
+  if (Array.isArray(value)) {
+    const children: unknown[] = []
+    for (const child of value) children.push(typeof child === 'object' ? yield* withoutPictureSteps(child, keep) : child)
+    return children
+  }
   if (!isRecord(value)) return value
   if (value.type === 'imageGeneration' && typeof value.result === 'string') return { ...value, result: '' }
   if (isImageContent(value) || value.type === 'inputImage') {
@@ -138,9 +142,13 @@ export function withoutPictureBytes(value: unknown, keep?: (attachmentId: string
     const attachmentId = string(record(block?.attachment).attachmentId)
     if (block !== undefined && attachmentId !== undefined && typeof block.data === 'string') keep?.(attachmentId, imageAttachment(block, attachmentId))
     const { data: _data, url: _url, image_url: _image_url, imageUrl: _imageUrl, ...rest } = block ?? value
+    yield
     return rest
   }
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, withoutPictureBytes(child, keep)]))
+  const entries: Array<[string, unknown]> = []
+  for (const [key, child] of Object.entries(value)) entries.push([key, typeof child === 'object' ? yield* withoutPictureSteps(child, keep) : child])
+  yield
+  return Object.fromEntries(entries)
 }
 
 /** A picture whose bytes were taken out earlier. */
