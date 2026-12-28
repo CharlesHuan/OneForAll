@@ -34,6 +34,7 @@ import {
   type RemoteHostFeatures,
 } from '@dsh-remote/client-core'
 import { AdaptiveTransport, type AdaptiveConnectionDetails, type RtcIceServer } from '@dsh-remote/webrtc'
+import { isRpcTimeoutError } from '../lib/errors'
 import { websocketUrl } from '../lib/server-url'
 import { registerAcpBackendId } from '../lib/session-backend'
 import { connectionFailure, connectionLog } from './connection-log'
@@ -58,6 +59,9 @@ function getIpv6Pair(path: NonNullable<ConnectionNetworkDetails['webRtc']>) {
   })
   return pair.success ? pair.data : undefined
 }
+
+/** On a slow line a request of this size holds up what is sent after it. */
+const LARGE_REQUEST_BYTES = 64 * 1024
 
 export type MuxFrameHandler = (frame: MuxStreamFrame) => void
 export type CloseHandler = (options?: { retryable: boolean; deviceRevoked?: boolean; rediscoverGateway?: boolean; lastTransport?: 'lan' | 'p2p' | 'turn' | 'relay' }) => void
@@ -605,13 +609,19 @@ export class AndroidRemoteConnection {
   }
 
   private async probeHealth(core: RemoteClientCore): Promise<boolean> {
+    const before = core.getStats().bytesReceived
+    const sending = core.unansweredBytes() > LARGE_REQUEST_BYTES
     try {
       // Existing authenticated, encrypted capability RPC; no new wire heartbeat.
       await core.rpc('harness.transport.describe', {}, undefined, { timeoutMs: 5_000 })
-      return this.core === core
-    } catch {
-      return false
+    } catch (error) {
+      // The answer can wait behind what the Host has sent before, such as large pictures.
+      // As with the keepalive of gRPC and HTTP/2, only silence is a failure then.
+      // The question can wait behind a picture that this phone sends. That request has its own time limit.
+      const { connected, bytesReceived } = core.getStats()
+      if (!isRpcTimeoutError(error) || !connected || bytesReceived === before && !sending) return false
     }
+    return this.core === core
   }
 
   private scheduleHealthCheck(core: RemoteClientCore, delayMs = 25_000): void {

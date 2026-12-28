@@ -1175,6 +1175,24 @@ describe('session restore state machine', () => {
             expect(await useAppStore.getState().reconnect({ restoreSession: false })).toBe(true)
             expect(acp.openStream).toHaveBeenCalledTimes(1)
             expect(acp.transferCall).toHaveBeenCalledTimes(backend !== 'cursor' ? 1 : 0)
+            // One that was chosen before is still left to whoever has asked for the connection.
+            useAppStore.getState().setOffline()
+            expect(await useAppStore.getState().openSession(selected)).toBe(true)
+            expect(await useAppStore.getState().reconnect({ restoreSession: false })).toBe(true)
+            expect(acp.openStream).toHaveBeenCalledTimes(1)
+            // One that is chosen while the phone connects is opened in any case.
+            let connect!: () => void
+            transport.connect.mockReturnValueOnce(new Promise<void>(resolve => { connect = resolve }))
+            const again = useAppStore.getState().reconnect({ restoreSession: false })
+            await vi.waitFor(() => expect(transport.connect).toHaveBeenCalledTimes(4))
+            const other = { ...selected, sessionId: `${backend}:other-session`, nativeId: 'other-session' }
+            expect(await useAppStore.getState().openSession(other)).toBe(true)
+            expect(acp.openStream).toHaveBeenCalledTimes(1)
+            connect()
+            expect(await again).toBe(true)
+            expect(useAppStore.getState().selectedSession?.sessionId).toBe(other.sessionId)
+            expect(acp.openStream).toHaveBeenCalledTimes(2)
+            expect(acp.transferCall).toHaveBeenCalledTimes(backend !== 'cursor' ? 2 : 0)
           },
         }
       }),

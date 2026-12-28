@@ -40,7 +40,10 @@ class FakeCore {
     for (const handler of this.eventHandlers) handler(event)
   }
 
-  getStats() { return { mode: 'Relay', connected: true } }
+  bytesReceived = 0
+  unanswered = 0
+  unansweredBytes() { return this.unanswered }
+  getStats() { return { mode: 'Relay', connected: true, bytesReceived: this.bytesReceived } }
 
   async close(): Promise<void> {
     for (const handler of this.closeHandlers) handler()
@@ -310,6 +313,40 @@ afterEach(async () => {
     })
   })
 
+  it('keeps a carrier on which the answer to a probe waits behind other data, and retires it when nothing arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const connection = new AndroidRemoteConnection()
+      const closed = vi.fn()
+      await connection.connect('https://server.example.com', identity, host, 'synthetic', () => undefined, { onClose: closed })
+      const core = testState.cores[0]!
+      vi.spyOn(core, 'rpc').mockImplementation(() => new Promise((_resolve, reject) => {
+        setTimeout(() => reject(Object.assign(new Error('RPC harness.transport.describe timed out after 5000ms'), { code: 'RPC_TIMEOUT' })), 5_000)
+      }))
+      const stays = async () => {
+        await vi.advanceTimersByTimeAsync(180_000)
+        const healthy = connection.checkHealth()
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(await healthy).toBe(true)
+        expect(closed).not.toHaveBeenCalled()
+      }
+      // Large pictures arrive on a slow line, one piece after the other.
+      const pictures = setInterval(() => { core.bytesReceived += 65_000 }, 2_000)
+      await stays()
+      clearInterval(pictures)
+      // A part of a picture is on its way to the Host, which answers only when it has all of it.
+      core.unanswered = 700_000
+      await stays()
+      // A small question that gets no answer is no reason to wait.
+      core.unanswered = 700
+      await vi.advanceTimersByTimeAsync(65_000)
+      expect(closed).toHaveBeenCalledOnce()
+      await connection.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts a replacement carrier with a clean health-probe history', async () => {
     vi.useFakeTimers()
     try {
@@ -394,7 +431,11 @@ afterEach(async () => {
         run: async () => {
           const connection = new AndroidRemoteConnection()
           await connection.connect('https://server.example.com', identity, host, 'synthetic', () => undefined, { forceRelay: true })
-          vi.spyOn(testState.cores[0]!, 'rpc').mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: 'METHOD_NOT_FOUND' }))
+          const core = testState.cores[0]!
+          vi.spyOn(core, 'rpc').mockImplementationOnce(async () => {
+            core.bytesReceived += 200
+            throw Object.assign(new Error('unsupported'), { code: 'METHOD_NOT_FOUND' })
+          })
           expect(await connection.checkHealth()).toBe(false)
           await connection.close()
         },

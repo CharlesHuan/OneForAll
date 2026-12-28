@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { strings } from '../src/locales/i18n'
 import type { ChatImage, ChatMessage } from '../src/types'
 import { image, png, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc, type Phone } from './helpers/codex-phone'
@@ -83,6 +84,50 @@ describe('order', () => {
       await phone.show()
       expect(phone.seen()).toEqual(expected)
     }
+  })
+
+  // Not every version of CodeX stores when a turn began, and one could ignore the direction in which a chat is read.
+  it.each([
+    [2, 1, true], [2, 0, true], [24, 15, true], [24, 0, true], [24, 24, true],
+    [2, 1, false], [2, 0, false], [24, 15, false], [24, 0, false], [24, 24, false],
+  ])('%d rounds stand in their order on every page if only the first %d have a time (with a direction: %s)', async (rounds, timed, directions) => {
+    await setUp({ directions, uuids: true })
+    let phone = await startApp()
+    const expected: string[] = []
+    for (let round = 1; round <= rounds; round += 1) {
+      app.pc.codex.elsewhere([text(`Question ${round}`), image(72_000, round)], `Answer ${round}`, round <= timed)
+      expected.push(`Question ${round} +1`, `Answer ${round}`)
+    }
+    const look = async () => {
+      await phone.show()
+      expect(phone.seen().length).toBeGreaterThanOrEqual(Math.min(expected.length, 16))
+      for (;;) {
+        expect(phone.seen()).toEqual(expected.slice(-phone.seen().length))
+        if (!phone.get().historyHasMore) break
+        const before = phone.seen().length
+        const loading = phone.get().loadOlderHistory()
+        await settle(phone)
+        await loading
+        expect(phone.seen().length).toBeGreaterThan(before)
+      }
+      expect(phone.seen()).toEqual(expected)
+    }
+    await look()
+    // Every message has its own picture, also when it has to be read again.
+    app.pc.codex.domain.payloads.kept.clear()
+    for (const round of [1, rounds]) {
+      const loaded = phone.load(phone.row(`Question ${round}`).images![0]!)
+      await settle(phone)
+      expect(await loaded === `data:image/png;base64,${png(72_000, round)}`).toBe(true)
+    }
+    // The chat goes on, and the PC program starts again.
+    app.pc.codex.turn([text('Next')], 'Next answer')
+    await settle(phone)
+    expected.push('Next', 'Next answer')
+    expect(phone.seen()).toEqual(expected)
+    await app.pc.restart()
+    phone = await phone.startAgain()
+    await look()
   })
 
   it.each(HOSTS)('with %s what CodeX has not stored yet stays when the app starts again, and is there once afterwards', async (_name, options) => {
@@ -299,7 +344,7 @@ describe('opening', () => {
     expect(unhandled).not.toHaveBeenCalled()
   })
 
-  const openStreams = () => app.pc.codex.domain.timelines.timelines.get('thread-1')?.followers.size ?? 0
+  const openStreams = (threadId = 'thread-1') => app.pc.codex.domain.timelines.timelines.get(threadId)?.followers.size ?? 0
   /** The chat is read while its stream is opened. Here the PC needs longer for the first, and refuses these requests once. */
   const slowRead = (...refused: string[]) => {
     app.pc.before = async (method, params) => {
@@ -309,6 +354,21 @@ describe('opening', () => {
       refused.splice(refused.indexOf(name), 1)
       return 'REQUEST_CONFLICT'
     }
+  }
+
+  /** The next probes of the first connection need so many ms. Returns how many there were. */
+  const slowProbes = (...delays: number[]) => {
+    let probes = 0
+    app.pc.before = async method => {
+      if (method === 'harness.transport.describe' && app.pc.connections === 1) await new Promise(resolve => setTimeout(resolve, delays[probes++] ?? 0))
+      return undefined
+    }
+    return () => probes
+  }
+  /** A connection that is given up cannot be made again. */
+  const noOtherWay = () => {
+    app.pc.dial = vi.fn(() => Promise.reject(Object.assign(new Error('Not reachable'), { code: 'CONNECTION_FAILED' })))
+    return app.pc.dial
   }
 
   // The first is refused at once, long before the chat has been read. The second when the stream is open.
@@ -343,6 +403,212 @@ describe('opening', () => {
       expect(phone.seen()).toEqual(['Question', 'Answer'])
       expect(openStreams()).toBe(1)
     }
+  })
+
+  // A phone waits 35 s for an answer. The second attempt gets it, or one that nobody has to ask for.
+  it.each([40, 80])('a chat that the PC has read only after %d s keeps the connection, and appears by itself', async seconds => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const release = app.pc.codex.slowDisk()
+    const opened = phone.open()
+    await vi.advanceTimersByTimeAsync(seconds * 1_000)
+    if (seconds > 70) {
+      expect(await opened).toBe(false)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connected' }, selectedSession: { sessionId: SESSION }, error: strings.errors.RPC_TIMEOUT })
+    }
+    release()
+    await settle(phone)
+    expect(await opened).toBe(seconds < 70)
+    expect(phone.get()).toMatchObject({ error: undefined, busyAction: undefined, codexReadySessionId: SESSION })
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(app.pc.connections).toBe(1)
+    expect(openStreams()).toBe(1)
+  })
+
+  // The phone waits 5 s for a probe. One that comes late says no more about the connection than the slow chat.
+  it.each([[4_600, 1], [5_300, 2]])('a connection on which a probe needs %d ms stays, and the chat appears', async (delay, expected) => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const probes = slowProbes(delay)
+    const dial = noOtherWay()
+    const release = app.pc.codex.slowDisk()
+    const opened = phone.open()
+    await vi.advanceTimersByTimeAsync(42_000)
+    release()
+    await settle(phone)
+    expect(await opened).toBe(true)
+    expect(phone.get()).toMatchObject({ connection: { phase: 'connected' }, error: undefined, codexReadySessionId: SESSION })
+    expect(phone.seen()).toEqual(['Question', 'Answer'])
+    expect(probes()).toBe(expected)
+    expect(dial).not.toHaveBeenCalled()
+    expect(openStreams()).toBe(1)
+  })
+
+  it.each([true, false])('a connection on which two probes in a row are not answered is made again once, if it can: %s', async reachable => {
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    app.pc.before = () => app.pc.connections === 1 ? new Promise(() => {}) : Promise.resolve(undefined)
+    const dial = reachable ? vi.spyOn(app.pc, 'dial') : noOtherWay()
+    const opened = phone.open()
+    await vi.advanceTimersByTimeAsync(44_000)
+    expect(dial).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(76_000)
+    await settle(phone)
+    expect(await opened).toBe(reachable)
+    expect(dial).toHaveBeenCalledOnce()
+    expect(phone.get()).toMatchObject({ connection: { phase: reachable ? 'connected' : 'offline' }, busyAction: undefined })
+    expect(phone.seen()).toEqual(reachable ? ['Question', 'Answer'] : [])
+    expect(openStreams()).toBe(reachable ? 1 : 0)
+  })
+
+  it.each(['chat', 'PC'])('another %s that is chosen while a probe fails ends the recovery of the first chat', async chosen => {
+    await setUp({ others: ['thread-2'] })
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const probes = slowProbes(5_300, 5_300)
+    const release = app.pc.codex.slowDisk()
+    const left = phone.open()
+    await vi.advanceTimersByTimeAsync(37_000)
+    expect(probes()).toBe(1)
+    const other = { ...phone.get().selectedDevice!, deviceId: 'pc-2', identityKey: 'pc-2-key' }
+    const next = chosen === 'chat' ? phone.open('thread-2') : phone.get().connectDevice(other)
+    await vi.advanceTimersByTimeAsync(4_000)
+    release()
+    await settle(phone)
+    expect([await left, await next]).toEqual([false, true])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(phone.get()).toMatchObject({
+      connection: { phase: 'connected' }, error: undefined, busyAction: undefined,
+      selectedDevice: { deviceId: chosen === 'chat' ? 'pc' : 'pc-2' }, codexReadySessionId: chosen === 'chat' ? 'codex:thread-2' : undefined,
+    })
+    expect(probes()).toBe(1)
+    expect(app.pc.connections).toBe(chosen === 'chat' ? 1 : 2)
+    expect(openStreams()).toBe(0)
+  })
+
+  describe('a chat that is chosen while the phone connects again', () => {
+    /** The first connection does not open the other chat, and answers no probe. The next one is only made when `connect` is called. */
+    async function connectsAgain() {
+      await setUp({ others: ['thread-2'] })
+      const phone = await startApp()
+      app.pc.codex.turn([text('Question')], 'Answer')
+      await phone.show()
+      const asked: string[] = []
+      app.pc.before = (method, params) => {
+        if (method === 'codex.app.stream.open') asked.push(String(params.threadId))
+        const isAnswered = app.pc.connections > 1 || !['codex.app.stream.open', 'harness.transport.describe'].includes(method)
+        return isAnswered ? Promise.resolve(undefined) : new Promise(() => {})
+      }
+      const { dial } = app.pc
+      let connect!: (error?: Error) => void
+      const answered = new Promise<void>((resolve, reject) => { connect = error => error === undefined ? resolve() : reject(error) })
+      app.pc.dial = vi.fn(() => answered.then(() => dial()))
+      const slow = phone.open('thread-2')
+      await vi.advanceTimersByTimeAsync(46_000)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connecting' }, selectedSession: { sessionId: 'codex:thread-2' } })
+      // Meanwhile both chats go on. The phone only learns this when it reads them.
+      app.pc.codex.turn([text('Next')], 'Next answer')
+      return { phone, asked, slow, connect, dial }
+    }
+    /** The chat is on the screen, and only this one is read. The first one goes on live. */
+    async function expectOpen(phone: Phone, threadId: string) {
+      const sessionId = `codex:${threadId}`
+      expect(phone.get()).toMatchObject({
+        connection: { phase: 'connected' }, selectedSession: { sessionId }, codexReadySessionId: sessionId, busyAction: undefined, error: undefined,
+      })
+      expect([openStreams('thread-1'), openStreams('thread-2')]).toEqual(threadId === 'thread-1' ? [1, 0] : [0, 1])
+      const texts = () => (phone.get().messages[sessionId] ?? []).map(row => row.kind === 'message' && row.text)
+      expect(texts()).toEqual(['Question', 'Answer', 'Next', 'Next answer'])
+      if (threadId !== 'thread-1') return
+      app.pc.codex.turn([text('Live')], 'Live answer')
+      await settle(phone)
+      expect(texts().slice(-3)).toEqual(['Next answer', 'Live', 'Live answer'])
+    }
+
+    it.each([
+      ['another one', ['thread-1']], ['the same one', ['thread-2']],
+      ['another one and then the first', ['thread-1', 'thread-2']], ['the first and then another one', ['thread-2', 'thread-1']],
+    ])('is read, once, and stays: %s', async (_name, choices) => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      const chosen = choices.at(-1)!
+      for (const threadId of choices) expect(await phone.open(threadId)).toBe(true)
+      expect(phone.get().selectedSession?.sessionId).toBe(`codex:${chosen}`)
+      connect()
+      await settle(phone)
+      await slow
+      await expectOpen(phone, chosen)
+      expect(asked).toEqual(['thread-2', chosen])
+      expect(app.pc.connections).toBe(2)
+    })
+
+    it('shows what the phone has kept if there is no connection, and is read with the next one', async () => {
+      const { phone, asked, slow, connect, dial } = await connectsAgain()
+      expect(await phone.open()).toBe(true)
+      connect(Object.assign(new Error('Not reachable'), { code: 'CONNECTION_FAILED' }))
+      await settle(phone)
+      expect(await slow).toBe(false)
+      expect(phone.get()).toMatchObject({ connection: { phase: 'offline' }, selectedSession: { sessionId: SESSION }, busyAction: undefined })
+      // Only the failure of the connection is shown, not that of the chat that was left.
+      expect(phone.get().error).toBe(phone.get().connection.error)
+      expect(phone.seen()).toEqual(['Question', 'Answer'])
+      expect(asked).toEqual(['thread-2'])
+      app.pc.dial = dial
+      const again = phone.get().reconnect()
+      await settle(phone)
+      expect(await again).toBe(true)
+      await expectOpen(phone, 'thread-1')
+      expect(asked).toEqual(['thread-2', 'thread-1'])
+    })
+
+    it('is read once if it is chosen in the moment in which the connection is there', async () => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      const { useAppStore } = await import('../src/state/store')
+      let opened: Promise<boolean> | undefined
+      const stop = useAppStore.subscribe(({ connection }) => {
+        if (connection.phase !== 'connected') return
+        stop()
+        opened = phone.open()
+      })
+      connect()
+      await settle(phone)
+      expect([await slow, await opened]).toEqual([false, true])
+      await expectOpen(phone, 'thread-1')
+      expect(asked).toEqual(['thread-2', 'thread-1'])
+    })
+
+    it('is not read any more on another PC', async () => {
+      const { phone, asked, slow, connect } = await connectsAgain()
+      expect(await phone.open()).toBe(true)
+      const next = phone.get().connectDevice({ ...phone.get().selectedDevice!, deviceId: 'pc-2', identityKey: 'pc-2-key' })
+      connect()
+      await settle(phone)
+      expect([await slow, await next]).toEqual([false, true])
+      expect(phone.get()).toMatchObject({ connection: { phase: 'connected' }, selectedDevice: { deviceId: 'pc-2' }, busyAction: undefined, error: undefined })
+      expect(phone.get().selectedSession).toBeUndefined()
+      expect(asked).toEqual(['thread-2'])
+    })
+  })
+
+  it('a chat that is left while the PC reads it is given up at once, and the next one opens', async () => {
+    await setUp({ others: ['thread-2'] })
+    const phone = await startApp()
+    app.pc.codex.turn([text('Question')], 'Answer')
+    await phone.connect()
+    const release = app.pc.codex.slowDisk()
+    const left = phone.open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const opened = phone.open('thread-2')
+    await vi.advanceTimersByTimeAsync(39_000)
+    release()
+    await settle(phone)
+    expect([await left, await opened]).toEqual([false, true])
+    expect(phone.get()).toMatchObject({ error: undefined, codexReadySessionId: 'codex:thread-2' })
+    expect([openStreams('thread-1'), openStreams('thread-2')]).toEqual([0, 1])
+    expect(app.pc.connections).toBe(1)
   })
 
   it('a stream that was lost is opened again, also if that is refused at first', async () => {
@@ -752,6 +1018,7 @@ it('a phone that may not see the workspace any more gets nothing of the chat', a
   await settle(phone)
   app.pc.codex.root = '/other'
   await app.pc.disconnect()
+  app.pc.sent.length = 0
   await phone.connect()
   const opened = phone.open()
   app.pc.codex.turn([text('Secret question')], 'Secret answer')

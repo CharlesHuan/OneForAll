@@ -414,11 +414,16 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       const phase = get().connection.phase
       if (device === undefined || phase === 'connecting' || phase === 'reconnecting') return Promise.resolve(false)
       set(state => ({ connection: { ...state.connection, phase: 'reconnecting', error: undefined } }))
+      const choice = runtime.sessionReadAbort
       const task = (async () => {
         if (!await get().connectDevice(device, options)) return false
         const session = get().selectedSession
-        if (options.restoreSession !== false && session !== undefined) return get().openSession(session, { fillCompletedTurn: false })
-        return true
+        if (session === undefined) return true
+        // With `restoreSession: false` the caller opens its own chat again, unless another one was chosen
+        // meanwhile. Of that one the phone only shows what it has kept, until it is read here.
+        const isChosen = runtime.sessionReadAbort !== choice && runtime.offlineOnlySessionIds.has(session.sessionId)
+        if (options.restoreSession === false && !isChosen) return true
+        return get().openSession(session, { fillCompletedTurn: false })
       })()
       runtime.reconnectFlight = task
       void task.finally(() => { if (runtime.reconnectFlight === task) runtime.reconnectFlight = undefined })
