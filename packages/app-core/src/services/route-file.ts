@@ -1,5 +1,6 @@
-import { EMPTY_ROUTES, MAX_ROUTES, normalizeRoutes, withPaths, type RouteSettings } from './server-route'
+import { EMPTY_ROUTES, MAX_ROUTES, normalizeRoutes, orderedPaths, withPaths, type RouteSettings } from './server-route'
 import { mobilePairPathsSchema } from '@dsh-remote/protocol'
+import { verifySignedText } from '@dsh-remote/crypto'
 import { normalizeServerUrl, pairingOrigin } from '../lib/server-url'
 
 const MAX_BYTES = 256 * 1024
@@ -45,7 +46,7 @@ function hubRow(value: unknown) {
   return { id: identifier(row.id), realm: identifier(realm_id), kind, priority, enabled, url }
 }
 
-function hubRoutes(values: unknown[], current: RouteSettings): RouteSettings {
+function hubRoutes(values: unknown[], current: RouteSettings, signed = false): RouteSettings {
   const rows = values.map(hubRow)
   if (new Set(rows.map(row => row.id)).size !== rows.length) invalid()
   const enabled = rows.filter(row => row.enabled).sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))
@@ -53,17 +54,62 @@ function hubRoutes(values: unknown[], current: RouteSettings): RouteSettings {
   if (!first || new Set(enabled.map(row => new URL(row.url).origin)).size !== enabled.length) invalid()
   // Keep an already selected registration even if a different realm's LAN
   // endpoint has higher connection priority than the usual sign-in URL.
-  const primary = enabled.find(row => row.url === current.baseUrl) ?? first
+  const primary = signed ? enabled.find(row => row.realm === 'main')
+    : enabled.find(row => row.url === current.baseUrl) ?? first
+  if (!primary) invalid()
   const realms = [...new Set(enabled.map(row => row.realm))]
   const anchors = new Map(realms.map(realm => {
     const group = enabled.filter(row => row.realm === realm)
-    const anchor = group.find(row => row.url === current.baseUrl) ?? group.find(row => row.kind !== 'lan') ?? group[0]!
+    const previous = signed && current.paths?.find(path => path.realm === realm && path.anchor)
+    const anchor = group.find(row => row.url === (previous ? previous.url : current.baseUrl))
+      ?? group.find(row => row.kind !== 'lan') ?? group[0]!
     return [realm, anchor]
   }))
   return normalizeRoutes(withPaths(current, enabled.map(row => ({
-    url: row.url, realm: row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
+    url: row.url, realm: signed ? row.realm : row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
     anchor: anchors.get(row.realm) === row, overlay: row.kind === 'zerotier', direct: false,
   }))))
+}
+
+const envelopeFields = new Set(['schemaVersion', 'publicKey', 'payload', 'signature'])
+const payloadFields = new Set(['type', 'nonce', 'routes'])
+const signedFields = new Set(['id', 'name', 'realm_id', 'kind', 'endpoint', 'priority', 'allow_http'])
+
+/** Offline trust starts with the file the user reviews. Online replies must also
+ * match its pinned signer and a fresh challenge, including over private HTTP. */
+export function readHubProfile(value: unknown, current: RouteSettings, nonce = ''): RouteSettings {
+  const { schemaVersion, publicKey, payload, signature } = fields(value, envelopeFields)
+  if (schemaVersion !== 3 || typeof publicKey !== 'string' || typeof signature !== 'string'
+    || typeof payload !== 'string' || payload.length > MAX_BYTES
+    || (nonce && publicKey !== current.subscription?.publicKey)
+    || !verifySignedText(payload, signature, publicKey)) invalid()
+  const body = fields(JSON.parse(payload), payloadFields)
+  if (body.type !== 'oneforall.mobile-routes.v1' || body.nonce !== nonce ||
+      !Array.isArray(body.routes) || body.routes.length > MAX_ROUTES) invalid()
+  for (const value of body.routes) {
+    const row = fields(value, signedFields)
+    if (Object.keys(row).length !== signedFields.size || typeof row.endpoint !== 'string' ||
+        typeof row.realm_id !== 'string' || !/^(main|node-[0-9a-f]{16})$/.test(row.realm_id) ||
+        (row.kind === 'public' && !/^https:\/\//i.test(row.endpoint))) invalid()
+    pairingOrigin(row.endpoint)
+  }
+  const downloaded = hubRoutes(body.routes, current, true)
+  const managed = downloaded.paths!.map(path => path.url)
+  const paths = [...downloaded.paths!]
+  if (current.baseUrl === downloaded.baseUrl) {
+    // A Hub never owns independent routes entered locally. On a deliberate
+    // import, matching addresses become managed only after the review screen.
+    const local = orderedPaths(current).filter(path => !current.subscription?.managed.includes(path.url))
+    const independent = local.filter(path => path.anchor && !managed.includes(path.url))
+    for (const path of local) {
+      if (managed.includes(path.url)) {
+        if (nonce) invalid()
+        continue
+      }
+      if (path.realm === 'main' || independent.some(anchor => anchor.realm === path.realm)) paths.push(path)
+    }
+  }
+  return normalizeRoutes({ ...withPaths(current, paths), subscription: { publicKey, managed } })
 }
 
 /** Compact QR input goes through the same realm and URL checks as a route file. */
@@ -103,6 +149,9 @@ export function parseRouteFile(text: string, current: RouteSettings) {
     if (text.length > MAX_BYTES) invalid()
     const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
     if (Array.isArray(value)) return { routes: hubRoutes(value, current), hub: true }
+    if (value && typeof value === 'object' && 'schemaVersion' in value && value.schemaVersion === 3) {
+      return { routes: readHubProfile(value, current), hub: true }
+    }
     const data = fields(value, mobileFields)
     if (data.schemaVersion !== (data.paths === undefined ? 1 : 2)
       || typeof data.baseUrl !== 'string' || !data.baseUrl.trim()) invalid()
@@ -116,7 +165,7 @@ export function parseRouteFile(text: string, current: RouteSettings) {
 
 export function encodeRouteFile(settings: RouteSettings): string {
   // Old profiles keep their original portable format. No credentials or trust anchors.
-  const routes = normalizeRoutes(settings)
+  const { subscription: _subscription, ...routes } = normalizeRoutes(settings)
   if (!routes.baseUrl) invalid()
   return JSON.stringify({ schemaVersion: routes.paths ? 2 : 1, ...routes }, null, 2) + '\n'
 }

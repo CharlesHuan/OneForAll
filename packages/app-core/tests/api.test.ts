@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { ANDROID_CLIENT_VERSION, RemoteServerApi } from '../src/services/api'
+import { EMPTY_ROUTES, ServerRoute } from '../src/services/server-route'
 import type { DeviceIdentity } from '../src/types'
 
 const identity: DeviceIdentity = {
@@ -12,6 +13,39 @@ const identity: DeviceIdentity = {
 }
 
 describe('Remote Server API compatibility', () => {
+  it('keeps an otherwise usable primary alias eligible if the optional endpoint fails', async () => {
+    const baseUrl = 'https://primary.example.invalid'
+    const lanUrl = 'https://lan.example.invalid'
+    const route = new ServerRoute({ ...EMPTY_ROUTES, baseUrl, lanUrl })
+    vi.spyOn(route, 'resolve').mockResolvedValue(lanUrl)
+    const invalidate = vi.spyOn(route, 'invalidate')
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(jsonResponse({}, 503))
+    const api = new RemoteServerApi(baseUrl, 'fixture', fetcher, undefined, route)
+    await expect(api.mobileRoutes('A'.repeat(22))).rejects.toThrow()
+    await expect(api.mobileRoutes('B'.repeat(22))).rejects.toThrow()
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('requests a fresh route file only on the authenticated primary, never following redirects', async () => {
+    const primary = 'https://primary.example.invalid/prefix'
+    const nonce = 'A'.repeat(22)
+    const response = { payload: 'fixture' }
+    const redirected = jsonResponse(response)
+    Object.defineProperty(redirected, 'redirected', { value: true })
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(response)).mockResolvedValueOnce(redirected)
+    const api = new RemoteServerApi(primary, 'fixture', fetcher)
+    await expect(api.mobileRoutes(nonce)).resolves.toEqual(response)
+    expect(fetcher).toHaveBeenCalledWith(primary + '/api/v1/mobile-routes', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ nonce }), redirect: 'error', cache: 'no-store', credentials: 'omit',
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture' }),
+    }))
+    await expect(api.mobileRoutes(nonce)).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(new RemoteServerApi(primary, undefined, fetcher).mobileRoutes(nonce)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' })
+    const backup = new RemoteServerApi('https://backup.example.invalid', 'fixture', fetcher, undefined, undefined, 'backup')
+    await expect(backup.mobileRoutes(nonce)).rejects.toThrow()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
   it('blocks a Remote gateway assignment and a TURN request to another origin', async () => {
     const primary = 'https://primary.example.invalid'
     const peer = 'https://other.example.invalid'

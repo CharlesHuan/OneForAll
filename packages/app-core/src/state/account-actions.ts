@@ -17,6 +17,8 @@ import {
   redirectLoginChannelFor,
 } from '../services/login'
 import { serverSession } from '../services/server-session'
+import type { AuthenticatedServer } from '../services/server-session-manager'
+import { refreshSubscribedRoutes } from '../services/route-subscription'
 import { authenticateBackup, enrollBackup, backupEnabled, hasBackupEnrollment, matchesPinnedHost, resetBackupSession } from '../services/backup-session'
 import { DEFAULT_CHAT_APPEARANCE } from '../ui/theme'
 import { DEFAULT_EVA_THEME } from '../ui/eva-theme'
@@ -76,7 +78,14 @@ async function syncNativeRoutes(routes: RouteSettings) {
   await native.syncNativeRoutes(routes)
 }
 
+function retainedBackups(before: RouteSettings, routes: RouteSettings) {
+  if (before.baseUrl !== routes.baseUrl) return []
+  const previous = backupUrls(before)
+  return backupUrls(routes).filter(url => previous.includes(url) && !expandsCredentialScope(before, routes, url))
+}
+
 type AccountActions = Pick<AppState,
+  'refreshRouteSubscription' |
   'bootstrap' | 'requireReauth' | 'consumePendingAutoConnect' | 'configureServer' | 'configureBackup' | 'saveRoutes' | 'startOAuth' | 'startGithubOAuth' | 'startGoogleOAuth' | 'startQQOAuth' | 'completeOAuth' | 'listQrProviders' | 'listLoginProviders' | 'startQrLogin' | 'pollQrLogin' | 'completeQrLogin' | 'refreshDevices' | 'trustDevice' | 'renameDevice' | 'forgetDevice' | 'resetLocalData' | 'signOut'>
 
 export function createAccountActions({ set, get }: StoreAccess): AccountActions {
@@ -85,6 +94,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
   let accountChanges = 0
   let lastDirectoryError: string | undefined
   let primedRegistration: string | undefined
+  let subscriptionCheck: { generation: number; task: Promise<void>; until: number } | undefined
   let effects: Promise<unknown> = Promise.resolve()
 
   // Credential refresh and directory cleanup can write SecureStore. Account
@@ -101,11 +111,80 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     return () => generation === accountGeneration && get().config === config && get().identity === identity
   }
 
+  // Share a check between sign-in, directory refresh and a subsequent connect.
+  // Never wait for the Hub indefinitely when a backup could already be online.
+  async function refreshRouteSubscription(session?: AuthenticatedServer): Promise<void> {
+    const { config, identity, routes: before, reauthRequired } = get()
+    if (!before.subscription || !config?.account || !identity || reauthRequired || accountChanges ||
+        config.baseUrl !== before.baseUrl) return
+    if (subscriptionCheck?.generation === accountGeneration && subscriptionCheck.until > Date.now()) {
+      return subscriptionCheck.task
+    }
+    const sameAccount = captureAccount()
+    const current = () => sameAccount() && get().routes === before && !get().reauthRequired
+    const task = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let expired = false
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { expired = true; reject(new Error('Route check timed out.')) }, 2_000)
+      })
+      const fetchRoutes = refreshSubscribedRoutes(before, async nonce => {
+        const { api, credentials } = session ?? await exclusive(async () => {
+          if (expired || !current()) throw new Error('Primary registration changed.')
+          return serverSession.authenticate(config.baseUrl, identity)
+        })
+        if (expired || !current() || !credentials?.accessToken || credentials.account !== config.account ||
+            credentials.deviceId !== identity.deviceId || credentials.serverUrl !== config.baseUrl ||
+            api.baseUrl !== config.baseUrl) throw new Error('Primary registration changed.')
+        return api.mobileRoutes(nonce)
+      })
+      const next = await Promise.race([fetchRoutes, deadline]).finally(() => clearTimeout(timer))
+      if (!current()) return
+      if (next === before) return set({ routeSyncStatus: 'current' })
+      const routes = normalizeRoutes(next)
+      if (routes.baseUrl !== before.baseUrl || routes.subscription?.publicKey !== before.subscription?.publicKey ||
+          expandsCredentialScope(before, routes, before.baseUrl)) throw new Error('ROUTE_IMPORT_REQUIRED')
+      const retained = retainedBackups(before, routes)
+      // saveRoutes is a user transaction and can itself initiate a reconnect.
+      // Commit only the verified route change, serialized with edits and sign-out.
+      await exclusive(async () => {
+        if (!current()) return
+        let committed = false
+        let persisted = false
+        try {
+          await syncNativeRoutes(routes)
+          if (!current()) return
+          await saveRouteSettings(routes)
+          persisted = true
+          if (!current()) return
+          if (retained.length !== backupUrls(before).length) await resetBackupSession(retained)
+          if (!current()) return
+          const enrolledBackups = get().enrolledBackups?.filter(url => retained.includes(url)) ?? []
+          activateRoutes(routes)
+          set({ routes, enrolledBackups, backupEnrolled: enrolledBackups.length > 0, routeSyncStatus: 'current' })
+          committed = true
+        } finally {
+          if (!committed) {
+            if (persisted) await saveRouteSettings(before).catch(() => undefined)
+            await syncNativeRoutes(before).catch(() => undefined)
+          }
+        }
+      })
+    })().catch(error => {
+      // A failed subscription must not invalidate the login or the last working routes.
+      if (current()) set({ routeSyncStatus: error instanceof Error && error.message === 'ROUTE_IMPORT_REQUIRED' ? 'review' : 'offline' })
+    })
+    const check = { generation: accountGeneration, task, until: Infinity }
+    subscriptionCheck = check
+    await task
+    check.until = Date.now() + 5_000
+  }
+
   async function change<T>(operation: () => Promise<T>, refresh = false): Promise<T> {
     const generation = ++accountGeneration
     ++refreshGeneration
     ++accountChanges
-    set({ refreshing: false, pendingAutoConnectDeviceId: undefined })
+    set({ refreshing: false, pendingAutoConnectDeviceId: undefined, routeSyncStatus: undefined })
     let result: T
     try {
       result = await exclusive(operation)
@@ -143,6 +222,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
   }
 
   const actions: AccountActions = {
+    refreshRouteSubscription: () => refreshRouteSubscription(),
+
     async bootstrap() {
       set({ bootPhase: 'loading', error: undefined, pendingAutoConnectDeviceId: undefined, reauthRequired: false })
       try {
@@ -238,8 +319,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         const routes = normalizeRoutes(input)
         const primaryChanged = routes.baseUrl !== before.baseUrl
         const pathChanged = JSON.stringify(routes.paths) !== JSON.stringify(before.paths)
-        const retained = primaryChanged ? [] : backupUrls(routes).filter(url =>
-          backupUrls(before).includes(url) && !expandsCredentialScope(before, routes, url))
+        const retained = retainedBackups(before, routes)
         const backupChanged = primaryChanged || retained.length !== backupUrls(before).length ||
           retained.length !== backupUrls(routes).length
         const routeChanged = pathChanged || backupChanged || routes.lanUrl !== before.lanUrl || routes.autoSwitch !== before.autoSwitch
@@ -510,6 +590,10 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
           if (!current() || authenticated === undefined) return
           const result = await reconcileTrustedDevices(authenticated.api, authenticated.trusted)
           if (!current()) return
+          if (get().routes?.subscription && ['disconnected', 'offline'].includes(get().connection.phase)) {
+            await refreshRouteSubscription(authenticated)
+            if (!current()) return
+          }
           const grant = authenticated.credentials
           const registration = JSON.stringify([config.baseUrl, identity.deviceId])
           if (primedRegistration !== registration && grant?.accessToken && !get().reauthRequired

@@ -1,6 +1,7 @@
 """Remote enrollment, device isolation and OTA on an isolated loopback hub."""
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import http.client
@@ -21,6 +22,7 @@ from unittest.mock import patch
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from eva_hub.config import HubConfig
 from eva_hub import relay_nodes
@@ -217,6 +219,101 @@ class TestRemoteControl(unittest.TestCase):
                                                             [0, "lan", "https://relay.example.org"]])
         self.toggle(False)
         self.web_post("mobile-pair", body, 403)
+
+    def verify_mobile_routes(self, response: dict, nonce: str) -> list[dict]:
+        self.assertEqual(set(response), {"schemaVersion", "publicKey", "payload", "signature"})
+        self.assertEqual(response["schemaVersion"], 3)
+        self.assertRegex(response["publicKey"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertRegex(response["signature"], r"^[A-Za-z0-9_-]{86}$")
+        key = Ed25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(response["publicKey"] + "="))
+        key.verify(base64.urlsafe_b64decode(response["signature"] + "=="), response["payload"].encode())
+        data = json.loads(response["payload"])
+        self.assertEqual(set(data), {"type", "nonce", "routes"})
+        self.assertEqual(data["type"], "oneforall.mobile-routes.v1")
+        self.assertEqual(data["nonce"], nonce)
+        for route in data["routes"]:
+            self.assertEqual(set(route), {"id", "name", "realm_id", "kind", "endpoint", "priority", "allow_http"})
+        return data["routes"]
+
+    def test_signed_mobile_routes_follow_pairing_without_host_and_only_accept_clients(self):
+        port = self.start_relay()
+        api = "/api/v1/mobile-routes"
+        manager = self.hub.remote
+        manager.upsert_route(id="vpn", name="Private label", endpoint="http://10.1.2.3:18090",
+                             kind="zerotier", allow_http=True, notes="internal-only", priority=3)
+        manager.upsert_route(name="Disabled", endpoint="https://off.example.org", enabled=False)
+        manager.upsert_route(name="Unpaired", endpoint="https://other.example.org", realm_id="node-" + "a" * 16)
+        export = self.web_post("mobile-routes")
+        original = self.verify_mobile_routes(export, "")
+        self.assertEqual(len(original), 2)
+        self.assertEqual(original[0], {"id": "vpn", "name": "vpn", "realm_id": "main", "kind": "zerotier",
+                                       "priority": 3, "endpoint": "http://10.1.2.3:18090", "allow_http": True})
+        self.assertEqual(original[1]["realm_id"], "main")
+        self.assertNotIn("Private label", export["payload"])
+        self.assertNotIn("internal-only", export["payload"])
+        nonce = secrets.token_urlsafe(16)
+        body = {"nonce": nonce}
+        self.request(port, api, body, {"Cookie": self.admin["Cookie"]}, 401)
+
+        def register(role):
+            pair = self.hub.relay_store.register({
+                "deviceId": str(uuid.uuid4()), "role": role, "identityKey": secrets.token_urlsafe(32),
+                "platform": "android" if role == "client" else "win32", "name": "fixture", "clientVersion": "1.0",
+            })
+            return {"Authorization": "Bearer " + pair["accessToken"]}
+
+        client = register("client")
+        for bad in ({}, {"nonce": ""}, {"nonce": nonce + "=="}, {"nonce": nonce[:-1] + "B"},
+                    {"nonce": 1}, {**body, "routes": []}):
+            self.request(port, api, bad, client, 400)
+        _, child_port, realm = self.start_node()
+        self.request(child_port, api, body, status=404)
+        refreshed = self.request(port, api, body, client)
+        self.assertEqual(refreshed["publicKey"], export["publicKey"])
+        routes = self.verify_mobile_routes(refreshed, nonce)
+        self.assertEqual([r for r in routes if r["realm_id"] == "main"], original)
+        self.assertEqual([r["endpoint"] for r in routes if r["realm_id"] == realm], [f"http://127.0.0.1:{child_port}"])
+        self.assertEqual(len(routes), 3)
+        with self.hub.db.transaction() as db:
+            db.execute("UPDATE remote_nodes SET account='stale' WHERE realm_id=?", (realm,))
+        self.assertEqual(self.verify_mobile_routes(self.web_post("mobile-routes"), ""), original)
+        with self.hub.db.transaction() as db:
+            db.execute("UPDATE remote_nodes SET account='mobile' WHERE realm_id=?", (realm,))
+        self.web_post("nodes/remove", {"realm_id": realm})
+        fresh = secrets.token_urlsafe(16)
+        self.assertEqual(self.verify_mobile_routes(self.request(port, api, {"nonce": fresh}, client), fresh), original)
+        self.request(port, api, body, register("host"), 403)
+
+    def test_mobile_export_requires_admin_and_complete_valid_snapshot(self):
+        self.request(self.web, "/api/admin/remote/mobile-routes", {}, self.ui, 401)
+        self.web_post("mobile-routes", {"nonce": secrets.token_urlsafe(16)}, 400)
+        self.web_post("mobile-routes", status=400)
+        manager = self.hub.remote
+        manager.upsert_route(id="first", name="Main", endpoint="https://relay.example.org", ca_pem=_ca_pem())
+        manager.upsert_route(id="second", name="Duplicate", endpoint="https://RELAY.example.org:443")
+        self.web_post("mobile-routes", status=400)
+        manager.upsert_route(id="second", endpoint="https://other.example.org/subpath")
+        self.web_post("mobile-routes", status=400)
+        manager.upsert_route(id="second", endpoint="http://10.1.2.3:18090", allow_http=True, kind="public")
+        self.web_post("mobile-routes", status=400)
+        manager.delete_route("second")
+        for index in range(15):
+            manager.upsert_route(name="Alt", endpoint=f"https://alt{index}.example.org")
+        export = self.web_post("mobile-routes")
+        self.assertEqual(len(self.verify_mobile_routes(export, "")), 16)
+        self.assertNotIn("CERTIFICATE", export["payload"])
+        manager.upsert_route(name="Extra", endpoint="https://extra.example.org")
+        self.web_post("mobile-routes", status=400)
+
+    def test_mobile_routes_keep_one_sealed_signing_key_across_concurrent_exports(self):
+        self.hub.remote.upsert_route(name="Main", endpoint="https://relay.example.org")
+        with ThreadPoolExecutor(4) as pool:
+            exports = list(pool.map(self.hub.remote.mobile_routes, [""] * 4))
+        self.assertTrue(all(item == exports[0] for item in exports))
+        self.assertEqual(self.web_post("mobile-routes"), exports[0])
+        with self.hub.db.transaction() as db:
+            db.execute("UPDATE relay_settings SET value='00' WHERE key='mobile-routes-ed25519-v1'")
+        self.web_post("mobile-routes", status=500)
 
     def test_node_recovery_and_local_forget_never_claim_remote_revocation(self):
         manager = self.hub.remote

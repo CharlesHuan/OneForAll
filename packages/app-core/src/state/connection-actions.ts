@@ -34,11 +34,11 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
   'connectDevice' | 'reconnect' | 'resumeConnection' | 'preferPrimary' | 'refreshConnectionNetworkDetails' | 'disconnect' | 'setOffline'> {
   let nextProbeAt = 0
   let primaryProbe: Promise<void> | undefined
+  let checkedDuringOutage = false
   return {
     async connectDevice(device, options = {}) {
       const { config, identity } = get()
       if (config === undefined || identity === undefined) return false
-      const route = serverRouteFor(config.baseUrl)
       const generation = ++runtime.connectionGeneration
       ++runtime.sessionLoadGeneration
       runtime.sessionReadAbort?.abort()
@@ -108,6 +108,15 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (generation !== runtime.connectionGeneration) return false
         await runtime.closeActiveCodexStream(false)
         await runtime.closeActiveCursorStream(false)
+        if (generation !== runtime.connectionGeneration) return false
+        // Automatic recovery keeps retrying while offline. One check per outage
+        // is enough; a manual retry or a new network can check again right away.
+        if (get().routes?.subscription && (!options.automatic || !checkedDuringOutage)) {
+          checkedDuringOutage = true
+          await get().refreshRouteSubscription()
+        }
+        if (generation !== runtime.connectionGeneration || get().config !== config || get().identity !== identity) return false
+        const route = serverRouteFor(config.baseUrl)
         const attach = async (path: RoutePath, backup?: AuthenticatedServer) => {
           const transportGateway = path.url
           const carrier = backup ? backupRouteFor(backup.api.baseUrl) : route
@@ -280,6 +289,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         const { hostDescriptor, connectionNetworkDetails, connectedStats, lane, transportGateway } = connected
         if (generation !== runtime.connectionGeneration) return false
         nextProbeAt = options.preferredUrl === transportGateway ? Infinity : Date.now() + PREFERRED_RETRY_DELAY_MS
+        checkedDuringOutage = false
         runtime.webRtcFallbackStreak = 0
         set({
           hostDescriptor,

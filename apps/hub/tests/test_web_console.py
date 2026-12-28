@@ -275,6 +275,45 @@ const el = tag => $(tag);
 })();
 """)
 
+    def test_mobile_routes_download_preserves_signed_payload(self):
+        html = (WEB / "index.html").read_text("utf-8")
+        self.assertRegex(html, r'<button [^>]*id="btn-export-mobile-routes"[^>]*>导出手机线路</button>')
+        js = (WEB / "app.js").read_text("utf-8")
+        api = js[js.index("async function api("):js.index("async function copyText(")]
+        export = js[js.index("function downloadFile("):js.index("function routeRow(")]
+        self.run_node(DIALOGS + dialog_code(js) + api + export + r"""
+const button = $('btn-export-mobile-routes'), el = tag => $(tag), ERROR_TEXT = {};
+const envelope = {schemaVersion: 3, publicKey: 'test', payload: '{ "name" : "主线路\\n备用", "routes": [] }\n', signature: 'test'};
+let result = envelope, request, saved, downloads = 0;
+const fetch = async (path, options) => {
+  request = {path, ...options};
+  return {ok: !result.error, status: result.error ? 400 : 200, json: async () => result};
+};
+URL.createObjectURL = blob => { saved = blob; return 'blob:local' };
+$('a').onclick = () => { downloads++ };
+(async () => {
+  const pending = button.click();
+  assert.ok(button.disabled);
+  await pending;
+  assert.equal(request.path, '/api/admin/remote/mobile-routes');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.credentials, 'same-origin');
+  assert.equal(request.body, '{}');
+  assert.equal(downloads, 1);
+  assert.equal($('a').download, 'OneForAll-routes.json');
+  assert.equal(saved.type, 'application/json');
+  assert.deepEqual(JSON.parse(await saved.text()), envelope);
+  assert.ok(!button.disabled);
+  for (result of [{...envelope, payload: {}}, {...envelope, signature: ''}, {error: '请先启用至少一条主中继线路。'}]) {
+    await button.click();
+    assert.equal(downloads, 1);
+    assert.ok(!button.disabled);
+    assert.equal($('toast').className, 'bad');
+  }
+  assert.match($('toast').textContent, /请先启用/);
+})();
+""")
+
     def test_node_probes_are_manual_and_bound_to_the_current_target(self):
         html = (WEB / "index.html").read_text("utf-8")
         self.assertRegex(html, r'<button type="button"[^>]*id="node-probe">测试连通性</button>')

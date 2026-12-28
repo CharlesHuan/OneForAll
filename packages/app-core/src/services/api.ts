@@ -81,6 +81,7 @@ export type OAuthQrPollResult =
   | { status: 'complete'; token: string }
 
 type FetchImplementation = typeof fetch
+const MOBILE_ROUTES_PATH = '/api/v1/mobile-routes'
 
 export class RemoteServerApi {
   readonly baseUrl: string
@@ -226,6 +227,14 @@ export class RemoteServerApi {
 
   async removeSelf(): Promise<void> {
     await this.request('/api/v1/devices/self', { method: 'DELETE' })
+  }
+
+  /** Only the signed-in primary registration may supply the route directory. */
+  async mobileRoutes(nonce: string): Promise<unknown> {
+    if (this.role !== 'primary') throw new RemoteApiError('INVALID_MESSAGE', 'Primary server required.')
+    return this.request(MOBILE_ROUTES_PATH, {
+      method: 'POST', body: JSON.stringify({ nonce }),
+    })
   }
 
   /** Remove an account-owned Host, matching the Web device removal operation. */
@@ -387,7 +396,10 @@ export class RemoteServerApi {
     const lane = backup ? 'backup' : alias ? 'lan' : 'primary'
     const requestUrl = `${selectedOrigin}${path}`
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    // Failure of an optional directory endpoint is not a carrier failure.
+    const subscription = path === MOBILE_ROUTES_PATH
+    const healthRoute = subscription ? undefined : this.route
+    const timer = setTimeout(() => controller.abort(), subscription ? Math.min(this.timeoutMs, 1_800) : this.timeoutMs)
     const requestGroup = path.split('/')[3]
     const request = ['auth', 'devices', 'account', 'turn', 'routing'].includes(requestGroup ?? '') ? requestGroup : 'other'
     const startedAt = Date.now()
@@ -407,7 +419,7 @@ export class RemoteServerApi {
       })
       text = await response.text()
     } catch (error) {
-      this.route?.invalidate(selectedOrigin)
+      healthRoute?.invalidate(selectedOrigin)
       const timedOut = error instanceof Error && error.name === 'AbortError'
       connectionLog('http', { request, lane, method: init.method ?? 'GET', reason: timedOut ? 'timeout' : 'network', durationMs: Date.now() - startedAt })
       throw new RemoteApiError(
@@ -421,10 +433,10 @@ export class RemoteServerApi {
     }
 
     if (response.redirected || ((response.url || this.fetchImplementation === remoteFetch) && response.url !== requestUrl)) {
-      this.route?.invalidate(selectedOrigin)
+      healthRoute?.invalidate(selectedOrigin)
       throw new RemoteApiError('INVALID_MESSAGE', 'The remote server returned an unexpected response URL.')
     }
-    if (alias && response.status >= 500) this.route?.invalidate(selectedOrigin)
+    if (alias && response.status >= 500) healthRoute?.invalidate(selectedOrigin)
     connectionLog('http', { request, lane, method: init.method ?? 'GET', status: response.status, durationMs: Date.now() - startedAt })
     let body: unknown = undefined
     if (text.length > 0) {

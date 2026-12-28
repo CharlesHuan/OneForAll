@@ -1,6 +1,6 @@
 import { chacha20poly1305 } from '@noble/ciphers/chacha'
 import { randomBytes } from '@noble/ciphers/webcrypto'
-import { x25519 } from '@noble/curves/ed25519'
+import { ed25519, x25519 } from '@noble/curves/ed25519'
 import { hkdf } from '@noble/hashes/hkdf'
 import { sha256 } from '@noble/hashes/sha256'
 
@@ -58,6 +58,19 @@ export function fromBase64Url(value: string): Uint8Array {
     return Uint8Array.from(atob(padded), char => char.charCodeAt(0))
   }
   return new Uint8Array(Buffer.from(padded, 'base64'))
+}
+
+export function randomChallenge(): string {
+  return toBase64Url(randomBytes(16))
+}
+
+/** Verify the original UTF-8 bytes. Do not parse and re-serialize signed JSON. */
+export function verifySignedText(text: string, signature: string, publicKey: string): boolean {
+  if (!/^[A-Za-z0-9_-]{86}$/.test(signature) || !/^[A-Za-z0-9_-]{43}$/.test(publicKey)) return false
+  const key = fromBase64Url(publicKey)
+  const sig = fromBase64Url(signature)
+  return toBase64Url(key) === publicKey && toBase64Url(sig) === signature &&
+    ed25519.verify(sig, new TextEncoder().encode(text), key, { zip215: false })
 }
 
 /** Full SHA-256 over consecutive UTF-8 strings, without joining large payloads. */

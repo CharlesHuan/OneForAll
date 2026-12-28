@@ -674,7 +674,7 @@ function AppNavigator() {
   useEffect(() => {
     const recovery = new ForegroundConnectionRecovery(
       useAppStore.getState,
-      options => useAppStore.getState().reconnect(options),
+      options => useAppStore.getState().reconnect({ ...options, automatic: true }),
       () => { void stopConnectionRecovery() },
     )
     const unsubscribe = useAppStore.subscribe(() => recovery.update())

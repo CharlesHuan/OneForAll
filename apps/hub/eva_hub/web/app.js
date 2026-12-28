@@ -1162,17 +1162,37 @@ function publicNodeCA(value) {
   try { return data.startsWith('MI') && btoa(atob(data)) === data; } catch { return false; }
 }
 
+function downloadFile(name, content, type) {
+  const link = el('a');
+  link.download = name;
+  link.href = URL.createObjectURL(new Blob([content], {type}));
+  setTimeout(() => URL.revokeObjectURL(link.href), 40000);
+  link.click();
+}
+
 function nodeCADownload(route) {
   const button = el('button', 'sm', '下载 CA 证书');
-  button.onclick = () => {
-    const link = el('a');
-    link.download = new URL(route.endpoint).hostname + '-ca.crt';
-    link.href = URL.createObjectURL(new Blob([route.ca_pem], {type: 'application/x-x509-ca-cert'}));
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 40000);
-  };
+  button.onclick = () => downloadFile(new URL(route.endpoint).hostname + '-ca.crt', route.ca_pem, 'application/x-x509-ca-cert');
   return button;
 }
+
+$('btn-export-mobile-routes').onclick = async () => {
+  const button = $('btn-export-mobile-routes');
+  button.disabled = true;
+  try {
+    const {schemaVersion, publicKey, payload, signature} = await api('/api/admin/remote/mobile-routes') || {};
+    if (schemaVersion !== 3 || ![publicKey, payload, signature].every(value => typeof value === 'string' && value)) {
+      throw new Error('服务器返回的手机线路文件不完整，请刷新后重试。');
+    }
+    // The signature covers the exact payload string, including whitespace.
+    downloadFile('OneForAll-routes.json', JSON.stringify({schemaVersion, publicKey, payload, signature}), 'application/json');
+    showToast('已开始下载线路文件，请在手机端导入。');
+  } catch (err) {
+    showError(err);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 function routeRow(route, managed) {
   const row = el('div', 'remote-route');

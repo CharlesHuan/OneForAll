@@ -190,9 +190,13 @@
       </section>
       <section class="card">
         <div class="section-head">
-          <h2>连接线路</h2>
-          <span class="muted-inline">设备按优先级从小到大自动选择已启用的线路</span>
+          <div class="dev-title-row">
+            <h2>连接线路</h2>
+            <span class="muted-inline">设备按优先级从小到大自动选择已启用的线路</span>
+          </div>
+          <button type="button" id="btn-export-mobile-routes" class="primary" aria-describedby="mobile-routes-hint">导出手机线路</button>
         </div>
+        <p class="remote-status" id="mobile-routes-hint">文件包含主中继和已配对子节点上启用的线路。在新版手机端打开「服务器与线路」→「导入线路文件」，核对地址并保存。只需导入一次，之后连接时自动刷新。子节点需单独登录。</p>
         <div id="remote-routes"></div>
       </section>
       <section class="section-block">
@@ -538,7 +542,7 @@
       <div class="guide-body">
         <div id="android-addresses" class="guide-values" aria-live="polite"></div>
         <ol>
-          <li>安装 APK。首次使用可在另一台设备的后台打开「远程管理」，找到电脑并点「手机扫码连接」，核对每组线路。也可在手机「服务器与线路」手动填入主中继地址，测试连接后保存。</li>
+          <li>安装 APK。在后台「远程管理」点「导出手机线路」，再到手机「服务器与线路」点「导入线路文件」，核对地址并保存。也可在后台找到电脑并点「手机扫码连接」，或手动填写主中继地址，测试连接后保存。</li>
           <li>使用 Linux 安装向导设置的手机账号登录。只有缺失或需要更改时才去后台「远程管理 → 设置手机登录账号」。管理口令和电脑接入凭据不能用于手机登录。</li>
           <li>选择在线电脑和 Agent。首次连接时，对照电脑「手机远控」核对主机身份指纹。进入「工作区」，只对可信项目按需授权。</li>
         </ol>

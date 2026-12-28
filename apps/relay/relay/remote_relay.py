@@ -223,6 +223,8 @@ class RemoteRelayServer:
         self.config, self.store = config, store
         self.updates = updates
         self.refresh_updates = refresh_updates
+        # Only the Hub's embedded relay can publish the account's network map.
+        self.mobile_routes: Callable[[str], dict] | None = None
         self.bind_host = config.relay_bind_host or getattr(config, "bind_host", "127.0.0.1")
         self.port = 0
         self.public_url = ""
@@ -547,6 +549,17 @@ class RemoteRelayServer:
             self.sessions.pop(_session_key(req), None)
             headers["Set-Cookie"] = self._cookie("", 0)
             return {"status": "ok"}
+        if method == "POST" and req.target == "/api/v1/mobile-routes" and self.mobile_routes is not None:
+            if self._device_auth(req)["descriptor"]["role"] != "client":
+                raise ApiError("MEMBERSHIP_REQUIRED", 403)
+            nonce = _string(_body(req, "nonce")["nonce"], 22)
+            # Canonical unpadded base64url of 16 bytes, including zero trailing pad bits.
+            if not re.fullmatch(r"[A-Za-z0-9_-]{21}[AQgw]", nonce):
+                raise ApiError("INVALID_MESSAGE")
+            try:
+                return await asyncio.to_thread(self.mobile_routes, nonce)
+            except ValueError:
+                raise ApiError("ROUTES_UNAVAILABLE", 503) from None
         if method == "GET" and path in ("/api/v1/account/devices", "/api/v1/devices"):
             account = path == "/api/v1/account/devices"
             if account:

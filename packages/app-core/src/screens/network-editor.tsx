@@ -39,8 +39,14 @@ export function networkText() {
     note: '优先尝试局域网，主线路失败后切到已授权的备用服务。关闭后仅使用主地址。',
     overlay: '开启后，主地址和备用 Remote 的 IPv4 地址经内置 ZeroTier 连接；域名和局域网地址走系统网络。请先保存虚拟地址再测试。',
     importFile: '导入线路文件', exportFile: '导出已保存的线路', exported: '线路文件已保存',
-    fileNote: '只导出服务器地址和线路设置。文件为明文，请妥善保管。',
-    invalidFile: '无法读取线路，请检查 JSON 格式、地址和文件大小（最多 256 KB）。',
+    follow: '跟随 Hub 更新线路', managed: '由 Hub 管理',
+    followHint: '登录和连接时同步子节点，失败时保留已有线路。新增独立节点需单独登录。要修改托管线路，请先停止跟随。',
+    stop: '停止跟随，保留现有线路', resume: '恢复跟随请重新导入 Hub 导出的文件。',
+    current: '已同步', offline: '上次同步失败，正在使用已保存的线路',
+    reviewRoutes: '登录地址或共享范围已变化，请从 Hub 重新导出，核对后导入。',
+    importHint: '在 Hub 后台的「远程管理」点「导出手机线路」。只导入来自自己 Hub 的文件。',
+    fileNote: '手机导出的是静态线路，不含同步设置。文件为明文，请妥善保管。',
+    invalidFile: '无法读取线路，请检查文件签名、地址和大小（最多 256 KB），合并后最多 16 条线路。',
     exportFailed: '导出失败，请检查文件夹权限和可用空间。',
     review: '已填入草稿，请核对地址后保存。更换主地址或导入新的局域网别名需重新登录。',
     hub: '已按优先级导入各服务的可用线路。保留原自动切换设置，不导入证书。',
@@ -67,8 +73,14 @@ export function networkText() {
     note: 'Try LAN first, then Remote, then an authorized backup. Switch off to use Remote only.',
     overlay: 'When enabled, primary and backup IPv4 literals use ZeroTier. Hostnames and LAN use the system network. Save virtual addresses before testing.',
     importFile: 'Import routes', exportFile: 'Export saved routes', exported: 'Routes exported',
-    fileNote: 'Only URLs and the routing preference are exported. Keep the plain-text file private.',
-    invalidFile: 'Check the JSON format, addresses, and file size (256 KB maximum).',
+    follow: 'Follow Hub routes', managed: 'Managed by Hub',
+    followHint: 'Sync nodes on sign-in and connection. Saved routes work offline. Sign in separately on new nodes. Stop following before editing managed routes.',
+    stop: 'Stop following and keep routes', resume: 'Import the Hub file again to resume syncing.',
+    current: 'Up to date', offline: 'Last sync failed. Using saved routes.',
+    reviewRoutes: 'Sign-in addresses or sharing scope changed. Export a new file from Hub and review it before importing.',
+    importHint: 'In Remote management, choose Export mobile routes. Only import files from your own Hub.',
+    fileNote: 'Phone exports are static and omit sync settings. Keep the plain-text file private.',
+    invalidFile: 'Check the signature, URLs and file size (up to 256 KB). The combined list can contain up to 16 routes.',
     exportFailed: 'Check folder access and available space.',
     review: 'Review the draft before saving. Changing the primary or importing a new LAN alias requires signing in again.',
     hub: 'Imported enabled routes in priority order. Your switching preference is unchanged. No certificates imported.',
@@ -116,13 +128,14 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
   const { colors } = useTheme()
   const t = networkText()
   const saved = useAppStore(s => s.routes)
+  const syncStatus = useAppStore(s => s.routeSyncStatus)
   const save = useAppStore(s => s.saveRoutes)
   const [draft, setDraft] = useState(saved)
   const [imported, setImported] = useState<'hub' | 'mobile'>()
   const [advanced, setAdvanced] = useState(!!(saved.paths || saved.lanUrl || saved.backupUrl))
   const [error, setError] = useState('')
   const [pending, setPending] = useState('')
-  type Address = Exclude<keyof RouteSettings, 'autoSwitch' | 'paths'>
+  type Address = 'baseUrl' | 'lanUrl' | 'backupUrl'
   const [results, setResults] = useState<Partial<Record<string, boolean>>>({})
   const busy = !!pending
   const note = { color: colors.muted, fontSize: 13, lineHeight: 19 }
@@ -153,6 +166,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
       + (row.anchor ? '' : '\n' + t.sharedWith + realmUrl(draft, row.realm)))
       : (['baseUrl', 'lanUrl', 'backupUrl'] as const).map(key => t[key] + '\n' + (draft[key] || '—'))
     if (draft.lanUrl || draft.paths?.some(row => !row.anchor)) rows.push(t.shared)
+    if (draft.subscription) rows.unshift(t.follow + '\n' + t.followHint)
     Alert.alert(t.reviewTitle, rows.join('\n\n'), [
       { text: strings.common.cancel, style: 'cancel' },
       { text: t.save, onPress: () => void commit() },
@@ -219,7 +233,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
     </View>
   }
   function updatePaths(paths: RoutePath[]) {
-    setDraft(withPaths(draft, paths))
+    setDraft({ ...withPaths(draft, paths), subscription: draft.subscription })
     setResults({})
     setError('')
   }
@@ -244,6 +258,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
       <Text style={note}>{t.pathHint}</Text>
       {paths.map((path, index) => {
         const main = path.realm === 'main'
+        const managed = index < (draft.subscription?.managed.length ?? 0)
         const key = 'path-' + index
         const title = (index + 1) + ' · ' + (path.anchor ? main ? t.baseUrl : t.backupUrl : t.alias)
         const anchor = paths.find(entry => entry.realm === path.realm && entry.anchor)
@@ -251,28 +266,31 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
           padding: spacing.md, borderRadius: radius.md, gap: spacing.sm }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <Text style={{ color: colors.ink, fontWeight: '600', flex: 1 }}>{title}</Text>
-            <IconButton dense icon={ChevronUp} label={title + ' · ' + t.up} disabled={busy || index === 0} onPress={() => move(index, -1)} />
-            <IconButton dense icon={ChevronDown} label={title + ' · ' + t.down} disabled={busy || index + 1 === paths.length} onPress={() => move(index, 1)} />
-            {(!main || !path.anchor) && <IconButton dense icon={X} label={title + ' · ' + t.remove} disabled={busy}
+            {managed && <Text style={note}>{t.managed}</Text>}
+            {!draft.subscription && <>
+              <IconButton dense icon={ChevronUp} label={title + ' · ' + t.up} disabled={busy || index === 0} onPress={() => move(index, -1)} />
+              <IconButton dense icon={ChevronDown} label={title + ' · ' + t.down} disabled={busy || index + 1 === paths.length} onPress={() => move(index, 1)} />
+            </>}
+            {!managed && (!main || !path.anchor) && <IconButton dense icon={X} label={title + ' · ' + t.remove} disabled={busy}
               onPress={() => updatePaths(paths.filter(entry => path.anchor ? entry.realm !== path.realm : entry !== path))} />}
           </View>
-          <Field label={path.anchor ? t.server : t.sharedWith + (anchor?.url || t.server)} editable={!busy} value={path.url}
+          <Field label={path.anchor ? t.server : t.sharedWith + (anchor?.url || t.server)} editable={!busy && !managed} value={path.url}
             autoCorrect={false} autoComplete="off" autoCapitalize="none" keyboardType="url"
             placeholder="https://remote.example.org" onChangeText={url => edit(index, { url })} />
-          <GroupRow first label={t.overlayRoute} accessory={<Toggle value={path.overlay} disabled={busy}
+          <GroupRow first label={t.overlayRoute} accessory={<Toggle value={path.overlay} disabled={busy || managed}
             accessibilityLabel={title + ' · ' + t.overlayRoute} onValueChange={overlay => edit(index, { overlay })} />} />
-          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy}
+          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy || managed}
             accessibilityLabel={title + ' · ' + t.direct} onValueChange={direct => edit(index, { direct })} />} />
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md }}>
             <Pressable accessibilityRole="button" disabled={busy || !path.url} style={{ minHeight: 40, justifyContent: 'center' }}
               onPress={() => void test(key, path)}>
               <Text style={{ color: colors.primary }}>{pending === key ? t.testing : t.test}</Text>
             </Pressable>
-            {path.anchor && paths.length < MAX_ROUTES && <Pressable accessibilityRole="button" disabled={busy}
+            {!managed && path.anchor && paths.length < MAX_ROUTES && <Pressable accessibilityRole="button" disabled={busy}
               style={{ minHeight: 40, justifyContent: 'center' }} onPress={() => add(path.realm)}>
               <Text style={{ color: colors.primary }}>{t.addAlias}</Text>
             </Pressable>}
-            {path.anchor && !main && <Pressable accessibilityRole="button" disabled={busy}
+            {!draft.subscription && path.anchor && !main && <Pressable accessibilityRole="button" disabled={busy}
               style={{ minHeight: 40, justifyContent: 'center' }} onPress={() => makeMain(path.realm)}>
               <Text style={{ color: colors.primary }}>{t.makeMain}</Text>
             </Pressable>}
@@ -290,6 +308,14 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
     {imported && <Text style={note} accessibilityLiveRegion="polite">{t.review}</Text>}
     <Button label={t.save} icon={Check} loading={pending === 'save'} disabled={busy} onPress={review} />
   </>}>
+    <Button label={t.importFile} variant="secondary" disabled={busy} loading={pending === 'import'} onPress={() => void transfer('import')} />
+    {draft.subscription ? <>
+      <GroupRow first label={t.follow} detail={imported || !syncStatus ? draft.baseUrl :
+        syncStatus === 'review' ? t.reviewRoutes : syncStatus === 'offline' ? t.offline : t.current} />
+      <Text style={note}>{t.followHint}</Text>
+      <Button label={t.stop} variant="quiet" disabled={busy}
+        onPress={() => setDraft(prev => ({ ...prev, subscription: undefined }))} />
+    </> : <Text style={note}>{saved.subscription ? t.resume : t.importHint}</Text>}
     {imported === 'hub' && <Text style={note}>{t.hub}</Text>}
     {draft.paths ? <>
       <GroupRow first label={t.baseUrl} detail={draft.baseUrl || t.prompt} />
@@ -311,7 +337,6 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
         onValueChange={autoSwitch => setDraft(prev => ({ ...prev, autoSwitch }))} />} />
       {!draft.paths && <Text style={note}>{t.note}</Text>}
       {!draft.paths && <Text style={note}>{t.overlay}</Text>}
-      <Button label={t.importFile} variant="secondary" disabled={busy} loading={pending === 'import'} onPress={() => void transfer('import')} />
       {saved.baseUrl !== '' && <>
         <Button label={t.exportFile} variant="secondary" disabled={busy} loading={pending === 'export'} onPress={() => void transfer('export')} />
         <Text style={note}>{t.fileNote}</Text>

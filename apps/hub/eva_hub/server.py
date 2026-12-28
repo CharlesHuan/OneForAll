@@ -1066,6 +1066,11 @@ def _make_web_handler(runtime: HubRuntime) -> type[BaseHTTPRequestHandler]:
             if path == "/api/admin/remote/mobile-pair":
                 self._send_json(200, self.runtime.remote.mobile_pairing(body))
                 return
+            if path == "/api/admin/remote/mobile-routes":
+                if body:
+                    raise ValueError("导出手机线路无需参数。")
+                self._send_json(200, self.runtime.remote.mobile_routes(""))
+                return
             if path.startswith("/api/admin/remote/nodes/"):
                 action = path.removeprefix("/api/admin/remote/nodes/")
                 if action == "probe" and self.runtime.limiter.exceeded((ip, "node_probe"), 20, 60):

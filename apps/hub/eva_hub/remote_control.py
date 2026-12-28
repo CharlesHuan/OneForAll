@@ -1,6 +1,7 @@
 """EVA Remote control plane. The Hub distributes configuration, never runs the host."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -15,6 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 from cryptography import x509
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .config import HubConfig, node_address
 from .crypto import VaultCipher, sha256_hex
@@ -22,7 +24,7 @@ from .db import Database
 from .release_feed import ReleaseFeed
 from .relay_nodes import RelayNodes
 from .devices import LiveDeviceState, now_ts, public_remote, write_audit
-from relay.remote_relay import RemoteRelayServer, relay_origins
+from relay.remote_relay import RemoteRelayServer, _normalize_origin, relay_origins
 from relay.remote_relay_store import MAX_DEVICE_NAME_LENGTH, RemoteRelayStore, validate_device_id
 
 
@@ -203,6 +205,8 @@ class RemoteControlManager:
         self._external_routes = self._read_routes(routes_file) if routes_file else None
         self._digests: dict[str, tuple[tuple[int, ...], str]] = {}
         self.nodes = RelayNodes(self)
+        if self.relay_server:
+            self.relay_server.mobile_routes = self.mobile_routes
         if self.relay_store:
             # Both the mobile account API and the console can revoke a Host.
             self.relay_store.on_host_revoke = self.nodes.changed
@@ -230,6 +234,66 @@ class RemoteControlManager:
                             "role": descriptor["role"], "platform": descriptor["platform"],
                             "online": descriptor["deviceId"] in online, "last_seen_at": record["lastSeenAt"]})
         return {**status, "account": store.account, "devices": devices}
+
+    def _mobile_route_key(self, db: sqlite3.Connection) -> Ed25519PrivateKey:
+        """Independent of TLS and release signing. Keep only the sealed seed in Hub storage."""
+        key_id = "mobile-routes-ed25519-v1"
+        row = db.execute("SELECT value FROM relay_settings WHERE key=?", (key_id,)).fetchone()
+        if row is None:
+            key = Ed25519PrivateKey.generate()
+            ciphertext, iv = self.cipher.encrypt_secret(key_id, 1, {"seed": key.private_bytes_raw().hex()})
+            db.execute("INSERT INTO relay_settings(key,value) VALUES (?,?)", (key_id, (iv + ciphertext).hex()))
+            return key
+        try:
+            sealed = bytes.fromhex(row[0])
+            data = self.cipher.decrypt_secret(key_id, 1, sealed[12:], sealed[:12])
+            return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(data["seed"]))
+        except (InvalidTag, ValueError, KeyError, TypeError):
+            # Never silently replace a key already pinned by phones.
+            raise RuntimeError("Invalid mobile route signing key") from None
+
+    def mobile_routes(self, nonce: str) -> dict:
+        """Sign one complete, account-scoped snapshot. An offline export has an empty nonce."""
+        with self.db.transaction() as db:
+            realms = {self.default_realm: "main"}
+            # A paired node can be used by a phone before its first Host is enrolled.
+            # External route files are authoritative and cannot enroll managed nodes.
+            if self.relay_store and self._external_routes is None:
+                account = self.relay_store.get_account(db)
+                for (realm,) in db.execute("SELECT realm_id FROM remote_nodes WHERE account=?", (account,)):
+                    if realm != self.default_realm and re.fullmatch(r"node-[0-9a-f]{16}", realm):
+                        realms[realm] = realm
+            routes = []
+            origins = set()
+            for route in self._enabled_routes(db):
+                realm = realms.get(route["realm_id"])
+                if realm is None:
+                    continue
+                try:
+                    endpoint = _normalize_origin(_endpoint(route["endpoint"]))
+                except ValueError:
+                    raise ValueError("手机线路仅支持中继根地址，请检查已启用的线路。") from None
+                if route["kind"] == "public" and not endpoint.startswith("https://"):
+                    raise ValueError("手机的公网线路必须使用 HTTPS。")
+                if endpoint in origins:
+                    raise ValueError("手机线路仅支持互不重复的中继根地址，请检查已启用的线路。")
+                origins.add(endpoint)
+                routes.append({"id": route["id"], "name": route["id"], "realm_id": realm,
+                               "kind": route["kind"], "endpoint": endpoint, "priority": route["priority"],
+                               "allow_http": route["allow_http"]})
+            if not any(r["realm_id"] == "main" for r in routes):
+                raise ValueError("请先启用至少一条主中继线路。")
+            if len(routes) > 16:
+                raise ValueError("手机最多支持 16 条线路，请先停用不需要的线路。")
+            key = self._mobile_route_key(db)
+
+        def encode(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        payload = json.dumps({"type": "oneforall.mobile-routes.v1", "nonce": nonce, "routes": routes},
+                             ensure_ascii=False, separators=(",", ":"))
+        return {"schemaVersion": 3, "publicKey": encode(key.public_key().public_bytes_raw()),
+                "payload": payload, "signature": encode(key.sign(payload.encode("utf-8")))}
 
     def mobile_pairing(self, body: dict) -> dict:
         """Render offline. No login grant, server secrets, trust anchors or device tokens."""

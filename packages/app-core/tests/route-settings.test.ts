@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { refreshSubscribedRoutes } from '../src/services/route-subscription'
 import { clientDeviceDescriptorSchema } from '@dsh-remote/protocol'
 import { strings } from '../src/locales/i18n'
 import { RemoteServerApi } from '../src/services/api'
@@ -83,6 +85,70 @@ beforeEach(() => {
 afterEach(() => {
   activateRoutes(EMPTY_ROUTES)
   vi.useRealTimers()
+})
+
+describe('Hub mobile route subscription', () => {
+  const issuer = generateKeyPairSync('ed25519')
+  const nodeRealm = 'node-0123456789abcdef'
+  const main = { id: 'base', realm_id: 'main', name: 'base', kind: 'zerotier', endpoint: primary, priority: 20, allow_http: false }
+  const node = { ...main, id: 'alt', kind: 'relay', realm_id: nodeRealm, endpoint: backup, priority: 1 }
+  function profile(rows: typeof main[], nonce = '', key = issuer) {
+    const payload = JSON.stringify({ type: 'oneforall.mobile-routes.v1', nonce, routes: rows })
+    return { schemaVersion: 3, publicKey: key.publicKey.export({ format: 'jwk' }).x!, payload,
+      signature: sign(null, Buffer.from(payload), key.privateKey).toString('base64url') }
+  }
+  const imported = () => parseRouteFile(JSON.stringify(profile([main])), EMPTY_ROUTES).routes
+
+  it('keeps the primary login even when a new node takes priority, persists and prunes only managed URLs', async () => {
+    const manual = { ...EMPTY_ROUTES, baseUrl: primary, backupUrl: 'https://manual.example.invalid', autoSwitch: false }
+    const initial = parseRouteFile(JSON.stringify(profile([main])), manual).routes
+    await saveRouteSettings(initial)
+    const stored = await loadRouteSettings()
+    expect(stored).toEqual(initial)
+    const changed = await refreshSubscribedRoutes(stored, async nonce => {
+      expect(nonce).toMatch(/^[A-Za-z0-9_-]{22}$/)
+      return profile([main, node], nonce)
+    })
+    expect(changed.baseUrl).toBe(primary)
+    expect(changed.autoSwitch).toBe(false)
+    expect(changed.paths?.[0]).toMatchObject({ url: backup, realm: nodeRealm, anchor: true, direct: false })
+    expect(backupUrls(changed)).toEqual([backup, manual.backupUrl])
+    expect(await refreshSubscribedRoutes(changed, async nonce => profile([node, main], nonce))).toBe(changed)
+    expect(await refreshSubscribedRoutes(changed, async nonce => profile([main], nonce))).toEqual(initial)
+    const portable = encodeRouteFile(changed)
+    expect(portable).not.toContain('publicKey')
+    const plain = parseRouteFile(portable, changed).routes
+    expect(plain.subscription).toBeUndefined()
+    const request = vi.fn()
+    expect(await refreshSubscribedRoutes(plain, request)).toBe(plain)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('rejects replay, signer replacement, tampering, missing primary and unsigned subscription metadata', async () => {
+    const current = imported()
+    let captured: unknown
+    await refreshSubscribedRoutes(current, async nonce => (captured = profile([main], nonce)))
+    await expect(refreshSubscribedRoutes(current, async () => captured)).rejects.toThrow()
+    await expect(refreshSubscribedRoutes(current, async nonce =>
+      profile([main], nonce, generateKeyPairSync('ed25519')))).rejects.toThrow()
+    const changed = profile([main])
+    changed.payload = changed.payload.replace(primary, backup)
+    for (const value of [changed, profile([node]), profile([main, main]), profile([main, { ...node, endpoint: 'http://public.example.invalid' }]),
+      profile([{ ...main, endpoint: primary + '/path' }]), captured, { ...current, schemaVersion: 2 }]) {
+      expect(() => parseRouteFile(JSON.stringify(value), current)).toThrow('INVALID_ROUTE_FILE')
+    }
+  })
+
+  it('requires review before changing the primary or sharing a login with another endpoint', async () => {
+    const current = imported()
+    const alias = { ...node, realm_id: 'main', kind: 'lan' }
+    for (const rows of [[main, alias], [{ ...main, endpoint: backup }]]) {
+      await expect(refreshSubscribedRoutes(current, async nonce => profile(rows, nonce))).rejects.toThrow('ROUTE_IMPORT_REQUIRED')
+    }
+    const reviewed = parseRouteFile(JSON.stringify(profile([main, alias])), current).routes
+    expect(reviewed.lanUrl).toBe(backup)
+    expect(reviewed.baseUrl).toBe(primary)
+  })
 })
 
 describe('Remote endpoint settings', () => {

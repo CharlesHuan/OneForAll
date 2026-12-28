@@ -50,6 +50,8 @@ export function expandsCredentialScope(before: RouteSettings, after: RouteSettin
 
 export interface RouteSettings {
   paths?: RoutePath[]
+  /** Only URLs accepted from the signed Hub profile may be pruned by a refresh. */
+  subscription?: { publicKey: string; managed: readonly string[] }
   baseUrl: string
   lanUrl: string
   backupUrl: string
@@ -95,6 +97,13 @@ export function normalizeRoutes(input: RouteSettings): RouteSettings {
     if (!anchors.has('main') || paths.some(path => !anchors.has(path.realm))) invalid()
     const projected = withPaths(input, paths)
     if (baseUrl !== projected.baseUrl || lanUrl !== projected.lanUrl || backupUrl !== projected.backupUrl) invalid()
+    if (input.subscription !== undefined) {
+      const { publicKey, managed } = input.subscription
+      if (typeof publicKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(publicKey) ||
+          !Array.isArray(managed) || managed.length > paths.length || !managed.includes(baseUrl) ||
+          managed.some((url, index) => paths[index]?.url !== url)) invalid()
+      projected.subscription = Object.freeze({ publicKey, managed: Object.freeze([...managed]) })
+    }
     Object.freeze(paths)
     return Object.freeze(projected)
   }

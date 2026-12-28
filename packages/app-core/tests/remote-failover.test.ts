@@ -88,6 +88,42 @@ afterEach(() => {
 })
 
 describe('Remote failover and recovery', () => {
+  it('does not turn offline recovery timers into a recurring route poll', async () => {
+    const f = fixture({ autoSwitch: false })
+    const refreshRouteSubscription = vi.fn()
+    const subscription = { publicKey: 'A'.repeat(43), managed: [primary] }
+    f.set({ refreshRouteSubscription, routes: { ...f.get().routes, subscription } })
+    f.unavailable.add(primary)
+    expect(await f.get().reconnect({ automatic: true })).toBe(false)
+    expect(await f.get().reconnect({ automatic: true })).toBe(false)
+    expect(refreshRouteSubscription).toHaveBeenCalledOnce()
+    expect(await f.get().reconnect()).toBe(false)
+    expect(refreshRouteSubscription).toHaveBeenCalledTimes(2)
+    f.unavailable.clear()
+    expect(await f.get().reconnect({ automatic: true })).toBe(true)
+    expect(refreshRouteSubscription).toHaveBeenCalledTimes(2)
+    f.connect.mock.calls.at(-1)![5].onClose?.({ retryable: true })
+    expect(await f.get().reconnect({ automatic: true })).toBe(true)
+    expect(refreshRouteSubscription).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes before selecting a connection path and never tries a retired backup on reconnect', async () => {
+    const f = fixture()
+    const subscription = { publicKey: 'A'.repeat(43), managed: [primary, backup] }
+    f.set({ routes: { ...f.get().routes, subscription } })
+    const refreshRouteSubscription = vi.fn(async () => {
+      const routes = { ...EMPTY_ROUTES, baseUrl: primary }
+      activateRoutes(routes)
+      f.set({ routes, backupEnrolled: false, enrolledBackups: [] })
+    })
+    f.set({ refreshRouteSubscription })
+    expect(await f.get().reconnect()).toBe(true)
+    expect(refreshRouteSubscription).toHaveBeenCalledOnce()
+    expect(f.connect.mock.calls.map(([origin]) => origin)).toEqual([primary])
+    expect(mocks.lookup).not.toHaveBeenCalled()
+    expect(f.openSession).toHaveBeenCalledOnce()
+  })
+
   it('uses the same account on its LAN alias and switches to separately enrolled backup only after both fail', async () => {
     const f = fixture()
     f.unavailable.add(lan)

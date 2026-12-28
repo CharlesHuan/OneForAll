@@ -80,6 +80,7 @@ export interface AppState {
   identity?: DeviceIdentity
   account?: string
   routes: RouteSettings
+  routeSyncStatus?: 'current' | 'offline' | 'review'
   backupEnrolled?: boolean
   enrolledBackups?: string[]
   activeRouteUrl?: string
@@ -186,6 +187,7 @@ export interface AppState {
   requireReauth(message?: string): Promise<void>
   consumePendingAutoConnect(): string | undefined
   saveRoutes(input: RouteSettings, source?: 'file'): Promise<RouteSettings | undefined>
+  refreshRouteSubscription(): Promise<void>
   configureServer(input: string, email: string, password: string, verification?: { challenge: string; code: string }): Promise<boolean | { challenge: string } | { expired: true }>
   configureBackup(password: string, baseUrl?: string): Promise<string | null | undefined>
   startOAuth(input: string): Promise<string | undefined>
@@ -208,8 +210,8 @@ export interface AppState {
   trustDevice(device: RemoteDevice): Promise<boolean>
   forgetDevice(deviceId: string): Promise<boolean>
   renameDevice(deviceId: string, name: string): Promise<boolean>
-  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean; preferredUrl?: string }): Promise<boolean>
-  reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean; preferredUrl?: string }): Promise<boolean>
+  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean; preferredUrl?: string; automatic?: boolean }): Promise<boolean>
+  reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean; preferredUrl?: string; automatic?: boolean }): Promise<boolean>
   disconnect(): Promise<void>
   restoreCodexSession(preferredId: string): Promise<boolean>
   openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean; autoRestore?: { fallback?: RemoteSession | undefined } }): Promise<boolean>

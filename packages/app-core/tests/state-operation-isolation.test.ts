@@ -19,6 +19,11 @@ vi.mock('../src/services/native-routes', () => ({ syncNativeRoutes: mocks.syncNa
 vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), NotificationFeedbackType: { Success: 'success' } }))
 vi.mock('../src/services/storage', () => mocks.storage)
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate: mocks.authenticate } }))
+// Exercise the store around the signature/merge boundary. The subscription
+// service has separate tests that verify the actual wire format and signature.
+vi.mock('../src/services/route-subscription', () => ({
+  refreshSubscribedRoutes: (_routes: unknown, request: (nonce: string) => Promise<unknown>) => request('A'.repeat(22)),
+}))
 vi.mock('../src/services/device-directory', () => ({ reconcileTrustedDevices: mocks.reconcile }))
 vi.mock('../src/services/login', () => ({
   loginFlow: { createContext: mocks.createContext, signInWith: mocks.signInWith, completeRedirect: mocks.completeRedirect },
@@ -47,7 +52,7 @@ vi.mock('../src/services/acp-backends', async importOriginal => {
     },
   }
 })
-import { activateRoutes, EMPTY_ROUTES, serverRouteFor } from '../src/services/server-route'
+import { activateRoutes, EMPTY_ROUTES, normalizeRoutes, serverRouteFor, withPaths } from '../src/services/server-route'
 import { createAccountActions } from '../src/state/account-actions'
 import { createWorkspaceActions } from '../src/state/workspace-actions'
 import { initialData } from '../src/state/store-state'
@@ -91,6 +96,156 @@ function prepare() {
 }
 beforeEach(prepare)
 afterEach(() => vi.restoreAllMocks())
+
+describe('account-bound mobile route refresh', () => {
+  const primary = 'https://example.invalid'
+  const keep = 'https://keep.example.invalid'
+  const retired = 'https://retired.example.invalid'
+  const added = 'https://added.example.invalid'
+  const profile = (backup: string) => normalizeRoutes({
+    ...withPaths(EMPTY_ROUTES, [primary, keep, backup].map((url, i) => ({
+      url, realm: i ? 'node' + i : 'main', anchor: true, overlay: false, direct: false,
+    }))),
+    subscription: { publicKey: 'A'.repeat(43), managed: [primary, keep, backup] },
+  })
+  function subscribed(account = 'A') {
+    const store = accountFixture()
+    const routes = profile(retired)
+    activateRoutes(routes)
+    store.set({ routes, enrolledBackups: [keep, retired], backupEnrolled: true, reconnect: vi.fn() })
+    const mobileRoutes = vi.fn().mockResolvedValue(profile(added))
+    mocks.authenticate.mockResolvedValue({
+      api: { baseUrl: primary, mobileRoutes, removeSelf: vi.fn() },
+      credentials: { serverUrl: primary, account, deviceId: 'phone', accessToken: 'fixture' },
+    })
+    return { store, routes, mobileRoutes }
+  }
+  afterEach(() => activateRoutes(EMPTY_ROUTES))
+
+  it('reuses the successful login and updates once without interrupting the account', async () => {
+    const { store, mobileRoutes } = subscribed('B')
+    expect(await store.get().configureServer(primary, 'B', 'fixture')).toBe(true)
+    await store.get().refreshRouteSubscription()
+    expect(mobileRoutes).toHaveBeenCalledOnce()
+    expect(mobileRoutes).toHaveBeenCalledWith('A'.repeat(22))
+    expect(mocks.authenticate).toHaveBeenCalledOnce()
+    expect(mocks.syncNativeRoutes).toHaveBeenCalledWith(profile(added))
+    expect(mocks.storage.saveRouteSettings).toHaveBeenCalledWith(profile(added))
+    expect(serverRouteFor(primary)?.settings).toEqual(profile(added))
+    expect(store.get()).toMatchObject({ account: 'B', reauthRequired: false, routes: profile(added), enrolledBackups: [], routeSyncStatus: 'current' })
+    expect(store.get().reconnect).not.toHaveBeenCalled()
+    expect(store.get().disconnect).not.toHaveBeenCalled()
+    expect(mocks.storage.clearDeviceCredentials).not.toHaveBeenCalled()
+  })
+
+  it('coalesces concurrent checks and only keeps authorizations still bound to existing routes', async () => {
+    const { store, mobileRoutes } = subscribed()
+    await Promise.all([store.get().refreshRouteSubscription(), store.get().refreshRouteSubscription()])
+    expect(mobileRoutes).toHaveBeenCalledOnce()
+    expect(mocks.storage.clearBackupCredentials).toHaveBeenCalledWith([keep])
+    expect(store.get()).toMatchObject({ backupEnrolled: true, enrolledBackups: [keep], routes: profile(added) })
+  })
+
+  it('marks unchanged routes current without writing, and skips a directory check on a live carrier', async () => {
+    const { store, routes, mobileRoutes } = subscribed()
+    mobileRoutes.mockResolvedValueOnce(routes)
+    store.set({ connection: { phase: 'connected', stats: { mode: 'Relay', connected: true } } })
+    await store.get().refreshDevices()
+    expect(mobileRoutes).not.toHaveBeenCalled()
+    store.set({ connection: initialData().connection })
+    await store.get().refreshDevices()
+    expect(mobileRoutes).toHaveBeenCalledOnce()
+    expect(store.get().routeSyncStatus).toBe('current')
+    expect(mocks.syncNativeRoutes).not.toHaveBeenCalled()
+    expect(mocks.storage.saveRouteSettings).not.toHaveBeenCalled()
+  })
+
+  it('rolls back staged native targets if a user edit supersedes a pending write', async () => {
+    const { store, routes } = subscribed()
+    const staged = deferred<void>()
+    mocks.syncNativeRoutes.mockReturnValueOnce(staged.promise)
+    const pending = store.get().refreshRouteSubscription()
+    await vi.waitFor(() => expect(mocks.syncNativeRoutes).toHaveBeenCalledOnce())
+    const manual = { ...EMPTY_ROUTES, baseUrl: primary }
+    const edit = store.get().saveRoutes(manual)
+    staged.resolve()
+    await Promise.all([pending, edit])
+    expect(store.get().routes).toEqual(manual)
+    expect(store.get().routeSyncStatus).toBeUndefined()
+    expect(mocks.syncNativeRoutes.mock.calls).toEqual([[profile(added)], [routes], [manual]])
+    expect(mocks.storage.saveRouteSettings).toHaveBeenCalledOnce()
+    expect(mocks.storage.saveRouteSettings).toHaveBeenCalledWith(manual)
+  })
+
+  it('never sends a mismatched grant or polls for a manual profile', async () => {
+    const { store, mobileRoutes } = subscribed('other')
+    await store.get().refreshRouteSubscription()
+    expect(mobileRoutes).not.toHaveBeenCalled()
+    const manual = accountFixture()
+    await manual.get().refreshRouteSubscription()
+    expect(mocks.authenticate).toHaveBeenCalledOnce()
+    expect(mocks.storage.saveRouteSettings).not.toHaveBeenCalled()
+  })
+
+  it('requests manual approval for a scope change and clears the warning on a manual save', async () => {
+    const { store, mobileRoutes, routes } = subscribed()
+    mobileRoutes.mockRejectedValueOnce(new Error('ROUTE_IMPORT_REQUIRED'))
+    await store.get().refreshRouteSubscription()
+    expect(store.get().routeSyncStatus).toBe('review')
+    expect(store.get().routes).toBe(routes)
+    expect(mocks.storage.saveRouteSettings).not.toHaveBeenCalled()
+    await store.get().saveRoutes({ ...routes, subscription: undefined })
+    expect(store.get().routeSyncStatus).toBeUndefined()
+  })
+
+  it.each(['manual edit', 'sign out'])('ignores a response after a %s', async change => {
+    const { store, mobileRoutes } = subscribed()
+    const reply = deferred<unknown>()
+    mobileRoutes.mockReturnValueOnce(reply.promise)
+    const pending = store.get().refreshRouteSubscription()
+    await vi.waitFor(() => expect(mobileRoutes).toHaveBeenCalledOnce())
+    if (change === 'manual edit') await store.get().saveRoutes({ ...EMPTY_ROUTES, baseUrl: primary })
+    else await store.get().signOut()
+    const expected = store.get().routes
+    reply.resolve(profile(added))
+    await pending
+    expect(store.get().routes).toBe(expected)
+    expect(store.get().routeSyncStatus).toBeUndefined()
+    expect(mocks.storage.saveRouteSettings).not.toHaveBeenCalledWith(profile(added))
+    expect(mocks.syncNativeRoutes).not.toHaveBeenCalledWith(profile(added))
+  })
+
+  it('restores the native targets if persistence fails', async () => {
+    const { store, routes } = subscribed()
+    mocks.storage.saveRouteSettings!.mockRejectedValueOnce(new Error('storage unavailable'))
+    await store.get().refreshRouteSubscription()
+    expect(mocks.syncNativeRoutes).toHaveBeenLastCalledWith(routes)
+    expect(mocks.storage.clearBackupCredentials).not.toHaveBeenCalled()
+    expect(store.get().routes).toBe(routes)
+    expect(store.get().routeSyncStatus).toBe('offline')
+    expect(serverRouteFor(primary)?.settings).toEqual(routes)
+  })
+
+  it('keeps the existing routes when the Hub stalls, even if a reply arrives later', async () => {
+    vi.useFakeTimers()
+    try {
+      const { store, routes, mobileRoutes } = subscribed()
+      const reply = deferred<unknown>()
+      mobileRoutes.mockReturnValueOnce(reply.promise)
+      const pending = store.get().refreshRouteSubscription()
+      await vi.advanceTimersByTimeAsync(2_001)
+      await pending
+      reply.resolve(profile(added))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(store.get().routes).toBe(routes)
+      expect(store.get().routeSyncStatus).toBe('offline')
+      expect(mocks.syncNativeRoutes).not.toHaveBeenCalled()
+      expect(mocks.storage.saveRouteSettings).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('account directory operation isolation', () => {
   it('keeps valid phone credentials after a rejected Host rename and only sends it once', async () => {
