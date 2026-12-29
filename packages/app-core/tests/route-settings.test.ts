@@ -8,7 +8,7 @@ import { LoginFlow } from '../src/services/login/login-flow'
 import { pairedUpdate } from '../src/services/native-routes'
 import { encodeRouteFile, exportRouteFile, pairingRoutes, parseRouteFile, pickRouteFile } from '../src/services/route-file'
 import {
-  activateRoutes, backupUrls, currentBackup, EMPTY_ROUTES, normalizeRoutes, orderedPaths, serverRouteFor, withPaths,
+  activateRoutes, backupUrls, currentBackup, EMPTY_ROUTES, expandsCredentialScope, normalizeRoutes, orderedPaths, serverRouteFor, withPaths,
   ServerRoute, testRemoteUrl, type RouteSettings,
 } from '../src/services/server-route'
 import {
@@ -149,6 +149,91 @@ describe('Hub mobile route subscription', () => {
     expect(reviewed.lanUrl).toBe(backup)
     expect(reviewed.baseUrl).toBe(primary)
   })
+
+  const path = (url: string, realm: string, anchor = true) => ({ url, realm, anchor, overlay: false, direct: false })
+  const own = 'https://own.example.invalid'
+
+  it('follows the Hub again after nodes were edited on the phone, or moved on the Hub', async () => {
+    const other = { ...node, id: 'other', realm_id: 'node-fedcba9876543210', endpoint: 'https://other.example.invalid', priority: 2 }
+    const edited = 'https://edited.example.invalid'
+    const moved = { ...node, endpoint: 'https://moved.example.invalid' }
+    for (const [address, rows] of [[edited, [main, node, other]], [backup, [main, moved, other]]] as const) {
+      const stopped = normalizeRoutes(withPaths(EMPTY_ROUTES, [
+        path(address, nodeRealm), path(lan, nodeRealm, false), path(primary, 'main'), path(own, 'r1'),
+        path('https://other-edited.example.invalid', other.realm_id),
+      ]))
+      const again = parseRouteFile(JSON.stringify(profile([...rows])), stopped).routes
+      expect(again.subscription?.managed).toEqual([rows[1].endpoint, other.endpoint, primary])
+      // An edited node keeps its own login and does not get the one of the Hub's node.
+      expect(again.paths?.slice(3)).toEqual([path(address, 'r2'), path(lan, 'r2', false), path(own, 'r1'),
+        path('https://other-edited.example.invalid', 'r3')])
+      expect(await refreshSubscribedRoutes(again, async nonce => profile([...rows], nonce))).toBe(again)
+    }
+  })
+
+  it('keeps the network, the direct connection and the further addresses that were set on the phone', async () => {
+    const zerotier = 'http://10.147.17.5:18090'
+    const far = 'http://10.147.17.6:18090'
+    const rows = [{ ...main, kind: 'relay', endpoint: zerotier, allow_http: true }, { ...node, endpoint: far, allow_http: true }]
+    const before = normalizeRoutes(withPaths(EMPTY_ROUTES, [
+      { ...path(zerotier, 'main'), overlay: true }, path(lan, 'r1', false), { ...path(far, 'r1'), overlay: true, direct: true },
+    ]))
+    const { routes: after } = parseRouteFile(JSON.stringify(profile(rows)), before)
+    expect(after.paths).toEqual([
+      { ...path(far, nodeRealm), overlay: true, direct: true }, { ...path(zerotier, 'main'), overlay: true }, path(lan, nodeRealm, false),
+    ])
+    for (const url of [zerotier, far]) expect(expandsCredentialScope(before, after, url)).toBe(false)
+    expect(await refreshSubscribedRoutes(after, async nonce => profile(rows, nonce))).toBe(after)
+    // The address of a node that the Hub removed goes with it.
+    expect((await refreshSubscribedRoutes(after, async nonce => profile(rows.slice(0, 1), nonce))).paths).toEqual([after.paths![1]])
+    // A network that the Hub names wins, and a name in place of an address never uses ZeroTier.
+    const named = parseRouteFile(JSON.stringify(profile([{ ...rows[0]!, kind: 'lan' }, rows[1]!])), before).routes
+    expect(named.paths?.find(row => row.url === zerotier)?.overlay).toBe(false)
+    const legacy = { ...EMPTY_ROUTES, baseUrl: primary }
+    expect(parseRouteFile(JSON.stringify(profile([{ ...main, kind: 'relay' }])), legacy).routes.paths).toEqual([path(primary, 'main')])
+  })
+
+  it.each([
+    ['the Hub pairs a node that was entered on the phone', [main, node], backup],
+    ['the Hub gets an address that was entered on the phone', [main, { ...main, id: 'lan', kind: 'lan', endpoint: lan }], backup],
+    ['the Hub has a new key', [main], backup],
+    ['the lists get too long together', [main, ...Array.from({ length: 14 }, (_, i) => ({
+      ...node, id: 'n' + i, realm_id: 'node-' + String(i).padStart(16, '0'), endpoint: `https://n${i}.example.invalid`,
+    }))], own],
+  ] as const)(
+    'says that a new file is needed when %s', async (reason, hub, server) => {
+      const rows = [...hub]
+      const key = reason.includes('key') ? generateKeyPairSync('ed25519') : issuer
+      const tooMany = rows.length > 2
+      const saved = normalizeRoutes({ subscription: imported().subscription!,
+        ...withPaths(EMPTY_ROUTES, [path(primary, 'main'), path(server, 'r1'), path(lan, 'main', false)]) })
+      const app = store()
+      await app.get().bootstrap()
+      const { deviceId } = app.get().identity!
+      const grant: DeviceCredentials = {
+        account: 'test', deviceId, authorizationMethod: 'account', serverUrl: primary,
+        accessToken: 'primary-test', refreshToken: 'test-renew', accessTokenExpiresAt: Date.now() + 100_000,
+        refreshTokenExpiresAt: Date.now() + 200_000,
+      }
+      await saveDeviceCredentials(grant)
+      await saveBackupCredentials({ ...grant, serverUrl: backup })
+      activateRoutes(saved)
+      app.set({ routes: saved, config: { baseUrl: primary, account: 'test' }, account: 'test', reauthRequired: false,
+        enrolledBackups: [backup], backupEnrolled: true })
+      native.request.mockImplementation(async (url, init) =>
+        reply(String(url), profile(rows, JSON.parse(String(init?.body)).nonce, key)))
+      await app.get().refreshRouteSubscription()
+      expect(app.get().routeSyncStatus).toBe('review')
+      expect(app.get().routes).toEqual(saved)
+      const file = JSON.stringify(profile(rows, '', key))
+      if (tooMany) return expect(() => parseRouteFile(file, saved)).toThrow('INVALID_ROUTE_FILE')
+      // The file applies, the node keeps its login, and following goes on.
+      expect(await app.get().saveRoutes(parseRouteFile(file, saved).routes, 'file')).toBeDefined()
+      expect(app.get()).toMatchObject({ reauthRequired: false, enrolledBackups: [backup] })
+      expect(await loadBackupCredentials(backup, deviceId)).toBeDefined()
+      await app.get().refreshRouteSubscription()
+      expect(app.get().routeSyncStatus).toBe('current')
+    })
 })
 
 describe('Remote endpoint settings', () => {

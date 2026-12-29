@@ -14,6 +14,11 @@ function invalid(): never {
   throw new Error('INVALID_ROUTE_FILE')
 }
 
+/** A genuine answer of the Hub that only a file reviewed by the user may apply. */
+export function reviewRequired(): never {
+  throw new Error('ROUTE_IMPORT_REQUIRED')
+}
+
 function fields(value: unknown, allowed: Set<string>): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !allowed.has(key))) invalid()
@@ -65,10 +70,18 @@ function hubRoutes(values: unknown[], current: RouteSettings, signed = false): R
       ?? group.find(row => row.kind !== 'lan') ?? group[0]!
     return [realm, anchor]
   }))
-  return normalizeRoutes(withPaths(current, enabled.map(row => ({
-    url: row.url, realm: signed ? row.realm : row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
-    anchor: anchors.get(row.realm) === row, overlay: row.kind === 'zerotier', direct: false,
-  }))))
+  const saved = signed ? orderedPaths(current) : []
+  return normalizeRoutes(withPaths(current, enabled.map(row => {
+    const own = saved.find(path => path.url === row.url)
+    return {
+      url: row.url, realm: signed ? row.realm : row.realm === primary.realm ? 'main' : 'r' + realms.indexOf(row.realm),
+      anchor: anchors.get(row.realm) === row,
+      // "relay" does not name a network. An address which this phone reaches over ZeroTier stays there.
+      overlay: row.kind === 'zerotier' || (row.kind === 'relay' && own?.overlay === true
+        && /^\d+\.\d+\.\d+\.\d+$/.test(new URL(row.url).hostname)),
+      direct: own?.direct === true,
+    }
+  })))
 }
 
 const envelopeFields = new Set(['schemaVersion', 'publicKey', 'payload', 'signature'])
@@ -81,11 +94,12 @@ export function readHubProfile(value: unknown, current: RouteSettings, nonce = '
   const { schemaVersion, publicKey, payload, signature } = fields(value, envelopeFields)
   if (schemaVersion !== 3 || typeof publicKey !== 'string' || typeof signature !== 'string'
     || typeof payload !== 'string' || payload.length > MAX_BYTES
-    || (nonce && publicKey !== current.subscription?.publicKey)
     || !verifySignedText(payload, signature, publicKey)) invalid()
   const body = fields(JSON.parse(payload), payloadFields)
   if (body.type !== 'oneforall.mobile-routes.v1' || body.nonce !== nonce ||
       !Array.isArray(body.routes) || body.routes.length > MAX_ROUTES) invalid()
+  // A Hub that was installed again has a new key. Never follow it without a new file.
+  if (nonce && publicKey !== current.subscription?.publicKey) reviewRequired()
   for (const value of body.routes) {
     const row = fields(value, signedFields)
     if (Object.keys(row).length !== signedFields.size || typeof row.endpoint !== 'string' ||
@@ -97,17 +111,33 @@ export function readHubProfile(value: unknown, current: RouteSettings, nonce = '
   const managed = downloaded.paths!.map(path => path.url)
   const paths = [...downloaded.paths!]
   if (current.baseUrl === downloaded.baseUrl) {
-    // A Hub never owns independent routes entered locally. On a deliberate
-    // import, matching addresses become managed only after the review screen.
-    const local = orderedPaths(current).filter(path => !current.subscription?.managed.includes(path.url))
-    const independent = local.filter(path => path.anchor && !managed.includes(path.url))
-    for (const path of local) {
-      if (managed.includes(path.url)) {
-        if (nonce) invalid()
-        continue
+    // A Hub never owns routes entered locally. On a deliberate import,
+    // matching addresses become managed only after the review screen.
+    const saved = orderedPaths(current)
+    const local = saved.filter(path => !current.subscription?.managed.includes(path.url))
+    if (nonce && local.some(path => managed.includes(path.url))) reviewRequired()
+    const theirs = new Set(downloaded.paths!.map(path => path.realm))
+    const taken = new Set([...theirs, ...saved.map(path => path.realm)])
+    const realms = new Map<string, string>()
+    for (const { url, realm } of saved.filter(path => path.anchor)) {
+      const adopted = downloaded.paths!.find(path => path.url === url)
+      // An alias entered here stays with its login, also when the Hub now manages that login.
+      if (adopted) realms.set(realm, adopted.realm)
+      else if (current.subscription?.managed.includes(url)) continue
+      else if (!theirs.has(realm)) realms.set(realm, realm)
+      else {
+        // A node of the Hub that was edited after following was stopped is a server of its own.
+        let i = 1
+        while (taken.has('r' + i)) ++i
+        taken.add('r' + i)
+        realms.set(realm, 'r' + i)
       }
-      if (path.realm === 'main' || independent.some(anchor => anchor.realm === path.realm)) paths.push(path)
     }
+    for (const path of local) {
+      const realm = realms.get(path.realm)
+      if (realm && !managed.includes(path.url)) paths.push({ ...path, realm })
+    }
+    if (nonce && paths.length > MAX_ROUTES) reviewRequired()
   }
   return normalizeRoutes({ ...withPaths(current, paths), subscription: { publicKey, managed } })
 }

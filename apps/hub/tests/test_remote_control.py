@@ -305,6 +305,23 @@ class TestRemoteControl(unittest.TestCase):
         manager.upsert_route(name="Extra", endpoint="https://extra.example.org")
         self.web_post("mobile-routes", status=400)
 
+    def test_mobile_routes_name_the_zerotier_address_of_a_hub_with_one_address(self):
+        manager = self.hub.remote
+        endpoint = "http://10.147.17.5:18090"
+        cfg = replace(self.hub.config, lan_host="10.147.17.5", zerotier_host="10.147.17.5", relay_port=18090,
+                      relay_public_url=endpoint)
+        manager.seed_guided_routes(cfg)
+
+        def exported(config):
+            with patch.object(manager.relay_server, "config", config):
+                return [(r["kind"], r["endpoint"]) for r in self.verify_mobile_routes(manager.mobile_routes(""), "")]
+
+        self.assertEqual(exported(cfg), [("zerotier", endpoint)])
+        self.assertEqual(exported(replace(cfg, zerotier_host="")), [("relay", endpoint)])
+        # A type that was chosen in the console is never replaced.
+        manager.upsert_route(id="primary", kind="lan")
+        self.assertEqual(exported(cfg), [("lan", endpoint)])
+
     def test_mobile_routes_keep_one_sealed_signing_key_across_concurrent_exports(self):
         self.hub.remote.upsert_route(name="Main", endpoint="https://relay.example.org")
         with ThreadPoolExecutor(4) as pool:

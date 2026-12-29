@@ -43,7 +43,7 @@ export function networkText() {
     followHint: '登录和连接时同步子节点，失败时保留已有线路。新增独立节点需单独登录。要修改托管线路，请先停止跟随。',
     stop: '停止跟随，保留现有线路', resume: '恢复跟随请重新导入 Hub 导出的文件。',
     current: '已同步', offline: '上次同步失败，正在使用已保存的线路',
-    reviewRoutes: '登录地址或共享范围已变化，请从 Hub 重新导出，核对后导入。',
+    reviewRoutes: '有线路需要你核对后才能更新。请从 Hub 重新导出，核对后导入。',
     importHint: '在 Hub 后台的「远程管理」点「导出手机线路」。只导入来自自己 Hub 的文件。',
     fileNote: '手机导出的是静态线路，不含同步设置。文件为明文，请妥善保管。',
     invalidFile: '无法读取线路，请检查文件签名、地址和大小（最多 256 KB），合并后最多 16 条线路。',
@@ -77,7 +77,7 @@ export function networkText() {
     followHint: 'Sync nodes on sign-in and connection. Saved routes work offline. Sign in separately on new nodes. Stop following before editing managed routes.',
     stop: 'Stop following and keep routes', resume: 'Import the Hub file again to resume syncing.',
     current: 'Up to date', offline: 'Last sync failed. Using saved routes.',
-    reviewRoutes: 'Sign-in addresses or sharing scope changed. Export a new file from Hub and review it before importing.',
+    reviewRoutes: 'Some routes need your review before they can update. Export a new file from Hub and review it before importing.',
     importHint: 'In Remote management, choose Export mobile routes. Only import files from your own Hub.',
     fileNote: 'Phone exports are static and omit sync settings. Keep the plain-text file private.',
     invalidFile: 'Check the signature, URLs and file size (up to 256 KB). The combined list can contain up to 16 routes.',
@@ -279,7 +279,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
             placeholder="https://remote.example.org" onChangeText={url => edit(index, { url })} />
           <GroupRow first label={t.overlayRoute} accessory={<Toggle value={path.overlay} disabled={busy || managed}
             accessibilityLabel={title + ' · ' + t.overlayRoute} onValueChange={overlay => edit(index, { overlay })} />} />
-          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy || managed}
+          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy}
             accessibilityLabel={title + ' · ' + t.direct} onValueChange={direct => edit(index, { direct })} />} />
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md }}>
             <Pressable accessibilityRole="button" disabled={busy || !path.url} style={{ minHeight: 40, justifyContent: 'center' }}

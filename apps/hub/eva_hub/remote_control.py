@@ -254,6 +254,7 @@ class RemoteControlManager:
 
     def mobile_routes(self, nonce: str) -> dict:
         """Sign one complete, account-scoped snapshot. An offline export has an empty nonce."""
+        zerotier = getattr(self.relay_server.config, "zerotier_host", "") if self.relay_server else ""
         with self.db.transaction() as db:
             realms = {self.default_realm: "main"}
             # A paired node can be used by a phone before its first Host is enrolled.
@@ -278,8 +279,11 @@ class RemoteControlManager:
                 if endpoint in origins:
                     raise ValueError("手机线路仅支持互不重复的中继根地址，请检查已启用的线路。")
                 origins.add(endpoint)
+                # The only address of a new Hub is saved as "relay". Phones with the built-in
+                # ZeroTier need to know if that is the ZeroTier address of this server.
+                kind = "zerotier" if route["kind"] == "relay" and urlsplit(endpoint).hostname == zerotier else route["kind"]
                 routes.append({"id": route["id"], "name": route["id"], "realm_id": realm,
-                               "kind": route["kind"], "endpoint": endpoint, "priority": route["priority"],
+                               "kind": kind, "endpoint": endpoint, "priority": route["priority"],
                                "allow_http": route["allow_http"]})
             if not any(r["realm_id"] == "main" for r in routes):
                 raise ValueError("请先启用至少一条主中继线路。")
