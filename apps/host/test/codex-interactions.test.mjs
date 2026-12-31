@@ -894,6 +894,41 @@ test('opening a large chat reads bounded edges once and looks back only for a vi
   assert.equal(bytes, total)
 })
 
+test('a later reply restores the correct original turn across a large gap and separate history pages', async t => {
+  const path = await sessionFile(t, [begun('turn-1')])
+  await truncate(path, 1024 * 1024)
+  await appendFile(path, '\n' + asItem('turn-1').replace(THREAD, SAVED) + '\n')
+  await truncate(path, 8 * 1024 * 1024)
+  await appendFile(path, '\n' + begun('turn-2') + '\n')
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const response = user(envelope('call_1', [0, 'Staging']))
+  const [later] = await index.addTo(SAVED, [{ id: 'turn-2', items: [response] }])
+  assert.deepEqual(later.items, [response])
+  for (const included of [[], [answer(ASKED_TEXT, { id: 'call_1' })], [answer(ASKED_TEXT)]]) {
+    const first = { id: 'turn-1', items: [user('Export'), ...included] }
+    const [original] = await index.addTo(SAVED, [first])
+    assert.deepEqual(original.items.map(item => item.type), ['userMessage', 'agentMessage'])
+    assert.deepEqual(original.items[1].questions, ASKED)
+    assert.equal(original.items[1].requestHandle, undefined)
+  }
+})
+
+test('identical questions keep their ids and file order when the newer answer is read first', async t => {
+  const path = await sessionFile(t, [begun('turn-1')])
+  const item = asItem('turn-1').replace(THREAD, SAVED)
+  await truncate(path, 128 * 1024)
+  await appendFile(path, '\n' + item + '\n' + item.replace('call_1', 'call_2') + '\n')
+  await truncate(path, 8 * 1024 * 1024)
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  await Promise.all(['call_2', 'call_1'].map(id =>
+    index.addTo(SAVED, [{ id: 'turn-2', items: [user(envelope(id, [0, 'Staging']))] }])))
+  const [restored] = await index.addTo(SAVED, [{ id: 'turn-1', items: [] }])
+  assert.deepEqual(restored.items.map(item => item.id), ['call_1', 'call_2'])
+  assert.deepEqual(await index.addTo(SAVED, [restored]), [restored])
+})
+
 test('only native Codex records can add questions, including at the exact tail boundary', async t => {
   const valid = asItem('turn-1')
   const falseItem = asItem('turn-2').replace('"event_msg"', '"response_item"')

@@ -53,7 +53,7 @@ export function askedIn(item: JsonRecord): CodexAskedQuestions | undefined {
  * CodeX does not give all questions back when it reads a turn. Those that are missing are added, each after the last
  * item before it that both have. `said` is what is known of the turn, in its order.
  */
-export function withQuestions(items: readonly JsonRecord[], said: readonly JsonRecord[]): readonly JsonRecord[] {
+export function withQuestions(items: readonly JsonRecord[], said: readonly JsonRecord[], unanchoredAt = 0): readonly JsonRecord[] {
   if (!said.some(item => askedIn(item) !== undefined && !items.some(other => item.id !== undefined && other.id === item.id && askedIn(other)))) return items
   const keys = new Map<JsonRecord, string>()
   let merged = items
@@ -64,7 +64,11 @@ export function withQuestions(items: readonly JsonRecord[], said: readonly JsonR
       end = at + 1
       // Older versions wrote only the text of the message.
       if (questionsIn(item) !== undefined && questionsIn(merged[at]!) === undefined) merged = merged.with(at, { ...merged[at]!, questions: item.questions })
-    } else if (askedIn(item) !== undefined) merged = merged.toSpliced(end++, 0, item)
+    } else if (askedIn(item) !== undefined) {
+      // A reverse lookup can find the question without any preceding anchors.
+      if (!end) end = unanchoredAt
+      merged = merged.toSpliced(end++, 0, item)
+    }
   }
   return merged
 }
@@ -78,6 +82,8 @@ export function messageKey(text: unknown): string {
 function isSame(left: JsonRecord, right: JsonRecord, keys: Map<JsonRecord, string>): boolean {
   if (left.id !== undefined && left.id === right.id) return true
   if (left.type !== right.type) return false
+  if (typeof left.id === 'string' && typeof right.id === 'string' && !NUMBERED.test(left.id)
+    && !NUMBERED.test(right.id) && askedIn(left) && askedIn(right)) return false
   if (typeof right.anchorKey === 'string') {
     let key = keys.get(left)
     if (key === undefined) {

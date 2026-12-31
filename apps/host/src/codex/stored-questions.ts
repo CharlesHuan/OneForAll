@@ -85,13 +85,20 @@ class ChatFile {
   private earliest = 0
   private turnId = ''
   private rest: Buffer | undefined = Buffer.alloc(0)
-  private readonly older = new Map<string, { turnId: string; item: JsonRecord }>()
+  private readonly older = new Map<string, { turnId: string; item: JsonRecord; offset: number; requested: boolean }>()
 
   constructor(readonly home: string, readonly path: string, private readonly threadId: string) {}
 
   read(turns: HistoryTurn[]): Promise<void> {
-    if (this.reading) return this.reading
-    return this.reading = this.readOn(turns).catch(() => this.startAgain('')).finally(() => { this.reading = undefined })
+    // Share the forward scan. Concurrent pages with their own answers
+    // must also get a lookup, including questions cached by the first read.
+    const previous = this.reading
+    if (previous && !turns.some(turn => turn.items.some(item => repliesIn(item)))) return previous
+    const read = previous ? previous.then(() => this.readOn(turns)) : this.readOn(turns)
+    const done = read.catch(() => this.startAgain('')).finally(() => {
+      if (this.reading === done) this.reading = undefined
+    })
+    return this.reading = done
   }
 
   private async readOn(turns: HistoryTurn[]): Promise<void> {
@@ -117,7 +124,7 @@ class ChatFile {
         this.turnId = ''
       }
       if (this.offset < size) await this.forward(file, size)
-      if (this.earliest > 0) await this.recoverMissing(file, turns)
+      if (this.earliest > 0 || this.older.size) await this.recoverMissing(file, turns)
     } finally {
       await file.close()
     }
@@ -149,7 +156,7 @@ class ChatFile {
     if (!missing.size) return
     for (const turn of turns) for (const item of turn.items) if (askedIn(item)) missing.delete(String(item.id))
     for (const items of this.turns.values()) for (const item of items) if (askedIn(item)) missing.delete(String(item.id))
-    for (const id of this.older.keys()) missing.delete(id)
+    for (const [id, entry] of this.older) if (missing.delete(id)) entry.requested = true
     const floor = Math.max(0, this.offset - MAX_LOOKBACK)
     if (!missing.size || this.earliest <= floor) return
     const buffer = Buffer.allocUnsafe(BLOCK + MAX_LINE_BYTES + 1)
@@ -176,8 +183,12 @@ class ChatFile {
             || !/^call_[\w-]{1,240}$/.test(message.id)) continue
           const item = asMessage(message)
           if (!askedIn(item)) continue
-          missing.delete(message.id)
-          if (this.older.size < MAX_TURNS) this.older.set(message.id, { turnId: event.turn_id, item })
+          const requested = missing.delete(message.id)
+          if (requested && this.older.size >= MAX_TURNS) {
+            const spare = [...this.older].find(([, entry]) => !entry.requested)
+            if (spare) this.older.delete(spare[0])
+          }
+          if (this.older.size < MAX_TURNS) this.older.set(message.id, { turnId: event.turn_id, item, offset: base + end, requested })
           this.hasQuestions = true
         }
       }
@@ -187,10 +198,12 @@ class ChatFile {
 
   restore(turn: HistoryTurn): HistoryTurn {
     let items = withQuestions(turn.items, this.turns.get(turn.id) ?? [])
-    for (const [id, entry] of this.older) {
-      if (entry.turnId !== turn.id || items.some(item => item.id === id)) continue
-      const index = items.findIndex(item => repliesIn(item)?.some(reply => reply.itemId === id))
-      if (index >= 0) items = items.toSpliced(index, 0, entry.item)
+    // The answer can start the next turn on another page. Put a missing
+    // question in its own turn, never alongside the new turn's reply.
+    const older = [...this.older.values()].filter(entry => entry.requested && entry.turnId === turn.id)
+    for (const { item } of older.sort((a, b) => a.offset - b.offset)) {
+      const index = items.findIndex(other => repliesIn(other)?.some(reply => reply.itemId === item.id))
+      items = withQuestions(items, [item], index < 0 ? items.length : index)
     }
     return items === turn.items ? turn : { ...turn, items: [...items] }
   }
