@@ -664,7 +664,9 @@ export class CodexRemoteDomain {
           this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
         }
       }
-      return sanitizeCodexThreadReadResult(result)
+      // Some versions return every turn even for a metadata read. Strip large
+      // images before sanitization and leave full history to explicit reads.
+      return sanitizeCodexThreadReadResult(call.params.includeTurns === true ? result : withoutTurns(result))
     }
     if (call.method === 'thread/unsubscribe') {
       const bridge = this.peers.get(connectionId)
@@ -2664,7 +2666,7 @@ function extractThread(result: unknown): Record<string, unknown> | undefined {
   return isRecord(result) && isRecord(result.thread) ? result.thread : undefined
 }
 
-/** Resume and fork ask CodeX for no turns. If it sends them all the same, they are replaced by the empty list that belongs there. */
+/** Keep the empty turns array promised by summary reads, resumes and forks. */
 function withoutTurns(result: unknown): unknown {
   const thread = extractThread(result)
   return Array.isArray(thread?.turns) && thread.turns.length > 0

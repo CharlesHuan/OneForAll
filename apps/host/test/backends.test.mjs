@@ -432,7 +432,7 @@ test('Codex keeps a confirmed selection only for the same thread and live connec
   assert.equal(resumes.at(-1).sandbox, 'workspace-write')
 })
 
-test('Codex threads are resumed and forked without their turns, whatever Codex sends', async t => {
+test('Codex thread summaries, resumes and forks stay small even if Codex sends turns', async t => {
   const picture = 'data:image/png;base64,' + 'A'.repeat(MAX_SECURE_MESSAGE_BYTES)
   const turns = [{ id: 'turn-1', status: 'completed', items: [{ type: 'userMessage', id: 'item-1', content: [{ type: 'image', url: picture }] }] }]
   const thread = { id: 'thread-1', cwd: root, projectId: 'project', name: 'Pictures', status: { type: 'idle' }, turns }
@@ -477,6 +477,11 @@ test('Codex threads are resumed and forked without their turns, whatever Codex s
   assert.deepEqual([changed.thread, changed.approvalPolicy], [metadata, 'on-request'])
   resumed = undefined
   assert.deepEqual((await call('thread/resume')).result, { thread: metadata })
+  for (const options of [{}, { includeTurns: false }]) {
+    const read = await call('thread/read', options)
+    assert.ok(read.bytes < 2048, 'Summary reads must not echo photos or turns')
+    assert.deepEqual(read.result, { thread: metadata })
+  }
   // The check comes first, and a history that was asked for keeps its turns.
   resumed = { ...thread, projectId: 'other', cwd: join(root, '..') }
   assert.equal((await call('thread/resume')).code, 'CODEX_THREAD_NOT_ALLOWED')

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { CodexAppServerError } from '../src/codex/app-server.ts'
+import { reduceLiveTurn } from '../src/codex/live-turn.ts'
 import { PromptReceipts } from '../src/prompt-receipts.ts'
 import { applyCodexTimelineUpdate, codexTimelineCursor, prependCodexTimelinePage } from '../src/vendor/protocol/index.ts'
 import { codexFixture, image, png, text, THREAD, timelinePhone } from './codex-fixture.mjs'
@@ -85,6 +86,22 @@ test('twenty rounds of pictures and texts are forty messages, page by page', asy
   await again.all()
   assert.deepEqual(spoken(again.view), expected)
   assert.equal(new Set(ids(again.view)).size, ids(again.view).length)
+})
+
+test('a completed turn orders missing messages by id while preserving live-only steps', () => {
+  const item = (id, type, text) => ({ id, type, text })
+  const prompt = item('1', 'userMessage', 'Again')
+  const text = item('2', 'agentMessage', 'First')
+  const next = item('3', 'userMessage', 'Again')
+  const final = item('4', 'agentMessage', 'Second')
+  const plan = item('plan', 'turnPlan', 'Write')
+  const live = { id: 't', running: true, turn: {}, items: [{ ...text, createdAt: 1234 }, plan, final] }
+  const end = items => reduceLiveTurn(live, 'turn/completed', { turn: { id: 't', items } }, 9876).items
+  const rows = end([prompt, text, next, final])
+  assert.deepEqual(rows.map(i => i.id), ['1', '2', 'plan', '3', '4'])
+  assert.equal(rows[1].createdAt, 1234)
+  assert.deepEqual(end([]), live.items)
+  assert.deepEqual(end([final]).map(i => i.id), ['2', 'plan', '4'])
 })
 
 test('an answer arrives as added text, and a gap costs only what was missed', async t => {
