@@ -11,7 +11,7 @@ import type {
 import { inSlices, type Steps } from '../event-loop.js'
 import { RpcError } from '../safe-error.js'
 import {
-  addReply, askedIn, askedNow, AskedQuestions, blockingQuestionsItem, withQuestions, type QuestionReply, type QuestionsInChat,
+  addReply, askedIn, askedNow, AskedQuestions, blockingQuestionsItem, repliesIn, withQuestions, type QuestionReply, type QuestionsInChat, type WaitingQuestions,
 } from './asked-questions.js'
 import { isRefused, newestAgain, type HistoryPage, type HistoryPlace } from './history-reader.js'
 import { OPEN, reduceLiveTurn, STORED, storedLiveTurn, withItem, type LiveItem, type LiveTurn } from './live-turn.js'
@@ -106,6 +106,13 @@ export class CodexTimelines {
     return timeline
   }
 
+  /** The questions with this handle, if they still take an answer after everything that was reported until now. */
+  waitingQuestions(handle: string): WaitingQuestions | undefined {
+    const asked = this.questions.get(handle)
+    if (asked !== undefined) this.timelines.get(asked.threadId)?.settleQuestions()
+    return this.questions.get(handle)
+  }
+
   /** What CodeX has reported about something that it is working on. */
   runningItem(threadId: string, itemId: unknown): JsonRecord | undefined {
     return this.timelines.get(threadId)?.runningItem(itemId)
@@ -147,13 +154,14 @@ export class CodexTimelines {
     }
   }
 
-  /** Numbers the messages of a running turn that have been reported since the last time. */
+  /** Numbers the messages of a running turn that have been reported since the last time. Answers to questions have no number. */
   claimPrompts(threadId: string, turnId: string, items: readonly LiveItem[]): void {
-    const messages = items.filter(item => item.type === 'userMessage')
+    const said = items.filter(item => item.type === 'userMessage')
+    const messages = said.filter(item => repliesIn(item) === undefined)
     const numbers = [...this.promptIds(threadId, turnId)]
     if (messages.length <= numbers.length) return
     for (const message of messages.slice(numbers.length)) {
-      const opener = numbers.length === 0
+      const opener = message === said[0]
       const text = messageText(message.content)
       const expected = message[STORED] ? [] : (this.expected.get(threadId) ?? []).filter(prompt => prompt.text === text)
       const claimed = expected.find(prompt => prompt.opener === opener && (prompt.turnId ?? turnId) === turnId)
@@ -196,6 +204,8 @@ export class CodexTimeline {
   private newest?: HistoryPlace
   private createdAt = 0
   private loaded = false
+  /** When the last reading of what is stored has begun. */
+  private readAt = 0
   private readonly cache: TimelineRecordCache = new WeakMap()
   private readonly changed = new Set<Turn>()
   /** Turns that were loaded since the last projection. No phone has them. */
@@ -257,6 +267,7 @@ export class CodexTimeline {
     const asked = live.running && live.begun && item.delivery === 'async' ? askedIn(item) : undefined
     if (asked !== undefined && typeof item.id === 'string') this.owner.questions.ask(this.threadId, turnId, item.id, asked.questions)
     this.touch(turnId, method === 'turn/started' || method === 'turn/completed' || method === 'item/started')
+    if (method === 'turn/completed') this.settleQuestions()
   }
 
   /** The turn is projected again before the next update. */
@@ -293,6 +304,11 @@ export class CodexTimeline {
     }
     show({ ...asked, ...open })
     return (answers = []) => show({ ...asked, answers })
+  }
+
+  /** Questions can be over with a turn. That counts at once, also if no phone has the chat open. */
+  settleQuestions(): void {
+    if (this.owner.questions.in(this.threadId).length > 0) this.project()
   }
 
   /** Something was answered that CodeX has not reported yet. */
@@ -440,6 +456,7 @@ export class CodexTimeline {
     Object.assign(turn, { endedAt, fingerprint: undefined })
     turn.live = { ...turn.live, running: false, turn: { completedAt: endedAt, ...turn.live.turn, status } }
     this.touch(turn.id, true)
+    this.settleQuestions()
     if (this.followers.size > 0) this.refreshInBackground()
   }
 
@@ -550,6 +567,7 @@ export class CodexTimeline {
     const earlier = this.turns
     const known = new Map(earlier.map(turn => [turn.id, turn]))
     this.createdAt = normalizeTime(thread.createdAt)
+    this.readAt = readAt
     const met = read.findIndex(({ id }) => known.has(id))
     const place = met < 0 ? -1 : earlier.indexOf(known.get(read[met]!.id)!)
     // What stands before the part that was read stays, if the chat was loaded there. That part can also reach further back.
@@ -666,7 +684,8 @@ export class CodexTimeline {
 
   /**
    * Says with every question what has been answered, and whether the PC still takes an answer. It does so for what
-   * CodeX has asked since the PC program runs, until the user begins another turn with something else.
+   * CodeX has asked since the PC program runs, until a turn is stopped or fails or the user begins another one with
+   * something else. If nothing runs, an answer begins a new turn, and the question says so.
    * Returns the turns that were projected or whose questions have changed.
    */
   private withAnswers(projected: ReadonlyMap<Turn, readonly CodexTimelineRecord[]>): Map<Turn, readonly CodexTimelineRecord[]> {
@@ -681,25 +700,27 @@ export class CodexTimeline {
     const asked: Array<QuestionsInChat & { turn: Turn; at: number; over?: true }> = []
     for (const turn of this.turns) {
       const isRunning = (projected.has(turn) ? turn.live ?? turn.source! : turn).running
-      for (const { at, itemId, questions, replies, waiting } of dialogIn(turn.id, recordsOf(turn))) {
+      for (const { at, itemId, questions, replies, waiting, isStop } of dialogIn(turn.id, recordsOf(turn))) {
         // Nothing waits in a turn that is over, even if CodeX did not say so.
         if (waiting !== undefined) { if (!isRunning) say(turn, at, { ...waiting, answers: [] }) }
         else if (questions !== undefined) asked.push({ turn, at, turnId: turn.id, itemId, questions, answers: new Map() })
         else if (replies !== undefined) for (const reply of replies) addReply(asked, reply)
-        else for (const entry of asked) if (entry.turn !== turn) entry.over = true
+        else for (const entry of asked) if (isStop || entry.turn !== turn) entry.over = true
       }
     }
     const waiting = new Set(this.owner.questions.in(this.threadId))
+    const startsTurn = this.ownTurnId() === undefined ? { startsTurn: true as const } : {}
     for (const { turn, at, itemId, questions, answers, over } of asked) {
       // CodeX may have given the message another id since it was reported.
       const open = [...waiting].find(entry => entry.turnId === turn.id && (entry.itemId === itemId || JSON.stringify(entry.questions) === JSON.stringify(questions)))
       let isOnItsWay = false
       if (open !== undefined) {
         waiting.delete(open)
-        for (const [id, { answer, turnId }] of open.sent) {
+        for (const [id, { answer, at, turnId }] of open.sent) {
           if (answers.has(id)) continue
           const taker = this.turns.find(other => other.id === turnId)
-          if (taker !== undefined && taker.live?.running !== true) {
+          // A new turn may not be known yet. One that is still not stored later was taken back.
+          if (taker === undefined ? at + this.owner.settleMs <= this.readAt : taker.live?.running !== true) {
             this.owner.questions.lost(open, id)
             continue
           }
@@ -709,7 +730,7 @@ export class CodexTimeline {
       }
       const isOpen = open !== undefined && !over && questions.some(({ id }) => !answers.has(id))
       if (open !== undefined && !isOpen && (over || !isOnItsWay)) this.owner.questions.close(open)
-      say(turn, at, askedNow(questions, answers, isOpen ? open.handle : undefined))
+      say(turn, at, askedNow(questions, answers, isOpen ? { requestHandle: open.handle, ...startsTurn } : undefined))
     }
     return next
   }
@@ -782,10 +803,10 @@ const isRunning = (turn: JsonRecord): boolean => turn.status === 'inProgress' ||
 /** It runs according to CodeX, and was not read from the disk. */
 const isUnwritten = ({ live, adopted }: Turn): boolean => adopted === undefined && live?.running === true
 
-interface Remark { at: number; itemId: string; questions?: readonly CodexQuestion[]; replies?: readonly QuestionReply[]; waiting?: CodexAskedQuestions }
+interface Remark { at: number; itemId: string; questions?: readonly CodexQuestion[]; replies?: readonly QuestionReply[]; waiting?: CodexAskedQuestions; isStop?: true }
 
 const dialogs = new WeakMap<readonly CodexTimelineRecord[], Remark[]>()
-/** The questions and the answers among these records, and the message with which the user has begun the turn if it is none. */
+/** The questions and the answers among these records, the message that has begun the turn if it is no answer, and an end that is not a normal one. */
 function dialogIn(turnId: string, records: readonly CodexTimelineRecord[]): readonly Remark[] {
   let dialog = dialogs.get(records)
   if (dialog === undefined) dialogs.set(records, dialog = records.flatMap(({ event: { type, data } }, at): Remark[] => {
@@ -797,6 +818,7 @@ function dialogIn(turnId: string, records: readonly CodexTimelineRecord[]): read
     }
     if (asked !== undefined) return [{ at, itemId, questions: asked.questions }]
     if (data.replies !== undefined) return [{ at, itemId, replies: data.replies as QuestionReply[] }]
+    if (type === 'turn/end') return record(data.reason).kind === 'completed' ? [] : [{ at, itemId, isStop: true }]
     return type === 'user/message' && data.codexTurnOpener === true ? [{ at, itemId }] : []
   }))
   return dialog

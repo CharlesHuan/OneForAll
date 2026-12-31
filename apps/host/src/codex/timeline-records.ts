@@ -25,7 +25,7 @@ export interface TimelineRecordContext {
   threadId: string
   /** For turns without a time of their own. */
   createdAt: number
-  /** The numbers phones have given to the messages of this turn, in their order. */
+  /** The numbers phones have given to the messages of this turn, in their order. Answers to questions have none. */
   promptIds: readonly (string | undefined)[]
   keep: (id: string, value: unknown, size: number) => void
   /** Records of items that have not changed stay the same objects. */
@@ -45,7 +45,8 @@ export function* timelineRecordSteps(source: TimelineTurn, context: TimelineReco
     ({ type: 'event', event: { type, time, data }, ...(view === undefined ? {} : { view }) })
   let message = 0
   const recordsOf = ({ item, images, opener }: ReturnType<typeof codexTurnItems>[number]): CodexTimelineRecord[] => {
-    const promptId = item.type === 'userMessage' ? context.promptIds[message++] : undefined
+    const replies = repliesIn(item)
+    const promptId = item.type === 'userMessage' && replies === undefined ? context.promptIds[message++] : undefined
     const known = images.length === 0 && !Reflect.get(item, OPEN) ? context.cache?.get(item) : undefined
     if (known !== undefined && known.promptId === promptId) return known.records
     const open = Reflect.get(item, OPEN) === true
@@ -53,10 +54,7 @@ export function* timelineRecordSteps(source: TimelineTurn, context: TimelineReco
     const records = (item.type === TASK_LIST ? taskListEvents(item) : itemEvents(item, 0, 1, promptId, undefined, `codex:${context.threadId}`, images)).flatMap(projected => {
       if (open && projected.type === 'tool/result') return []
       const data = scopedData(record(projected.data), turnId)
-      if (projected.type === 'user/message') {
-        const replies = repliesIn(item)
-        Object.assign(data, { codexTurnId: turnId, codexTurnOpener: opener, ...(replies === undefined ? {} : { replies }) })
-      }
+      if (projected.type === 'user/message') Object.assign(data, { codexTurnId: turnId, codexTurnOpener: opener, ...(replies === undefined ? {} : { replies }) })
       if (projected.type === 'assistant/message') {
         const asked = askedIn(item)
         Object.assign(data, { codexTurnId: turnId, ...(open && source.running ? { streaming: true } : {}), ...(asked === undefined ? {} : { asked }) })

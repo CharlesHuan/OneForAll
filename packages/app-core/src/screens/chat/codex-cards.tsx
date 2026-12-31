@@ -20,6 +20,7 @@ export function CodexApprovalCard({ item, request }: { item: ApprovalActivity; r
   const styles = useThemedStyles(createStyles)
   const answerCodex = useAppStore(state => state.answerCodex)
   const sending = useCodexAnswers(state => state.sending[item.approvalId])
+  const isReady = useIsReady(item.sessionId)
   const labels = strings.codexAsks
   if (item.outcome !== undefined) return <Resolved item={item} request={request} />
   const { decisions, command, requested = [], arguments: given = [] } = request
@@ -28,7 +29,7 @@ export function CodexApprovalCard({ item, request }: { item: ApprovalActivity; r
   const button = (decision: CodexDecision, label: string) => decisions.includes(decision) && <Button
     label={label} variant={decision === 'accept' ? 'inverse' : 'secondary'}
     onPress={() => void answerCodex(item.sessionId, item.approvalId, { decision })}
-    loading={isBeingSent(sending, decision)} disabled={sending !== undefined}
+    loading={sending === decision} disabled={sending !== undefined || !isReady}
   />
   return (
     <View style={styles.permissionCard} accessibilityRole="alert">
@@ -57,8 +58,8 @@ export function CodexApprovalCard({ item, request }: { item: ApprovalActivity; r
   )
 }
 
-const isBeingSent = (sending: CodexAnswer | undefined, decision: CodexDecision): boolean =>
-  sending !== undefined && 'decision' in sending && sending.decision === decision
+/** An answer can only be sent when the PC has said what waits in this chat. */
+const useIsReady = (sessionId: string): boolean => useAppStore(state => state.codexReadySessionId === sessionId)
 
 function titleOf({ kind, grantRoot, tool, server = '' }: CodexApprovalRequest): string {
   const { title } = strings.codexAsks
@@ -122,7 +123,8 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const answerCodex = useAppStore(state => state.answerCodex)
-  const { requestHandle, questions, blocking, server, message } = asked
+  const isReady = useIsReady(item.sessionId)
+  const { requestHandle, questions, blocking, startsTurn, server, message } = asked
   // The question can be over before the user has sent what they have written. It is still shown then.
   const [lastHandle, setLastHandle] = useState(requestHandle)
   if (requestHandle !== undefined && requestHandle !== lastHandle) setLastHandle(requestHandle)
@@ -132,7 +134,7 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
   const labels = strings.codexAsks
   const send = (answer: CodexAnswer) => { if (requestHandle !== undefined) void answerCodex(item.sessionId, requestHandle, answer) }
   const ready = answersOf(asked, draft)
-  const state = requestHandle !== undefined ? timeLeft !== undefined ? labels.waitsFor(timeLeft) : blocking ? labels.waits : labels.goesOn
+  const state = requestHandle !== undefined ? timeLeft !== undefined ? labels.waitsFor(timeLeft) : blocking ? labels.waits : startsTurn ? labels.startsTurn : labels.goesOn
     : item.outcome === 'answered' ? strings.chat.answered : item.outcome === 'cancelled' ? labels.unanswered : labels.readOnly
   return (
     <View style={styles.questionCard} accessibilityRole={requestHandle === undefined ? undefined : 'alert'}>
@@ -146,14 +148,14 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
           <Text selectable style={styles.questionText}>{question.question}</Text>
           {requestHandle !== undefined && answer === undefined
             ? <Answer question={question} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined} />
-            : <Answered question={question} answer={answer} unsent={item.outcome === 'cancelled' && !question.secret ? draftFor(draft, question.id).custom : undefined} />}
+            : <Answered question={question} answer={answer} unsent={answer === undefined && !question.secret ? draftFor(draft, question.id).custom : undefined} />}
         </View>
       })}
       {requestHandle !== undefined && <View style={styles.permissionActions}>
-        <Button label={strings.chat.submitAnswer} variant="inverse" onPress={() => { if (ready !== undefined) send({ answers: ready }) }}
-          loading={sending !== undefined && 'answers' in sending} disabled={ready === undefined || sending !== undefined} />
+        <Button label={startsTurn ? labels.answerAndStart : strings.chat.submitAnswer} variant="inverse" onPress={() => { if (ready !== undefined) send({ answers: ready }) }}
+          loading={sending === 'answers'} disabled={ready === undefined || sending !== undefined || !isReady} />
         {blocking && <Button label={labels.skip} variant="secondary" onPress={() => send({ decision: 'decline' })}
-          loading={isBeingSent(sending, 'decline')} disabled={sending !== undefined} />}
+          loading={sending === 'decline'} disabled={sending !== undefined || !isReady} />}
       </View>}
     </View>
   )

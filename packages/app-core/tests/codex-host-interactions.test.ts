@@ -20,6 +20,7 @@ const MINUTE = 60_000
 const LEAVES = [{ title: 'Which name?', options: ['Atlas', 'Orion'] }, { title: 'Which colour?', options: ['Red', 'Blue'] }, { title: 'Anything else?', options: null }]
 const TARGET = { id: 'where', header: 'Target', question: 'Where to?', isOther: true, isSecret: false, options: [{ label: 'Staging', description: 'A copy' }, { label: 'Production', description: 'The real one' }] }
 const TOKEN = { id: 'token', header: 'Token', question: 'Which token?', isOther: true, isSecret: true, options: null }
+const PERMISSION = { cwd: '/project', reason: null, permissions: { network: null, fileSystem: { read: null, write: ['/srv'] } } }
 const askCommand = (command = 'npm test', more = {}) => app.pc.codex.request(COMMAND, { command, cwd: '/project', availableDecisions: ['accept', 'cancel'], ...more })
 const askQuestions = (...questions: object[]) => app.pc.codex.request(QUESTION, { questions, isBlocking: true, autoResolutionMs: null })
 
@@ -166,9 +167,10 @@ describe('questions that CodeX does not wait for', () => {
 
     app.pc.codex.finish()
     await settle(phone)
-    // The turn is over, and the chat is not busy with the question.
+    // The turn is over, and the chat is not busy with the question. The card says that an answer begins a new turn.
     expect(phone.get().selectedSession?.running).toBe(false)
     expect(open(phone)).toEqual([handle])
+    expect([card!.asked!.startsTurn, questions(phone)[0]!.asked!.startsTurn]).toEqual([undefined, true])
     // What was answered already is not sent again.
     const rest = await fillIn(questions(phone)[0]!, { [first]: { write: 'Vega' }, [third]: { write: 'No' } })
     expect(rest).toEqual([{ id: first, selected: [], custom: 'Vega' }, { id: third, selected: [], custom: 'No' }])
@@ -178,7 +180,99 @@ describe('questions that CodeX does not wait for', () => {
     expect(questions(phone)).toMatchObject([{ outcome: 'answered', asked: { answers: [{ id: first, text: 'Vega' }, { id: second, text: 'Blue' }, { id: third, text: 'No' }] } }])
     // To CodeX the answers are messages of the user, and so they stand in the chat.
     expect(phone.seen()).toEqual(['Deploy the site', '[question: answered]', 'I go on meanwhile',
-      '> Which colour?\n\nBlue', '> Which name?\n\nVega\n\n> Anything else?\n\nNo'])
+      'Which colour?\nBlue', 'Which name?\nVega\n\nAnything else?\nNo'])
+  })
+
+  it.each(['interrupted', 'failed'])('are over when their turn was %s: nothing is sent, and no turn begins', async status => {
+    const phone = await working()
+    app.pc.codex.ask(LEAVES)
+    await settle(phone)
+    const [card] = questions(phone)
+    const handle = card!.asked!.requestHandle!
+    await fillIn(card!, { 0: { choose: ['Atlas'] } })
+    app.pc.codex.finish(status)
+    await settle(phone)
+    expect(open(phone)).toEqual([])
+    expect(questions(phone)).toMatchObject([{ outcome: 'unavailable', asked: { questions: LEAVES.map(({ title }) => ({ question: title })) } }])
+    const messages = sent()
+    expect(await answer(phone, handle, { answers: [{ id: '0', selected: ['Atlas'] }] })).toBe(strings.errors.CODEX_APPROVAL_NOT_FOUND)
+    expect(messages).toEqual([])
+    // Nor for a phone that has not heard of it yet.
+    const { CodexRemoteClient } = await import('@dsh-remote/client-core')
+    const late = new CodexRemoteClient(await app.pc.dial('tablet'), true)
+    for (const more of [{}, { newTurn: true as const }]) {
+      await expect(late.answer({ requestHandle: handle, threadId: 'thread-1', answers: [{ id: '0', selected: ['Atlas'] }], ...more })).rejects.toMatchObject({ code: 'CODEX_APPROVAL_NOT_FOUND' })
+    }
+    expect(app.pc.codex.turns).toHaveLength(1)
+  })
+
+  it('begin no turn if theirs ends while the answer is on its way: the user is asked to decide again', async () => {
+    const phone = await working()
+    app.pc.codex.ask([LEAVES[0]!])
+    await settle(phone)
+    const [card] = questions(phone)
+    const handle = card!.asked!.requestHandle!
+    const ready = (await fillIn(card!, { 0: { write: 'Vega' } }))!
+    const messages = sent()
+    const { before } = app.pc
+    app.pc.before = async (method, params) => { if (method === 'codex.app.respond' && app.pc.codex.last().status === 'inProgress') app.pc.codex.finish(); return before?.(method, params) }
+    expect(await answer(phone, handle, { answers: ready })).toBe(strings.errors.CODEX_TURN_ENDED)
+    expect(app.pc.codex.turns).toHaveLength(1)
+    // The card says now what would happen, and what the user has written is still there.
+    expect(questions(phone)).toMatchObject([{ outcome: undefined, asked: { requestHandle: handle, startsTurn: true } }])
+    expect((await drafts()).drafts[handle]).toEqual(ready)
+    expect(await answer(phone, handle, { answers: ready })).toBeUndefined()
+    expect(messages).toEqual([{ requestHandle: handle, threadId: 'thread-1', answers: ready }, { requestHandle: handle, threadId: 'thread-1', answers: ready, newTurn: true }])
+    expect(received()).toMatchObject({ method: 'turn/start', replies: [{ answer: 'Vega' }] })
+    expect(app.pc.codex.turns).toHaveLength(2)
+  })
+
+  it('leave the message that has begun the turn in its place, also as long as CodeX has not reported it', async () => {
+    const phone = await startApp()
+    await phone.show()
+    const server = app.pc.codex
+    const { steer } = server
+    // Only the notification of this message gets lost.
+    server.steer = input => { server.silent = true; steer(input); server.silent = false }
+    await phone.send('Original')
+    server.steer = steer
+    server.tool({ type: 'agentMessage', id: 'call_step1', delivery: 'async', text: 'Select', questions: [{ title: 'Select', options: ['Excel', 'PDF'] }] })
+    await settle(phone)
+    const prompts = () => phone.rows().flatMap(row => row.kind === 'message' && row.role === 'user' ? [row] : [])
+    const [original] = prompts()
+    expect(await answer(phone, open(phone)[0]!, { answers: [{ id: '0', selected: ['Excel'] }] })).toBeUndefined()
+    expect(phone.seen()).toEqual(['Original', '[question: answered]', 'Select\nExcel'])
+    expect(prompts()).toMatchObject([{ id: original!.id, codexTurnOpener: true, requestRpcId: original!.requestRpcId }, { codexTurnOpener: false }])
+    expect(prompts()[1]!.requestRpcId).toBeUndefined()
+    // Each of them is there once when CodeX has said everything, and after the chat was opened again.
+    server.finish()
+    await settle(phone)
+    for (const _reading of [1, 2]) {
+      expect(phone.seen().sort()).toEqual(['Original', 'Select\nExcel', '[question: answered]'])
+      expect(prompts().find(({ text }) => text === 'Original')!.requestRpcId).toBe(original!.requestRpcId)
+      await phone.show()
+    }
+  })
+
+  it('and what the user has added to the turn that an answer has begun keeps its files, also when the program on the PC has started again', async () => {
+    const phone = await working()
+    app.pc.codex.ask([LEAVES[0]!])
+    app.pc.codex.finish()
+    await settle(phone)
+    await answer(phone, open(phone)[0]!, { answers: [{ id: '0', selected: ['Orion'] }] })
+    const file = { name: 'plan.txt', path: '/project/plan.txt' }
+    const adding = phone.get().sendMessage('More', [], undefined, [file as never])
+    await settle(phone)
+    await adding
+    const added = () => phone.rows().filter(row => row.kind === 'message' && row.text.startsWith('More'))
+    const before = added()
+    expect(before).toMatchObject([{ files: [file], codexTurnOpener: false }])
+    app.pc.codex.finish()
+    await settle(phone)
+    await app.pc.restart()
+    await phone.show()
+    expect(added()).toMatchObject([{ files: [file], codexTurnOpener: false }])
+    expect(phone.seen().slice(0, 3)).toEqual(['Deploy the site', '[question: answered]', 'Which name?\nOrion'])
   })
 
   it('stay with their options when the chat is opened later, on this phone and on a second one', async () => {
@@ -213,7 +307,7 @@ describe('confirmations', () => {
       { kind: 'file-change', changes: [{ path: '/project/a.ts', kind: 'update', movedTo: '/project/b.ts', diff: '-old\n+new' }], decisions: ['accept', 'decline', 'cancel'] }, 'once', { decision: 'accept' }],
     ['a folder', FILE_CHANGE, { reason: 'Write there?', grantRoot: '/other', itemId: 'unknown' },
       { kind: 'file-change', grantRoot: '/other', reason: 'Write there?', decisions: ['accept', 'decline', 'cancel'] }, 'conversation', { decision: 'accept' }],
-    ['permissions', PERMISSIONS, { cwd: '/project', reason: null, permissions: { network: null, fileSystem: { read: null, write: ['/srv'] } } },
+    ['permissions', PERMISSIONS, PERMISSION,
       { kind: 'permissions', cwd: '/project', requested: [{ access: 'write', path: '/srv' }], decisions: ['accept', 'decline'] }, 'turn', { permissions: { fileSystem: { read: null, write: ['/srv'] } }, scope: 'turn' }],
     ['a tool', FORM, { itemId: undefined, serverName: 'tickets', mode: 'form', message: 'Close it?', requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'close', tool_params: { id: 7 } } },
       { kind: 'tool', server: 'tickets', tool: 'close', message: 'Close it?', arguments: [{ name: 'id', value: '7' }], decisions: ['accept', 'decline', 'cancel'] }, 'once', { action: 'accept', content: null, _meta: null }],
@@ -260,20 +354,54 @@ describe('confirmations', () => {
 })
 
 describe('an answer only ever reaches the request that the user has seen', () => {
-  it('while another chat is open', async () => {
+  const STAGING: CodexAnswer = { answers: [{ id: 'where', selected: ['Staging'] }] }
+  it.each<[string, () => unknown, CodexAnswer]>([
+    ['a question that CodeX waits for', () => askQuestions(TARGET), STAGING],
+    ['a question that it does not wait for', () => app.pc.codex.ask([LEAVES[0]!]), { answers: [{ id: '0', selected: ['Atlas'] }] }],
+    ['permissions', () => app.pc.codex.request(PERMISSIONS, PERMISSION), { decision: 'accept' }],
+    ['files', () => app.pc.codex.request(FILE_CHANGE, { reason: 'Write there?', grantRoot: '/other' }), { decision: 'accept' }],
+    ['a command', () => askCommand(), { decision: 'accept' }],
+  ])('%s: a button from a chat that the user has left does nothing, and back there the request is answered once', async (_name, ask, given) => {
+    const phone = await working()
+    ask()
+    await settle(phone)
+    const [handle] = open(phone)
+    const messages = sent()
+    const tap = () => answer(phone, handle!, given)
+    await phone.open('thread-2')
+    expect(phone.get().codexReadySessionId).toBe('codex:thread-2')
+    expect(await tap()).toBe(strings.runtime.openSessionFirst)
+    expect(await answer(phone, handle!, given, 'codex:thread-2')).toBe(strings.errors.CODEX_APPROVAL_NOT_FOUND)
+    expect((await drafts()).sending).toEqual({})
+    // Nor while the chat is opened again and the PC has not said yet what waits there.
+    const opening = phone.open()
+    expect(phone.get().codexReadySessionId).toBeUndefined()
+    await phone.get().answerCodex(SESSION, handle!, given)
+    expect(phone.get().error).toBe(strings.runtime.openSessionFirst)
+    await settle(phone)
+    await opening
+    expect(messages).toEqual([])
+    expect(open(phone)).toEqual([handle])
+    expect(await tap()).toBeUndefined()
+    // The PC compares the chat as well.
+    expect(messages).toEqual([{ requestHandle: handle, threadId: 'thread-1', ...given }])
+    expect(open(phone)).toEqual([])
+    expect(app.pc.codex.calls.filter(({ method }) => ['respond', 'turn/steer'].includes(method))).toHaveLength(1)
+  })
+
+  it('and none is sent as long as the connection is broken', async () => {
     const phone = await working()
     const request = askCommand()
     await settle(phone)
     const [handle] = open(phone)
-    await phone.open('thread-2')
-    await settle(phone)
     const messages = sent()
-    expect(await answer(phone, handle!, { decision: 'accept' }, 'codex:thread-2')).toBe(strings.errors.CODEX_APPROVAL_NOT_FOUND)
+    await app.pc.disconnect()
+    await settle(phone)
+    expect(await answer(phone, handle!, { decision: 'accept' })).toBe(strings.runtime.openSessionFirst)
     expect(messages).toEqual([])
-    expect(await answer(phone, handle!, { decision: 'cancel' })).toBeUndefined()
-    // The PC compares the chat as well.
-    expect(messages).toEqual([{ requestHandle: handle, threadId: 'thread-1', decision: 'cancel' }])
-    expect(request.answers).toEqual([{ decision: 'cancel' }])
+    await phone.show()
+    expect(await answer(phone, handle!, { decision: 'accept' })).toBeUndefined()
+    expect(request.answers).toEqual([{ decision: 'accept' }])
   })
 
   it('and not another one for the same command', async () => {
@@ -593,22 +721,78 @@ describe('when the connection breaks', () => {
     expect(questions(phone)).toMatchObject([{ outcome: 'answered', asked: { answers: [{ id: 'where', text: 'Both' }] } }])
   })
 
-  it('what the user has filled in stays, also when the PC could not take it', async () => {
+  it('what the user has filled in stays if it did not arrive. Only what is secret has to be written again after another chat', async () => {
     const phone = await working()
     const request = askQuestions(TARGET, TOKEN)
     await settle(phone)
     const [card] = questions(phone)
     const handle = card!.asked!.requestHandle!
     const ready = (await fillIn(card!, { where: { choose: ['Staging'] }, token: { write: 'open sesame' } }))!
-    const { respond } = app.pc.codex.app
-    app.pc.codex.app.respond = async () => { throw Object.assign(new Error('CodeX is not there'), { code: 'CODEX_UNAVAILABLE' }) }
+    app.pc.before = async method => method === 'codex.app.respond' ? 'CONNECTION_CLOSED' : undefined
     expect(await answer(phone, handle, { answers: ready })).toBeDefined()
-    expect(request.answers).toEqual([])
-    app.pc.codex.app.respond = respond
+    app.pc.before = undefined
+    await app.pc.disconnect()
+    await settle(phone)
+    await phone.show()
+    expect((await drafts()).drafts[handle]).toEqual([ready[0], { ...ready[1], secret: true }])
     await phone.open('thread-2')
     await settle(phone)
     await phone.show()
-    expect((await drafts()).drafts[handle]).toEqual(ready)
+    expect((await drafts()).drafts[handle]).toEqual([ready[0]])
+    expect(await answer(phone, handle, { answers: ready })).toBeUndefined()
+    expect(request.answers).toEqual([{ answers: { where: { answers: ['Staging'] }, token: { answers: ['user_note: open sesame'] } } }])
+    expect(await drafts()).toEqual({ drafts: {}, sending: {} })
+  })
+
+  it('what the PC could not hand on to CodeX is not shown as an answer', async () => {
+    const phone = await working()
+    const request = askQuestions(TARGET, TOKEN)
+    await settle(phone)
+    const [card] = questions(phone)
+    const handle = card!.asked!.requestHandle!
+    const ready = (await fillIn(card!, { where: { write: 'Nowhere' }, token: { write: 'open sesame' } }))!
+    app.pc.codex.app.respond = async () => { throw Object.assign(new Error('CodeX is not there'), { code: 'CODEX_UNAVAILABLE' }) }
+    expect(await answer(phone, handle, { answers: ready })).toBeDefined()
+    expect(request.answers).toEqual([])
+    // The card shows what was not sent, but not the secret.
+    expect((await drafts()).drafts[handle]).toEqual([ready[0]])
+  })
+})
+
+describe('what is secret', () => {
+  it.each<[string, object, (phone: Phone, id: number) => unknown]>([
+    ['CodeX takes the question back', {}, (_phone, id) => app.pc.codex.emit('serverRequest/resolved', { requestId: id })],
+    ['the turn is stopped', {}, () => app.pc.codex.finish('interrupted')],
+    ['its time is over', { isBlocking: false, autoResolutionMs: 8_000 }, () => vi.advanceTimersByTimeAsync(8_100)],
+    ['its time is over and there is no connection', { isBlocking: false, autoResolutionMs: 8_000 }, async () => { await app.pc.disconnect(); await vi.advanceTimersByTimeAsync(8_100) }],
+    ['the user opens another chat', {}, phone => { void phone.open('thread-2') }],
+    ['the user leaves the computer', {}, phone => phone.get().disconnect()],
+  ])('is forgotten at once when %s, and nothing else is', async (_name, more, end) => {
+    const phone = await working()
+    const { id } = app.pc.codex.request(QUESTION, { questions: [TARGET, TOKEN], isBlocking: true, autoResolutionMs: null, ...more })
+    await settle(phone)
+    const [card] = questions(phone)
+    const handle = card!.asked!.requestHandle!
+    await fillIn(card!, { where: { write: 'Nowhere' }, token: { write: 'open sesame' } })
+    const { useCodexAnswers } = await import('../src/state/codex-answers')
+    expect(JSON.stringify(useCodexAnswers.getState())).toContain('open sesame')
+    await end(phone, id)
+    await vi.advanceTimersByTimeAsync(120)
+    expect(useCodexAnswers.getState().drafts).toEqual({ [handle]: [{ id: 'where', selected: [], custom: 'Nowhere' }] })
+  })
+
+  it('is nowhere but in its card while it is on its way, and nowhere afterwards', async () => {
+    const phone = await working()
+    askQuestions(TOKEN)
+    await settle(phone)
+    const [card] = questions(phone)
+    const ready = (await fillIn(card!, { token: { write: 'open sesame' } }))!
+    let whileSending = ''
+    app.pc.before = async method => { if (method === 'codex.app.respond') whileSending = JSON.stringify([phone.get().messages, (await drafts()).sending]); return undefined }
+    expect(await answer(phone, card!.asked!.requestHandle!, { answers: ready })).toBeUndefined()
+    expect(whileSending).toContain('"answers"')
+    expect(whileSending).not.toContain('open sesame')
+    expect(await drafts()).toEqual({ drafts: {}, sending: {} })
   })
 })
 

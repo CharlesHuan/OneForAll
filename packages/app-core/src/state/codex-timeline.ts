@@ -145,7 +145,7 @@ export class CodexChat {
   rows(shown: ChatItem[], pending: readonly PendingPrompt[] = []): ChatItem[] {
     if (this.view === undefined) return shown
     const stored = this.stored()
-    const same = samePrompts(shown, stored)
+    const same = samePrompts(shown, stored, this.view.turns)
     const own = this.ownRows(shown, pending)
     this.anchorRows(shown, own)
     const places = new Map<number, ChatItem[]>()
@@ -293,7 +293,7 @@ const haveSameText = (left: ChatMessage, right: ChatMessage): boolean => capText
  * The PC can forget both when its program starts again. The same words can stand in several prompts of a turn, so then all
  * of them are compared in their order, one with one. Without certainty a prompt has no row: no files are better than wrong ones.
  */
-function samePrompts(shown: readonly ChatItem[], stored: readonly ChatItem[]): Map<string, ChatMessage> {
+function samePrompts(shown: readonly ChatItem[], stored: readonly ChatItem[], turns: readonly CodexTimelineTurn[]): Map<string, ChatMessage> {
   const before = shown.filter(isPrompt)
   const now = stored.filter(isPrompt)
   const known = new Map(before.flatMap(row => [[row.id, row], [row.requestRpcId, row]] as const))
@@ -305,8 +305,8 @@ function samePrompts(shown: readonly ChatItem[], stored: readonly ChatItem[]): M
   const found = new Set(same.values())
   for (const turn of new Set(before.filter(row => !found.has(row)).map(turnOf))) {
     const prompts = now.filter(({ codexTurnId }) => codexTurnId === turn)
-    // Where the beginning is not loaded, a prompt that was shown can be missing.
-    if (prompts[0]?.codexTurnOpener !== true) continue
+    // Where the beginning is not loaded, a prompt that was shown can be missing. An answer never counts as the beginning.
+    if (prompts[0]?.codexTurnOpener !== true && turns.find(({ turnId }) => turnId === turn)?.from !== 0) continue
     const rows = before.filter(row => turnOf(row) === turn)
     // If the PC still knows one of them, it will also know those of this phone that it has not shown yet.
     const remembers = rows.some(row => found.has(row))

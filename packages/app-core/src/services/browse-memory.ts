@@ -152,7 +152,7 @@ export function sanitizeCachedMessage(item: ChatItem): ChatItem {
   }
   // Nothing that is read back takes an answer. The PC says again which questions still wait for one.
   if (item.kind === 'question' && item.asked !== undefined) {
-    const { requestHandle: _handle, endsAt: _end, ...asked } = item.asked
+    const { requestHandle: _handle, endsAt: _end, startsTurn: _next, ...asked } = item.asked
     return { ...item, asked, frameRpcId: undefined, outcome: item.outcome ?? 'unavailable' }
   }
   return { ...item }

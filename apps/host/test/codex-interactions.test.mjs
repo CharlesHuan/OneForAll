@@ -1,12 +1,14 @@
 // What CodeX asks the user: confirmations, questions that stop it and questions that do not. The requests have the
 // form in which CodeX 0.177.4 and 0.180.0 send them.
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { CodexAppServerError } from '../src/codex/app-server.ts'
+import { PromptReceipts } from '../src/prompt-receipts.ts'
 import { codexFixture, text, THREAD, timelinePhone } from './codex-fixture.mjs'
 
 const COMMAND = 'item/commandExecution/requestApproval'
@@ -606,7 +608,7 @@ test('questions that do not stop CodeX are answered in the running turn, each wh
   const answers = [{ id: '0', text: 'Staging' }, { id: '1', text: 'Friday' }]
   assert.deepEqual(asked(phone), [{ questions: SHOWN, answers }])
   await assert.rejects(respond(phone, requestHandle, { answers: [written('1', 'Monday')] }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
-  assert.deepEqual(spoken(phone).slice(-2), ['> Which environment?\n\nStaging', '> Which deadline?\n\nFriday'])
+  assert.deepEqual(spoken(phone).slice(-2), ['Which environment?\nStaging', 'Which deadline?\nFriday'])
   codex.finish()
   // The chat says the same after a restart of the phone and of the PC, and nothing is asked again.
   const pc = await codexFixture({ turns: codex.turns })
@@ -619,28 +621,148 @@ test('questions that do not stop CodeX are answered in the running turn, each wh
   }
 })
 
-test('after the turn, the answer to a question begins the next one', async t => {
+/** What happens just before CodeX gets a call. */
+function before(codex, wanted, happens) {
+  const { call } = codex.app
+  codex.app.call = async (method, params) => {
+    if (method === wanted) {
+      codex.app.call = call
+      happens()
+    }
+    return call.call(codex.app, method, params)
+  }
+}
+
+test('after the turn, the answer to a question begins the next one, but only if the user knows that', async t => {
   const { codex, phone } = await working(t)
   const itemId = codex.ask(ASKED)
+  await phone.take()
+  const [{ requestHandle }] = asked(phone)
+  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle }])
   codex.finish()
   await phone.take()
-  await respond(phone, asked(phone)[0].requestHandle, { answers: [chosen('0', 'Staging'), written('1', 'Friday\nor later')] })
+  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
+  const answers = [chosen('0', 'Staging'), written('1', 'Friday\nor later')]
+  await assert.rejects(respond(phone, requestHandle, { answers }), { code: 'CODEX_TURN_ENDED' })
+  assert.deepEqual([sent(codex, 'turn/steer'), sent(codex, 'turn/start')], [[], ['Deploy the site']])
+  for (const newTurn of [true, true, undefined]) await respond(phone, requestHandle, { answers, newTurn })
   await phone.take()
   assert.deepEqual([sent(codex, 'turn/steer'), sent(codex, 'turn/start')], [[], ['Deploy the site', envelope(itemId, [0, 'Staging'], [1, 'Friday\nor later'])]])
   assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }, { id: '1', text: 'Friday\nor later' }] }])
   assert.equal(phone.view.turns.length, 2)
-  // The same if the turn ends while the answer is on its way.
+  // The turn ends while the answer is on its way. Nobody has told the user what would happen then.
   codex.ask(ASKED)
   await phone.take()
-  const call = codex.app.call
-  codex.app.call = async (method, params) => {
-    if (method === 'turn/steer') codex.finish()
-    return call.call(codex.app, method, params)
-  }
-  await respond(phone, asked(phone)[1].requestHandle, { answers: [chosen('0', 'Production')] })
+  const [, { requestHandle: second }] = asked(phone)
+  before(codex, 'turn/steer', () => codex.finish())
+  await assert.rejects(respond(phone, second, { answers: [chosen('0', 'Production')] }), { code: 'CODEX_TURN_ENDED' })
   await phone.take()
-  assert.equal(phone.view.turns.length, 3)
-  assert.deepEqual(asked(phone)[1].answers, [{ id: '0', text: 'Production' }])
+  assert.equal(sent(codex, 'turn/start').length, 2)
+  assert.deepEqual(asked(phone)[1], { questions: SHOWN, requestHandle: second, startsTurn: true })
+  // The user has agreed, but CodeX works again for another answer: then this one goes there.
+  await respond(phone, second, { answers: [chosen('0', 'Production')], newTurn: true })
+  await phone.take()
+  assert.deepEqual(asked(phone)[1], { questions: SHOWN, requestHandle: second, answers: [{ id: '0', text: 'Production' }] })
+  await respond(phone, second, { answers: [written('1', 'Monday')], newTurn: true })
+  assert.ok(sent(codex, 'turn/steer').at(-1).includes('"answer":"Monday"'))
+  assert.equal(sent(codex, 'turn/start').length, 3)
+})
+
+for (const [name, stop] of [
+  ['it was stopped', codex => codex.finish('interrupted')],
+  ['it has failed', codex => codex.finish('failed', { message: 'Usage limit' })],
+  ['CodeX has closed the chat', codex => codex.emit('thread/closed', {})],
+  ['only the disk says that it was stopped', async (codex, phone, waiting) => {
+    codex.silent = true
+    codex.finish('interrupted')
+    codex.silent = false
+    await phone.call('dsh/timeline', {})
+    while (waiting.size > 0) await setImmediate()
+  }],
+]) {
+  test(`what CodeX has asked until then is over with a turn if ${name}`, { timeout: 20_000 }, async t => {
+    const { waiting, attention } = waitingList()
+    const { codex, phone } = await working(t, { attention })
+    codex.domain.timelines.settleMs = 0
+    // One question of a turn that has ended as usual, and one of the turn that does not.
+    codex.ask(ASKED)
+    codex.finish()
+    await phone.take()
+    await respond(phone, asked(phone)[0].requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true })
+    codex.ask(ASKED)
+    await phone.take()
+    const open = asked(phone).map(({ requestHandle }) => requestHandle)
+    assert.equal(new Set(open).size, 2)
+    assert.equal(waiting.size, 2)
+    await stop(codex, phone, waiting)
+    // At once, before a phone looks at the chat.
+    assert.equal(waiting.size, 0)
+    for (const handle of open) for (const newTurn of [undefined, true]) {
+      await assert.rejects(respond(phone, handle, { answers: [written('1', 'Friday')], newTurn }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+    }
+    await phone.take()
+    assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }] }, { questions: SHOWN }])
+    assert.deepEqual([sent(codex, 'turn/steer').length, sent(codex, 'turn/start').length], [0, 2])
+  })
+}
+
+test('a question that is over before CodeX gets the answer never begins a turn', async t => {
+  const { codex, phone } = await working(t)
+  const answers = [chosen('0', 'Staging')]
+  // The turn is stopped while the answer is on its way.
+  for (const newTurn of [undefined, true]) {
+    codex.ask(ASKED)
+    await phone.take()
+    before(codex, 'turn/steer', () => codex.finish('interrupted'))
+    await assert.rejects(respond(phone, asked(phone).at(-1).requestHandle, { answers, newTurn }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+    codex.begin([text('Once more')])
+  }
+  // The user has gone on with something else.
+  codex.ask(ASKED)
+  codex.finish()
+  await phone.take()
+  before(codex, 'thread/resume', () => codex.turn([text('Something else')], 'Yes.'))
+  await assert.rejects(respond(phone, asked(phone).at(-1).requestHandle, { answers, newTurn: true }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+  assert.deepEqual(sent(codex, 'turn/start'), ['Deploy the site'])
+  await phone.take()
+  assert.deepEqual(asked(phone), [{ questions: SHOWN }, { questions: SHOWN }, { questions: SHOWN }])
+})
+
+test('an answer never takes the place of the message that has begun the turn, or its number', async t => {
+  const codex = await codexFixture()
+  t.after(() => codex.close())
+  const phone = newPhone(codex)
+  const folder = await mkdtemp(join(tmpdir(), 'ofa-questions-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  phone.peer.receipts = new PromptReceipts(folder).forPeer('phone')
+  await phone.open()
+  await phone.call('thread/resume', {})
+  /** The messages of the user: the text, the number that the phone has given it, and whether it has begun the turn. */
+  const prompts = () => phone.view.turns.at(-1).records.flatMap(({ event: { type, data } }) =>
+    type === 'user/message' ? [[data.content[0].text, data.source.rpcId, data.codexTurnOpener]] : [])
+  const [first, second] = [randomUUID(), randomUUID()]
+  const { steer } = codex
+  // CodeX does not report the message that has begun the turn.
+  codex.steer = input => { codex.silent = true; steer(input); codex.silent = false }
+  await phone.call('turn/start', { input: [text('Deploy the site')], clientPromptId: first })
+  codex.steer = steer
+  codex.ask([ASKED[0]])
+  await phone.take()
+  await respond(phone, asked(phone)[0].requestHandle, { answers: [chosen('0', 'Staging')] })
+  await phone.take()
+  assert.deepEqual(prompts(), [['Which environment?\nStaging', undefined, false]])
+  codex.finish()
+  await phone.take()
+  assert.deepEqual(prompts().filter(([, id]) => id !== undefined).map(([words, id]) => [words, id]), [['Deploy the site', first]])
+  // Nor is what the user adds taken for the beginning if an answer has begun the turn.
+  codex.begin([text('Go on')])
+  codex.ask([ASKED[0]])
+  codex.finish()
+  await phone.take()
+  await respond(phone, asked(phone)[1].requestHandle, { answers: [chosen('0', 'Production')], newTurn: true })
+  await phone.call('turn/steer', { expectedTurnId: codex.last().id, input: [text('And tell me')], clientPromptId: second })
+  await phone.take()
+  assert.deepEqual(prompts(), [['Which environment?\nProduction', undefined, false], ['And tell me', second, false]])
 })
 
 test('an answer that CodeX did not take can be given again', async t => {
@@ -678,10 +800,10 @@ test('an answer that may have arrived is not sent again by itself', async t => {
     codex.finish()
     throw new CodexAppServerError('CODEX_REQUEST_TIMEOUT', 'No answer.')
   }
-  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] }), { code: 'CODEX_REQUEST_TIMEOUT' })
+  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true }), { code: 'CODEX_REQUEST_TIMEOUT' })
   assert.deepEqual(sent(codex, 'turn/start'), ['Deploy the site'])
   await phone.take()
-  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle }])
+  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
 })
 
 test('an answer that is lost with its turn leaves the question open', async t => {
@@ -689,20 +811,49 @@ test('an answer that is lost with its turn leaves the question open', async t =>
   codex.ask(ASKED)
   await phone.take()
   const [{ requestHandle }] = asked(phone)
-  // CodeX has accepted the answer, but the turn is stopped before it gets to it.
+  // CodeX has accepted the answer, but the turn ends before it gets to it.
   const steer = codex.steer
   codex.steer = () => {}
   await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] })
   codex.steer = steer
   await phone.take()
   assert.deepEqual(asked(phone)[0].answers, [{ id: '0', text: 'Staging' }])
-  codex.finish('interrupted')
+  codex.finish()
   await phone.take()
-  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle }])
-  await respond(phone, requestHandle, { answers: [chosen('0', 'Production')] })
+  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
+  // The same answer is not taken for a repetition.
+  for (const _attempt of [1, 2]) await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true })
   await phone.take()
-  assert.deepEqual(asked(phone)[0].answers, [{ id: '0', text: 'Production' }])
+  assert.deepEqual(asked(phone)[0].answers, [{ id: '0', text: 'Staging' }])
+  assert.deepEqual([sent(codex, 'turn/steer').length, sent(codex, 'turn/start').length], [1, 2])
 })
+
+for (const [name, forget] of [
+  ['while somebody reads the chat', () => {}],
+  ['while the PC does not have the chat', codex => codex.domain.timelines.timelines.clear()],
+]) {
+  test(`an answer is gone when another client takes its turn back ${name}`, async t => {
+    const { codex, phone } = await working(t)
+    codex.domain.timelines.settleMs = 0
+    const itemId = codex.ask(ASKED)
+    codex.finish()
+    await phone.take()
+    const [{ requestHandle }] = asked(phone)
+    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true })
+    codex.finish()
+    await phone.take()
+    assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }], requestHandle, startsTurn: true }])
+    codex.turns.pop()
+    await phone.close()
+    forget(codex)
+    await phone.open()
+    assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
+    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging'), written('1', 'Friday')], newTurn: true })
+    await phone.take()
+    assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }, { id: '1', text: 'Friday' }] }])
+    assert.equal(sent(codex, 'turn/start').at(-1), envelope(itemId, [0, 'Staging'], [1, 'Friday']))
+  })
+}
 
 test('a question is over when the user goes on with something else, and in every history', async t => {
   const { codex, phone } = await working(t)
@@ -711,7 +862,11 @@ test('a question is over when the user goes on with something else, and in every
   await phone.take()
   const [{ requestHandle }] = asked(phone)
   assert.notEqual(requestHandle, undefined)
-  codex.turn([text('Something else')], 'Yes.')
+  // The answer would get into the turn of something else if it counted what the phone has seen last.
+  codex.begin([text('Something else')])
+  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+  assert.deepEqual(sent(codex, 'turn/steer'), [])
+  codex.finish()
   await phone.take()
   assert.deepEqual(asked(phone), [{ questions: SHOWN }])
   await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
@@ -748,14 +903,14 @@ test('the list of what waits has every question until it is answered or over', a
   // CodeX closes a chat that nobody looks at. The question can still be answered.
   codex.emit('thread/closed', {})
   assert.deepEqual(await listed(), [['waiting_question', 'Which environment?']])
-  await respond(phone, open.requestHandle, { answers: [written('1', 'Friday')] })
+  await respond(phone, open.requestHandle, { answers: [written('1', 'Friday')], newTurn: true })
   assert.deepEqual(await listed(), [])
   codex.ask(ASKED)
   codex.finish()
   assert.equal((await listed()).length, 1)
   codex.turn([text('Something else')], 'Yes.')
   assert.deepEqual(await listed(), [])
-  // CodeX has accepted the answers, but the turn is stopped before it gets to them.
+  // CodeX has accepted the answers, but the turn ends before it gets to them.
   codex.begin([text('Once more')])
   codex.ask(ASKED)
   await phone.take()
@@ -764,7 +919,7 @@ test('the list of what waits has every question until it is answered or over', a
   await respond(phone, asked(phone).at(-1).requestHandle, { answers: [chosen('0', 'Staging'), written('1', 'Friday')] })
   codex.steer = steer
   assert.deepEqual(await listed(), [])
-  codex.finish('interrupted')
+  codex.finish()
   assert.equal((await listed()).length, 1)
   // The last turn is taken back, and its question with it.
   codex.begin([text('Once more')])
@@ -839,7 +994,7 @@ for (const [name, write, given] of [
     ])
     assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }, { id: '1', text: 'Friday' }] }])
     assert.deepEqual(spoken(phone), [
-      'Deploy the site', 'I look at the settings.', ASKED_TEXT, 'I go on meanwhile.', '> Which environment?\n\nStaging\n\n> Which deadline?\n\nFriday', 'Staging, by Friday.',
+      'Deploy the site', 'I look at the settings.', ASKED_TEXT, 'I go on meanwhile.', 'Which environment?\nStaging\n\nWhich deadline?\nFriday', 'Staging, by Friday.',
     ])
     // Phones without a timeline read the same.
     const records = (await phone.call('dsh/sessionHistory')).records.filter(({ event }) => event.type.endsWith('/message'))
@@ -932,10 +1087,10 @@ for (const withFile of [false, true]) {
     for (const _reading of [1, 2]) {
       await phone.call('dsh/timeline', {})
       await phone.take()
-      assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle }])
+      assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
       assert.deepEqual(spoken(phone), ['Deploy the site', 'I look at the settings.', ASKED_TEXT, 'I go on meanwhile.'])
     }
-    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] })
+    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true })
     await phone.take()
     assert.deepEqual(asked(phone)[0].answers, [{ id: '0', text: 'Staging' }])
   })

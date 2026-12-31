@@ -953,6 +953,8 @@ export type CodexAppRespondParams = {
   requestHandle: string
   /** Only for a Host with the interactions capability: the chat in which the user has seen the request. */
   threadId?: string
+  /** The user was told that this answer begins a new turn. Without it the Host never begins one for an answer. */
+  newTurn?: true
 } & ({ decision: CodexDecision } | { answers: readonly CodexQuestionAnswer[] })
 
 export interface CodexAppStreamOpenParams {

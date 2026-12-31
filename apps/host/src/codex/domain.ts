@@ -45,7 +45,7 @@ import {
 import { earlierPictures, type CodexPicture } from './codex-image-codec.js'
 import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
-import { answerMessage, type WaitingQuestions } from './asked-questions.js'
+import { answerMessage, openQuestions, type WaitingQuestions } from './asked-questions.js'
 import { CodexHistoryReader, isHistoryReadRecoverable, type HistoryAccess, type HistoryPlace, type HistoryTurn } from './history-reader.js'
 import { CONTENT_DETAIL_PREFIX } from './history-preview.js'
 import { needsInteractions, parseInteractionResponse, readInteraction, type Interaction, type InteractionResponse } from './interactions.js'
@@ -800,11 +800,13 @@ export class CodexRemoteDomain {
     }
     const params = parseInteractionResponse(input)
     const answer = this.answerKey(connectionId, params)
+    const asked = this.timelines.waitingQuestions(params.requestHandle)
     // A phone that names the chat can send an answer again. For an older one the request is over.
-    if (params.threadId !== undefined && this.takenAnswers.has(answer)) return { resolved: true }
+    // CodeX needs an answer again that was lost with its turn.
+    const isMissing = asked !== undefined && openQuestions(asked).some(({ id }) => params.answers?.some(given => given.id === id))
+    if (params.threadId !== undefined && !isMissing && this.takenAnswers.has(answer)) return { resolved: true }
     // The user has seen the request in another chat. The phone has mixed something up.
     const isMeant = (request: { threadId: string }) => (params.threadId ?? request.threadId) === request.threadId
-    const asked = this.timelines.questions.get(params.requestHandle)
     if (asked !== undefined && isMeant(asked)) return this.answerQuestions(connectionId, asked, params, answer)
     const approval = this.approvals.get(params.requestHandle)
     if (approval === undefined || !isMeant(approval)) {
@@ -860,7 +862,7 @@ export class CodexRemoteDomain {
     }
     const { text, answered } = answerMessage(asked, response)
     const send = async (): Promise<{ resolved: true }> => {
-      const turnId = await this.sendAnswer(connectionId, asked.threadId, text)
+      const turnId = await this.sendAnswer(connectionId, asked, text, response.newTurn === true)
       this.rememberAnswer(answer)
       this.timelines.questions.accepted(asked, answered, turnId)
       this.timelines.get(asked.threadId).questionsChanged()
@@ -873,10 +875,13 @@ export class CodexRemoteDomain {
 
   /**
    * CodeX takes the answer to a question that has not stopped it like any other message of this phone, with the same
-   * checks: in the running turn, or as the beginning of the next one. Returns the turn.
+   * checks: in the running turn, or as the beginning of the next one if the user knows that. Returns the turn.
    */
-  private async sendAnswer(connectionId: string, threadId: string, text: string): Promise<string | undefined> {
+  private async sendAnswer(connectionId: string, { handle, threadId }: WaitingQuestions, text: string, mayStartTurn: boolean): Promise<string | undefined> {
     const input = [{ type: 'text', text }]
+    const checkWaiting = () => {
+      if (this.timelines.waitingQuestions(handle) === undefined) throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The question is over.')
+    }
     const runningTurnId = () => this.timelines.get(threadId).ownTurnId()
     const turnId = runningTurnId()
     if (turnId !== undefined) {
@@ -886,14 +891,17 @@ export class CodexRemoteDomain {
       } catch (error) {
         // The turn can end while the user answers. After a timeout CodeX may have the answer.
         if (runningTurnId() === turnId || errorCode(error) === 'CODEX_REQUEST_TIMEOUT') throw error
+        checkWaiting()
       }
     }
+    if (!mayStartTurn) throw new RpcError('CODEX_TURN_ENDED', 'The turn has ended. The answer was not sent, because it would begin a new one.')
     await this.call(connectionId, { method: 'thread/resume', params: { threadId } })
+    checkWaiting()
     return extractTurnId(await this.call(connectionId, { method: 'turn/start', params: { threadId, input } }))
   }
 
-  /** Without the answer itself: it can be a secret. */
-  private answerKey(connectionId: string, response: InteractionResponse): string {
+  /** Without the answer itself: it can be a secret. The same answer can be sent again after its turn has ended. */
+  private answerKey(connectionId: string, { newTurn: _newTurn, ...response }: InteractionResponse): string {
     return createHash('sha256').update(JSON.stringify([this.peerDeviceIds.get(connectionId) ?? connectionId, response])).digest('base64')
   }
 

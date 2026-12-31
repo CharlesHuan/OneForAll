@@ -2,15 +2,15 @@ import { readCodexApproval, type CodexApprovalRequest } from '@dsh-remote/client
 import type { CodexAskedQuestions } from '@dsh-remote/protocol'
 import { isValidElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { StateCreator } from 'zustand/vanilla'
+import { createStore, type StateCreator } from 'zustand/vanilla'
 import { strings } from '../src/locales/i18n'
 import { CodexApprovalCard, CodexQuestionCard } from '../src/screens/chat/codex-cards'
-import { useCodexAnswers } from '../src/state/codex-answers'
+import { forgetSecretsInTime, useCodexAnswers, writeAnswer } from '../src/state/codex-answers'
 import type { ApprovalActivity, QuestionActivity } from '../src/types'
 
 // What stands on the cards for the requests of CodeX, and what a tap sends. They are drawn without React: every part is
 // called, and only its own state is kept from one drawing to the next.
-const { answerCodex, states } = vi.hoisted(() => ({ answerCodex: vi.fn(), states: { all: [] as unknown[], next: 0, effects: [] as Array<() => void> } }))
+const { answerCodex, states } = vi.hoisted(() => ({ answerCodex: vi.fn(), states: { all: [] as unknown[], next: 0, effects: [] as Array<() => void>, ready: '' as string | undefined } }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState(value: unknown) { const at = states.next++; states.all[at] ??= typeof value === 'function' ? value() : value; return [states.all[at], (now: unknown) => { states.all[at] = now }] },
@@ -30,7 +30,7 @@ vi.mock('../src/ui/theme-context', () => ({ useTheme: () => ({ colors: {} }) }))
 vi.mock('../src/ui/transcript-disclosure', () => ({ useTranscriptDisclosure: () => () => {} }))
 vi.mock('../src/ui/use-themed-styles', () => ({ useThemedStyles: () => ({}) }))
 vi.mock('../src/screens/chat/styles', () => ({ createStyles: () => ({}) }))
-vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex }) }))
+vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex, codexReadySessionId: states.ready }) }))
 
 const labels = strings.codexAsks
 const SESSION = 'codex:thread-1'
@@ -60,6 +60,7 @@ const screen = (card: ReactNode) => {
 afterEach(() => { vi.useRealTimers() })
 beforeEach(() => {
   states.all = []
+  states.ready = SESSION
   answerCodex.mockReset()
   useCodexAnswers.setState({ drafts: {}, sending: {} })
 })
@@ -122,11 +123,16 @@ describe('a confirmation', () => {
   })
 
   it('takes nothing else while an answer is on its way', () => {
-    useCodexAnswers.setState({ sending: { handle: { decision: 'accept' }, other: { decision: 'cancel' } } })
+    useCodexAnswers.setState({ sending: { handle: 'accept', other: 'cancel' } })
     const card = draw({ command: 'npm test' })
     expect([labels.allow.once, labels.denyAndStop].map(label => [card.button(label).loading, card.button(label).disabled])).toEqual([[true, true], [false, true]])
-    useCodexAnswers.setState({ sending: { other: { decision: 'cancel' } } })
+    useCodexAnswers.setState({ sending: { other: 'cancel' } })
     expect(draw({ command: 'npm test' }).button(labels.allow.once)).toMatchObject({ loading: false, disabled: false })
+    // Nor before the PC has said what waits in this chat.
+    for (const ready of [undefined, 'codex:thread-2']) {
+      states.ready = ready
+      expect(draw({ command: 'npm test' }).button(labels.allow.once)).toMatchObject({ loading: false, disabled: true })
+    }
   })
 
   it.each<[string, Partial<CodexApprovalRequest>, Partial<ApprovalActivity>, string[]]>([
@@ -210,8 +216,32 @@ describe('questions', () => {
     expect(answerCodex.mock.calls).toEqual([[SESSION, 'handle', { answers: [{ id: 'other', selected: ['Production'] }] }]])
   })
 
+  it('that CodeX does not wait for say before they are answered that this begins a new turn', () => {
+    const asked = { questions: [where], requestHandle: 'handle', startsTurn: true as const }
+    let card = draw(asked)
+    expect(card.lines.slice(0, 2)).toEqual([labels.question, labels.startsTurn])
+    expect(card.buttons).toEqual([labels.answerAndStart])
+    card.inputs[0]!.onChangeText('Nowhere')
+    card = draw(asked)
+    card.tap(labels.answerAndStart)
+    expect(answerCodex.mock.calls).toEqual([[SESSION, 'handle', { answers: [{ id: 'where', selected: [], custom: 'Nowhere' }] }]])
+    // CodeX was stopped instead. What was written is still there to be copied.
+    card = draw({ questions: [where] }, 'unavailable')
+    expect(card.lines).toEqual([labels.question, labels.readOnly, 'Target', 'Where to?', 'Staging', 'A copy', 'Production', labels.unsent, 'Nowhere'])
+    expect([...card.buttons, ...card.inputs]).toEqual([])
+  })
+
+  it('can be filled in, but not sent, before the PC has said what waits in this chat', () => {
+    states.ready = undefined
+    const asked = { requestHandle: 'handle', blocking: true as const }
+    draw(asked).options[0]!.onPress()
+    const card = draw(asked)
+    expect(card.options.map(({ accessibilityState, disabled }) => [accessibilityState.checked, disabled])).toEqual([[true, false], [false, false]])
+    expect([strings.chat.submitAnswer, labels.skip].map(label => card.button(label).disabled)).toEqual([true, true])
+  })
+
   it('take nothing else while the answers are on their way', () => {
-    useCodexAnswers.setState({ drafts: { handle: [{ id: 'where', selected: ['Staging'] }] }, sending: { handle: { answers: [] } } })
+    useCodexAnswers.setState({ drafts: { handle: [{ id: 'where', selected: ['Staging'] }] }, sending: { handle: 'answers' } })
     const card = draw({ requestHandle: 'handle', blocking: true })
     expect([strings.chat.submitAnswer, labels.skip].map(label => [card.button(label).loading, card.button(label).disabled])).toEqual([[true, true], [false, true]])
     expect([...card.options.map(({ disabled }) => disabled), card.inputs[0]!.editable]).toEqual([true, true, false])
@@ -235,5 +265,31 @@ describe('questions', () => {
 
   it('of a server say who asks, and why', () => {
     expect(draw({ server: 'tickets', message: 'A new ticket', requestHandle: 'handle', blocking: true }).lines.slice(0, 3)).toEqual([labels.form('tickets'), labels.waits, 'A new ticket'])
+  })
+
+  it('are over when the PC says so. The clock of this phone only counts without a connection, also for what is secret', () => {
+    vi.useFakeTimers()
+    const row = (endsAt?: number) => ({ kind: 'question', sessionId: SESSION, asked: { questions: [token], blocking: true, requestHandle: 'handle', endsAt } })
+    const app = createStore(() => ({ selectedSession: { sessionId: SESSION }, codexReadySessionId: SESSION as string | undefined, messages: { [SESSION]: [row(Date.now() - 60_000)] } }))
+    forgetSecretsInTime(app as never)
+    const kept = () => useCodexAnswers.getState().drafts.handle!.length === 1
+    writeAnswer('handle', token, 'open sesame')
+    vi.advanceTimersByTime(5 * 60_000)
+    expect(kept()).toBe(true)
+    app.setState({ codexReadySessionId: undefined })
+    expect(kept()).toBe(false)
+    app.setState({ messages: { [SESSION]: [row(Date.now() + 60_000)] } })
+    writeAnswer('handle', token, 'open sesame')
+    vi.advanceTimersByTime(59_999)
+    expect(kept()).toBe(true)
+    vi.advanceTimersByTime(1)
+    expect(kept()).toBe(false)
+    // Without an end it stays as long as the chat is open.
+    app.setState({ messages: { [SESSION]: [row()] } })
+    writeAnswer('handle', token, 'open sesame')
+    vi.advanceTimersByTime(24 * 60 * 60_000)
+    expect(kept()).toBe(true)
+    app.setState({ messages: { [SESSION]: [] } })
+    expect(kept()).toBe(false)
   })
 })
