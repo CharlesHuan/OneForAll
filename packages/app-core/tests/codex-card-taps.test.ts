@@ -11,6 +11,7 @@ const { states } = vi.hoisted(() => ({ states: { all: [] as unknown[], next: 0 }
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState(value: unknown) { const at = states.next++; states.all[at] ??= typeof value === 'function' ? value() : value; return [states.all[at], (now: unknown) => { states.all[at] = now }] },
+  useRef(value: unknown) { return states.all[states.next++] ??= { current: value } },
   useEffect() {},
 }))
 vi.mock('zustand', async () => {
@@ -42,17 +43,20 @@ function parts(node: ReactNode): Part[] {
   return [...typeof node.type === 'string' ? [{ type: node.type, props: node.props }] : [], ...parts(node.props.children)]
 }
 const rows = (phone: Phone) => phone.rows().filter((row): row is QuestionActivity => row.kind === 'question')
-/** The card as it stands on the screen now. */
-async function card(phone: Phone, at = 0) {
+/** The card as it stands on the screen now. With the one from `before` it is the same card, drawn again. */
+async function card(phone: Phone, at = 0, before?: { state: unknown[] }) {
   const { CodexQuestionCard } = await import('../src/screens/chat/codex-cards')
   const item = rows(phone)[at]!
   states.next = 0
-  states.all = []
+  const state = states.all = before?.state ?? []
   const drawn = parts(CodexQuestionCard({ item, asked: item.asked! }))
   const all = (type: string) => drawn.flatMap(part => part.type === type ? [part.props] : [])
   return {
+    state,
     says: all('Text').map(({ children }) => [children].flat().join('')),
     buttons: all('Button').map(({ label, disabled }) => [label, disabled]),
+    /** The finger goes down, and it goes up. */
+    touch: (label: string) => all('Button').find(props => props.label === label)!.onPressIn?.() as void,
     press: (label: string) => all('Button').find(props => props.label === label)!.onPress() as void,
     input: all('TextInput')[0] as { value: string; onChangeText(words: string): void },
   }
@@ -138,5 +142,51 @@ describe('a button does what it says, not what the state has become', () => {
     expect(answers[1]).not.toHaveProperty('newTurn')
     expect(received()).toEqual(['turn/start', 'turn/steer'])
     expect(app.pc.codex.turns).toHaveLength(2)
+  })
+
+  // React Native calls what was drawn last when the finger goes up, even if the button is disabled by then.
+  it('an answer begins no new turn when the running one ends while the finger is on the button', async () => {
+    const { phone, answers } = await written()
+    const old = await card(phone)
+    old.touch(submitAnswer)
+    app.pc.codex.finish()
+    await settle(phone)
+    const now = await card(phone, 0, old)
+    expect(now.buttons).toEqual([[answerAndStart, false]])
+    now.press(answerAndStart)
+    await settle(phone)
+    expect(phone.get().error).toBe(strings.errors.CODEX_TURN_ENDED)
+    expect([answers, received()]).toEqual([[], []])
+    expect(app.pc.codex.turns).toHaveLength(1)
+
+    // The next tap is meant for the button as it is now.
+    const next = await card(phone, 0, now)
+    expect(next.input.value).toBe('Vega')
+    next.touch(answerAndStart)
+    next.press(answerAndStart)
+    await settle(phone)
+    expect(answers).toMatchObject([{ answers: [{ id: '0', custom: 'Vega' }], newTurn: true }])
+    expect(received()).toEqual(['turn/start'])
+  })
+
+  it('an answer that was to begin a turn is not sent into one that begins while the finger is on the button', async () => {
+    const { phone, answers } = await written()
+    app.pc.codex.ask([{ title: 'Which colour?', options: ['Red', 'Blue'] }])
+    app.pc.codex.finish()
+    await settle(phone)
+    const old = await card(phone)
+    old.touch(answerAndStart)
+    const other = await card(phone, 1)
+    other.input.onChangeText('Green')
+    const { press } = await card(phone, 1)
+    press(answerAndStart)
+    await settle(phone)
+    const now = await card(phone, 0, old)
+    expect(now.buttons).toEqual([[submitAnswer, false]])
+    now.press(submitAnswer)
+    await settle(phone)
+    expect(phone.get().error).toBe(strings.errors.CODEX_TURN_BEGAN)
+    expect([answers.length, received()]).toEqual([1, ['turn/start']])
+    expect((await card(phone, 0, now)).input.value).toBe('Vega')
   })
 })

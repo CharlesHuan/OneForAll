@@ -1,6 +1,6 @@
 import { codexApprovalScope, type CodexApprovalRequest } from '@dsh-remote/client-core'
 import type { CodexAskedQuestions, CodexDecision, CodexFileChange, CodexQuestion, CodexQuestionAnswer, CodexRequestedAccess } from '@dsh-remote/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Text } from 'react-native'
 import { strings } from '../../locales/i18n'
 import { browseScope } from '../../services/browse-memory'
@@ -138,6 +138,14 @@ export function CodexQuestionCard({ item, asked, paused }: { item: QuestionActiv
   const labels = strings.codexAsks
   const send = (answer: CodexAnswer) => { if (requestHandle !== undefined) void answerCodex(item.sessionId, requestHandle, answer) }
   const ready = answersOf(asked, draft)
+  // A turn can end or begin while the finger is on the button. React Native then calls what was drawn last, even if the
+  // button is disabled by then. What it said when the finger went down counts, and the store compares that.
+  const pressed = useRef<{ startsTurn?: true }>(undefined)
+  const submit = () => {
+    const { startsTurn: agreed } = pressed.current ?? { startsTurn }
+    pressed.current = undefined
+    if (ready !== undefined) send({ answers: ready, ...(agreed ? { newTurn: agreed } : {}) })
+  }
   const state = requestHandle !== undefined ? timeLeft !== undefined ? labels.waitsFor(timeLeft) : blocking ? labels.waits : startsTurn ? labels.startsTurn : labels.goesOn
     : item.outcome === 'answered' ? strings.chat.answered : item.outcome === 'cancelled' ? labels.unanswered : labels.readOnly
   return (
@@ -157,7 +165,7 @@ export function CodexQuestionCard({ item, asked, paused }: { item: QuestionActiv
         </View>
       })}
       {requestHandle !== undefined && <View style={styles.permissionActions}>
-        <Button label={startsTurn ? labels.answerAndStart : strings.chat.submitAnswer} variant="inverse" onPress={() => { if (ready !== undefined) send({ answers: ready, ...(startsTurn ? { newTurn: startsTurn } : {}) }) }}
+        <Button label={startsTurn ? labels.answerAndStart : strings.chat.submitAnswer} variant="inverse" onPressIn={() => { pressed.current = { startsTurn } }} onPress={submit}
           loading={sending === 'answers'} disabled={ready === undefined || sending !== undefined || !isReady} />
         {blocking && <Button label={labels.skip} variant="secondary" onPress={() => send({ decision: 'decline' })}
           loading={sending === 'decline'} disabled={sending !== undefined || !isReady} />}

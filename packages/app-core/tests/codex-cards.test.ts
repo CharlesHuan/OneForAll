@@ -14,6 +14,7 @@ const { answerCodex, states } = vi.hoisted(() => ({ answerCodex: vi.fn(), states
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState(value: unknown) { const at = states.next++; states.all[at] ??= typeof value === 'function' ? value() : value; return [states.all[at], (now: unknown) => { states.all[at] = now }] },
+  useRef(value: unknown) { return states.all[states.next++] ??= { current: value } },
   useEffect(effect: () => void) { states.effects.push(effect) },
 }))
 vi.mock('zustand', async () => {
