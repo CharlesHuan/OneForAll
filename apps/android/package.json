@@ -1,6 +1,6 @@
 {
   "name": "@dsh-remote/android",
-  "version": "0.6.9-clean.15",
+  "version": "0.6.9-clean.16",
   "type": "module",
   "main": "index.ts",
   "dependencies": {
