@@ -54,6 +54,7 @@ interface StoredTurn extends TimelineTurn {
   digest: string
   /** Keep the last complete rendering until its optional historical questions have arrived. */
   pendingFingerprint?: string
+  pendingRead?: symbol
   source: PayloadSource
   /** If it was running then: the turn that is continued. */
   live?: LiveTurn
@@ -69,6 +70,8 @@ interface Turn {
   source?: StoredTurn
   /** What the disk had when this turn was compared with it. Missing if more was reported since. */
   fingerprint?: string
+  /** Only the most recently installed page may supplement this turn. */
+  pendingRead?: symbol
   /** The end was noticed, by the disk or only by the state of the thread, but has not been reported yet. */
   ending?: { since: number; stored: boolean; timer: ReturnType<typeof setTimeout> }
   /** When the end was reported or noticed. */
@@ -540,6 +543,7 @@ export class CodexTimeline {
    */
   private *prepare({ turns, place, lateQuestions }: TimelinePage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
     const prepared: StoredTurn[] = []
+    const pendingRead = lateQuestions && Symbol()
     for (const { items, ...turn } of turns) {
       const { id } = turn
       const hash = createHash('sha256').update(JSON.stringify(turn))
@@ -550,7 +554,7 @@ export class CodexTimeline {
       const running = isRunning(turn) && newest && prepared.length === turns.length - 1
       // CodeX runs one turn at a time. The end of an earlier one was never written.
       if (isRunning(turn) && !running) turn.status = 'interrupted'
-      const stored: StoredTurn = { id, turn, items, running, digest: hash.digest('base64'), source: { turnId: id, place } }
+      const stored: StoredTurn = { id, turn, items, running, pendingRead, digest: hash.digest('base64'), source: { turnId: id, place } }
       const known = this.turns.findLast(other => other.id === id)
       if (lateQuestions && !running && !known?.live && known?.fingerprint && this.createdAt === createdAt
         && known.records.some(({ event }) => event.data.asked !== undefined)) {
@@ -575,7 +579,7 @@ export class CodexTimeline {
         for (const source of enriched) {
           const before = prepared.find(turn => turn.id === source.id)
           const turn = this.turns.find(turn => turn.id === source.id)
-          if (!before || !turn || turn.fingerprint !== this.fingerprint(before, before.running, createdAt)) continue
+          if (!before || !turn || turn.pendingRead !== pendingRead || turn.fingerprint !== this.fingerprint(before, before.running, createdAt)) continue
           this.applyStoredTurn(turn, source, this.readAt)
           updated = true
         }
@@ -653,13 +657,14 @@ export class CodexTimeline {
   private olderTurn(source: StoredTurn): Turn {
     const turn = emptyTurn(source.id)
     const records = this.recordsOf(turn, source)
-    Object.assign(turn, { records, marks: records.map(() => 0), fingerprint: this.fingerprint(source, false, this.createdAt) })
+    Object.assign(turn, { records, marks: records.map(() => 0), pendingRead: source.pendingRead, fingerprint: this.fingerprint(source, false, this.createdAt) })
     this.unsent.add(turn)
     return turn
   }
 
   /** While CodeX writes, what was reported is ahead of the disk. When it had the time for it, the disk counts. */
   private applyStoredTurn(turn: Turn, read: StoredTurn, readAt: number): void {
+    turn.pendingRead = read.pendingRead
     const fingerprint = this.fingerprint(read, read.running, this.createdAt)
     if (turn.fingerprint === fingerprint) return
     const { live } = turn

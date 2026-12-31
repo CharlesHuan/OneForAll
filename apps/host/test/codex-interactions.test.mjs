@@ -1264,17 +1264,20 @@ for (const older of [false, true]) {
   })
 }
 
-test('refreshing on a slow drive keeps known questions in place while new turns arrive', { timeout: 8400 }, async t => {
+test('overlapping slow refreshes keep known questions and apply the newest result', { timeout: 8400 }, async t => {
   const { phone, codex, path } = await readBack(t, [[user('Start'), answer('Done')]], [begun('turn-1'), asItem('turn-1')])
   assert.equal(asked(phone).length, 1)
   const probe = await open(path, 'r')
   const proto = Object.getPrototypeOf(probe)
   await probe.close()
+  const addQuestion = id => appendFile(path, asItem('turn-1').replace(THREAD, SAVED).replace('call_1', id) + '\n')
+  await addQuestion('call_2')
   const gate = Promise.withResolvers()
   const stat = proto.stat
   t.mock.method(proto, 'stat', async function (...args) {
+    const snapshot = await stat.apply(this, args)
     await gate.promise
-    return stat.apply(this, args)
+    return snapshot
   })
   codex.turns.push({ id: 'turn-2', status: 'completed', startedAt: 1_700_000_010_000, completedAt: 1_700_000_010_500,
     items: [user('Second'), answer('Done')].map(disk => ({ live: {}, disk })) })
@@ -1283,12 +1286,19 @@ test('refreshing on a slow drive keeps known questions in place while new turns 
     await phone.take()
     assert.equal(phone.view.turns.length, 2)
     assert.equal(asked(phone).length, 1)
+    // The native page still has the same messages. Only the rollout has more questions.
+    await addQuestion('call_3')
+    await phone.call('dsh/timeline', {})
+    await phone.take()
+    assert.equal(asked(phone).length, 1)
   } finally {
     gate.resolve()
   }
-  await new Promise(resolve => setTimeout(resolve, 50))
-  await phone.take()
-  assert.equal(asked(phone).length, 1)
+  for (let n = 0; n < 70 && asked(phone).length < 3; n++) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await phone.take()
+  }
+  assert.equal(asked(phone).length, 3)
 })
 
 test('tool activity in a long turn cannot evict its earlier questions', async t => {
