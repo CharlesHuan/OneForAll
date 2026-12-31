@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -403,6 +406,41 @@ static class ChatSnapshotTests
             route.Label == "首选线路" && route.Status == "approved");
     }
 
+    // The log names every address and its own cause. Only another certificate offers the comparison.
+    static void HubFailures()
+    {
+        const string a = "https://a.example.invalid:18096", b = "https://b.example.invalid:19096";
+        Func<WebExceptionStatus, SocketError, HttpReply> lost = (status, code) => new HttpReply {
+            Failure = new WebException("", code == SocketError.Success ? null : new SocketException((int)code), status, null)
+        };
+        Func<HubProbe, string[], bool> says = (probe, parts) => parts.All(probe.Message.Contains);
+        Check(says(new HubProbe(), new[] { "首选主机" }));
+
+        var closed = new HubProbe();
+        closed.Failed(a, lost(WebExceptionStatus.Timeout, SocketError.Success));
+        closed.Failed(b, lost(WebExceptionStatus.ConnectFailure, SocketError.ConnectionRefused));
+        closed.Failed(b, lost(WebExceptionStatus.ConnectFailure, SocketError.ConnectionRefused));
+        Check(says(closed, new[] { "无法连接", "a.example.invalid:18096 连接超时；b.example.invalid:19096 拒绝连接。", "ZeroTier" }));
+        Check(closed.OtherPin == "");
+
+        var forbidden = new HubProbe();
+        Check(!forbidden.Reached(a, new HttpReply { Status = 403, Body = "{}" }));
+        Check(says(forbidden, new[] { "无法连接", "a.example.invalid:18096 不允许本机所在的网段访问", "EVA_HUB_ALLOWED_NETS" }));
+
+        var device = new HubProbe();
+        Check(device.Reached(a, new HttpReply { Ok = true, Status = 200, Body = "{}" }));
+        device.Failed(a, new HttpReply { Status = 502, Body = "" });
+        Check(says(device, new[] { "控制台可达", "a.example.invalid:18096 返回 HTTP 502" }));
+
+        // Another request has just seen a certificate. This one was refused without seeing any itself.
+        HubCore.ObservedCertSha256 = new string('A', 64);
+        var unseen = new HubProbe();
+        unseen.Failed(a, lost(WebExceptionStatus.Timeout, SocketError.Success));
+        unseen.Failed(b, lost(WebExceptionStatus.TrustFailure, SocketError.Success));
+        Check(unseen.OtherPin == "" && unseen.OtherFrom == "" && !unseen.Message.Contains("更换"));
+        Check(says(unseen, new[] { "a.example.invalid:18096 连接超时；b.example.invalid:19096 的证书无法核对。", "重连 Hub" }));
+    }
+
     static void CodexConfig()
     {
         const string exe = @"C:\Users\$1\EVA-Hub-Connect.exe";
@@ -483,6 +521,7 @@ static class ChatSnapshotTests
         GiteeRelease();
         HubOrigins();
         HubProbes();
+        HubFailures();
         string directory = AppDomain.CurrentDomain.BaseDirectory;
         var web = "https://hub.example.invalid:19096";
         var mcp = "https://hub.example.invalid:19095/mcp";
@@ -612,6 +651,148 @@ static class WindowsReleaseHttps
             string node = Path.Combine(root, "test-node.zip");
             HubCore.DownloadNodeRuntimeToFile(path, node, out version, out sha);
             return File.ReadAllText(node) == "node" && version == "24.1.0" ? 0 : stage;
+        }
+        catch (Exception) { return stage; }
+    }
+}
+
+// The real Hub on a loopback address, seen by new, enrolled and mismatched computers.
+static class WindowsHubConnection
+{
+    public static int Main(string[] args)
+    {
+        int stage = 1;
+        try
+        {
+            var cfg = JsonUtil.NewSerializer().Deserialize<DeviceConfig>(Console.In.ReadToEnd());
+            var uri = new Uri(cfg.web);
+            if (uri.Scheme != "https" || uri.Host != "127.0.0.1" || cfg.cert_sha256.Length != 64) return stage;
+            HubCore.InitTls();
+            HubProbe probe = null;
+            Func<string, string, HubRoute> find = (pin, id) => HubCore.FindHub(uri.Host, "",
+                new DeviceConfig { web = cfg.web, endpoints = cfg.endpoints, cert_sha256 = pin }, id, probe = new HubProbe());
+            const string device = "0123456789abcdef";
+            if (args[0] == "other")
+            {
+                // Two Hubs with different certificates have both answered before either failure is looked at.
+                Func<string, HttpReply> ask = web => HubCore.HttpCall(web + "/api/bootstrap/state", "GET", null, null, 5000);
+                HubCore.ExpectedCertSha256 = new string('0', 64);
+                string[] webs = { cfg.web, args[1] }, pins = { cfg.cert_sha256, args[2] };
+                var replies = webs.Select(ask).ToArray();
+                for (int i = 0; i < 2; i++)
+                {
+                    string at = new Uri(webs[i]).Authority;
+                    probe = new HubProbe();
+                    probe.Failed(webs[i], replies[i]);
+                    if (probe.OtherPin != pins[i] || probe.OtherFrom != at) return stage + i;
+                    if (!probe.Message.Contains(at + " 的证书与本机保存的不一致。如果重装过 Hub")) return 3;
+                }
+                // Refused, but this request did not see the certificate itself. The latest one belongs to the other Hub.
+                probe = new HubProbe();
+                probe.Failed(cfg.web, new HttpReply { Failure = replies[0].Failure });
+                return replies[0].Failure.Status == WebExceptionStatus.TrustFailure && probe.OtherPin == "" ? 0 : 4;
+            }
+            if (args[0] != "open")
+            {
+                // The certificate is the saved one. Another cause must not offer the comparison.
+                bool enrolled = args[0] == "device";
+                if (find(cfg.cert_sha256, enrolled ? device : "") != null || probe.OtherPin != "") return stage;
+                return probe.Message.StartsWith(
+                    enrolled ? "控制台可达，但无法核对设备状态：" + new Uri(cfg.endpoints[0]).Authority + " 拒绝连接。"
+                    : "无法连接 Hub 控制台：" + uri.Authority + (args[0] == "closed" ? " 拒绝连接。" : args[0] == "broken" ? " 连接中断。" : " 不允许"),
+                    StringComparison.Ordinal) ? 0 : 2;
+            }
+            // An enrolled computer never looks past its own certificate, not even without a saved one.
+            stage = 3;
+            foreach (string pin in new[] { "", new string('0', 64) })
+            {
+                if (find(pin, device) != null || probe.OtherPin != cfg.cert_sha256 || probe.OtherFrom != uri.Authority) return stage;
+                stage++;
+            }
+            // A new computer sees the certificate before it has saved one, also after a refused application.
+            var route = find("", "");
+            if (route == null || route.Web != cfg.web || HubCore.ObservedCertSha256 != cfg.cert_sha256 || HubCore.AllowTofuCert) return stage;
+            stage = 6;
+            route = find(cfg.cert_sha256, device);
+            return route != null && route.Status == "unregistered" ? 0 : stage;
+        }
+        catch (Exception) { return stage; }
+    }
+}
+
+// The real window, never shown. The Hub holds back the answer to one status request until the window has connected again.
+static class WindowsStatusPoll
+{
+    // An async event handler returns nothing to wait for. It reports its start, its end and its error here.
+    sealed class Handlers : SynchronizationContext
+    {
+        readonly SynchronizationContext _window = new WindowsFormsSynchronizationContext();
+        internal int Running;
+        internal bool Failed;
+        public override void OperationStarted() { Interlocked.Increment(ref Running); }
+        public override void OperationCompleted() { Interlocked.Decrement(ref Running); }
+        public override void Post(SendOrPostCallback call, object state)
+        {
+            _window.Post(value => { try { call(value); } catch (Exception) { Failed = true; } }, state);
+        }
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        int stage = 1;
+        try
+        {
+            var cfg = JsonUtil.NewSerializer().Deserialize<DeviceConfig>(Console.In.ReadToEnd());
+            var web = new Uri(cfg.web);
+            if (web.Scheme != "https" || web.Host != "127.0.0.1" || cfg.cert_sha256.Length != 64) return stage;
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            using (var window = new MainForm(0, true, new RemoteServiceClient("EVA.Test.Poll.Service", "EVA.Test.Poll.Daemon", root, root)))
+            {
+                const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+                Func<string, object> get = name => typeof(MainForm).GetField(name, hidden).GetValue(window);
+                Action<string, object> set = (name, value) => typeof(MainForm).GetField(name, hidden).SetValue(window, value);
+                var handlers = new Handlers();
+                Action<string, object[]> start = (name, values) => {
+                    SynchronizationContext.SetSynchronizationContext(handlers);
+                    typeof(MainForm).GetMethod(name, hidden).Invoke(window, values);
+                };
+                Action<int> finish = running => {
+                    do { Application.DoEvents(); Thread.Sleep(1); } while (handlers.Running > running || (bool)get("_busy"));
+                    Application.DoEvents();
+                };
+                var timer = (System.Windows.Forms.Timer)get("_pollTimer");
+                timer.Interval = Int32.MaxValue; // The test asks itself.
+                ((TextBox)get("_txtZtHost")).Text = web.Host;
+                set("_cfg", cfg);
+                set("_addresses", cfg);
+                start("ProbeHubAsync", new object[] { false });
+                finish(0);
+                if ((string)get("_remoteStatus") != "pending" || !timer.Enabled) return stage;
+
+                // Nothing new, so it asks again. The third request waits, and there is only one at a time.
+                stage = 2;
+                start("PollStatusAsync", null);
+                finish(0);
+                start("PollStatusAsync", null);
+                start("PollStatusAsync", null);
+                if (handlers.Running != 1) return stage;
+                // What accepting another certificate leaves behind: no record until the next application.
+                if (args[0] == "certificate") set("_cfg", null);
+                start("ProbeHubAsync", new object[] { false });
+                finish(1);
+                string hub = (string)get("_activeHub"), badge = ((Label)get("_lblStatusBadge")).Text;
+                if (hub == "" || handlers.Failed) return stage;
+
+                stage = 3;
+                bool polls = timer.Enabled;
+                HubCore.HttpCall(cfg.web + "/api/bootstrap/state?answer", "GET", null, null, 5000);
+                finish(0);
+                if (handlers.Failed) return stage;
+                stage = 4;
+                return (string)get("_remoteStatus") == "pending" && (string)get("_activeHub") == hub && timer.Enabled == polls &&
+                    ((Label)get("_lblStatusBadge")).Text == badge ? 0 : stage;
+            }
         }
         catch (Exception) { return stage; }
     }
