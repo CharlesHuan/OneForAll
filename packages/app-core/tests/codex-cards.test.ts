@@ -10,7 +10,7 @@ import type { ApprovalActivity, QuestionActivity } from '../src/types'
 
 // What stands on the cards for the requests of CodeX, and what a tap sends. They are drawn without React: every part is
 // called, and only its own state is kept from one drawing to the next.
-const { answerCodex, states } = vi.hoisted(() => ({ answerCodex: vi.fn(), states: { all: [] as unknown[], next: 0, effects: [] as Array<() => void>, ready: '' as string | undefined } }))
+const { answerCodex, states } = vi.hoisted(() => ({ answerCodex: vi.fn(), states: { device: 'first-pc', all: [] as unknown[], next: 0, effects: [] as Array<() => void>, ready: '' as string | undefined } }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState(value: unknown) { const at = states.next++; states.all[at] ??= typeof value === 'function' ? value() : value; return [states.all[at], (now: unknown) => { states.all[at] = now }] },
@@ -30,7 +30,7 @@ vi.mock('../src/ui/theme-context', () => ({ useTheme: () => ({ colors: {} }) }))
 vi.mock('../src/ui/transcript-disclosure', () => ({ useTranscriptDisclosure: () => () => {} }))
 vi.mock('../src/ui/use-themed-styles', () => ({ useThemedStyles: () => ({}) }))
 vi.mock('../src/screens/chat/styles', () => ({ createStyles: () => ({}) }))
-vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex, codexReadySessionId: states.ready }) }))
+vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex, selectedDevice: { deviceId: states.device }, codexReadySessionId: states.ready }) }))
 
 const labels = strings.codexAsks
 const SESSION = 'codex:thread-1'
@@ -61,6 +61,7 @@ afterEach(() => { vi.useRealTimers() })
 beforeEach(() => {
   states.all = []
   states.ready = SESSION
+  states.device = 'first-pc'
   answerCodex.mockReset()
   useCodexAnswers.setState({ drafts: {}, sending: {} })
 })
@@ -167,6 +168,31 @@ describe('questions', () => {
   const draw = (asked: Partial<CodexAskedQuestions>, outcome?: QuestionActivity['outcome']) => screen(CodexQuestionCard({
     item: { kind: 'question', id: 'row', sessionId: SESSION, createdAt: 1, questions: [], outcome }, asked: { questions: [where], ...asked },
   }))
+
+  it('keeps unsent non-secret text in the same thread after the sheet unmounts, without reviving the request', () => {
+    const questions = [where, token]
+    const modal = draw({ questions, requestHandle: 'handle' })
+    modal.inputs[0]!.onChangeText('Unsent notes')
+    modal.inputs[1]!.onChangeText('Hidden')
+    states.all = []
+    const settled = draw({ questions, answers: [] }, 'cancelled')
+    expect(settled.lines).toContain('Unsent notes')
+    expect(settled.lines).not.toContain('Hidden')
+    expect(draw({ questions: [where, { ...token, secret: undefined }], answers: [] }, 'cancelled').lines).not.toContain('Hidden')
+    expect([...settled.buttons, ...settled.inputs]).toEqual([])
+    for (const [sessionId, id] of [[SESSION, 'other'], ['codex:thread-2', 'row']] as const) {
+      states.all = []
+      const other = screen(CodexQuestionCard({
+        item: { kind: 'question', id, sessionId, createdAt: 1, questions: [], outcome: 'cancelled' }, asked: { questions, answers: [] },
+      }))
+      expect(other.lines).not.toContain('Unsent notes')
+    }
+    states.all = []
+    states.device = 'second-pc'
+    expect(draw({ questions, answers: [] }, 'cancelled').lines).not.toContain('Unsent notes')
+    states.device = 'first-pc'
+    expect(draw({ questions, requestHandle: 'new' }).inputs[0]!.value).toBe('')
+  })
 
   it('that CodeX waits for are filled in and sent together, or skipped', () => {
     const asked = { questions: [where, token, labelled], blocking: true as const, requestHandle: 'handle' }

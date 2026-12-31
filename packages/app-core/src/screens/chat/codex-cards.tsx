@@ -3,6 +3,7 @@ import type { CodexAskedQuestions, CodexDecision, CodexFileChange, CodexQuestion
 import { useEffect, useState, type ReactNode } from 'react'
 import { Text } from 'react-native'
 import { strings } from '../../locales/i18n'
+import { browseScope } from '../../services/browse-memory'
 import { answersOf, chooseOption, draftFor, isAllowed, useCodexAnswers, writeAnswer, type CodexAnswer } from '../../state/codex-answers'
 import { useAppStore } from '../../state/store'
 import type { ApprovalActivity, QuestionActivity } from '../../types'
@@ -125,10 +126,11 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
   const answerCodex = useAppStore(state => state.answerCodex)
   const isReady = useIsReady(item.sessionId)
   const { requestHandle, questions, blocking, startsTurn, server, message } = asked
-  // The question can be over before the user has sent what they have written. It is still shown then.
-  const [lastHandle, setLastHandle] = useState(requestHandle)
-  if (requestHandle !== undefined && requestHandle !== lastHandle) setLastHandle(requestHandle)
-  const draft = useCodexAnswers(state => lastHandle === undefined ? undefined : state.drafts[lastHandle])
+  // Only a live handle can prefill a form. After the sheet unmounts, recover plain unsent text for display only.
+  const scope = useAppStore(browseScope)
+  const row = JSON.stringify([scope, item.sessionId, item.id])
+  const draft = useCodexAnswers(({ drafts }) => requestHandle !== undefined ? drafts[requestHandle]
+    : Object.values(drafts).findLast(entries => entries.some(entry => entry.row === row)))
   const timeLeft = useTimeLeft(requestHandle === undefined ? undefined : asked.endsAt)
   const sending = useCodexAnswers(state => requestHandle === undefined ? undefined : state.sending[requestHandle])
   const labels = strings.codexAsks
@@ -147,8 +149,9 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
           {question.header !== undefined && <Text style={styles.permissionScope}>{question.header}</Text>}
           <Text selectable style={styles.questionText}>{question.question}</Text>
           {requestHandle !== undefined && answer === undefined
-            ? <Answer question={question} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined} />
-            : <Answered question={question} answer={answer} unsent={answer === undefined && !question.secret ? draftFor(draft, question.id).custom : undefined} />}
+            ? <Answer question={question} row={row} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined} />
+            : <Answered question={question} answer={answer} unsent={answer === undefined && !question.secret
+              ? draft?.find(entry => entry.id === question.id && !entry.secret)?.custom : undefined} />}
         </View>
       })}
       {requestHandle !== undefined && <View style={styles.permissionActions}>
@@ -161,7 +164,7 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
   )
 }
 
-function Answer({ question, requestHandle, given, disabled }: { question: CodexQuestion; requestHandle: string; given: CodexQuestionAnswer; disabled: boolean }) {
+function Answer({ question, row, requestHandle, given, disabled }: { question: CodexQuestion; row: string; requestHandle: string; given: CodexQuestionAnswer; disabled: boolean }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const labels = strings.codexAsks
@@ -177,7 +180,7 @@ function Answer({ question, requestHandle, given, disabled }: { question: CodexQ
       placeholder={options.length === 0 ? labels.ownAnswer : labels.orOwnAnswer}
       placeholderTextColor={colors.muted}
       value={given.custom ?? ''}
-      onChangeText={text => writeAnswer(requestHandle, question, text)}
+      onChangeText={text => writeAnswer(requestHandle, question, text, row)}
       editable={!disabled}
       multiline={!secret}
       secureTextEntry={secret}

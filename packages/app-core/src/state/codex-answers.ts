@@ -12,7 +12,11 @@ const MAX_DRAFTS = 32
 
 export type CodexAnswer = { decision: CodexDecision } | { answers: readonly CodexQuestionAnswer[] }
 
-interface Draft extends CodexQuestionAnswer { secret?: true }
+interface Draft extends CodexQuestionAnswer {
+  secret?: true
+  /** Display only. A dismissed sheet and the read-only transcript mount separate cards. */
+  row?: string
+}
 
 interface CodexAnswers {
   /**
@@ -30,11 +34,14 @@ export const useCodexAnswers = create<CodexAnswers>()(() => ({ drafts: {}, sendi
 export const draftFor = (draft: readonly CodexQuestionAnswer[] | undefined, id: string): CodexQuestionAnswer =>
   draft?.find(answer => answer.id === id) ?? { id, selected: [] }
 
-function change(requestHandle: string, { id, secret }: CodexQuestion, next: (now: CodexQuestionAnswer) => Omit<CodexQuestionAnswer, 'id'>): void {
+function change(requestHandle: string, { id, secret }: CodexQuestion, next: (now: CodexQuestionAnswer) => Omit<CodexQuestionAnswer, 'id'>, row?: string): void {
   useCodexAnswers.setState(({ drafts }) => {
     const { [requestHandle]: draft = [], ...others } = drafts
     const kept = Object.fromEntries(Object.entries(others).slice(1 - MAX_DRAFTS))
-    return { drafts: { ...kept, [requestHandle]: [...draft.filter(answer => answer.id !== id), { ...next(draftFor(draft, id)), id, ...(secret ? { secret } : {}) }] } }
+    const nextAnswer = next(draftFor(draft, id))
+    const source = row ?? draft.find(answer => answer.id === id)?.row
+    const entry: Draft = { ...nextAnswer, id, ...(secret ? { secret } : nextAnswer.custom && source ? { row: source } : {}) }
+    return { drafts: { ...kept, [requestHandle]: [...draft.filter(answer => answer.id !== id), entry] } }
   })
 }
 
@@ -84,8 +91,8 @@ export const chooseOption = (requestHandle: string, question: CodexQuestion, lab
       : { selected: [label] }
   })
 
-export const writeAnswer = (requestHandle: string, question: CodexQuestion, custom: string): void =>
-  change(requestHandle, question, ({ selected }) => ({ selected: question.multiple || custom.trim() === '' ? selected : [], custom }))
+export const writeAnswer = (requestHandle: string, question: CodexQuestion, custom: string, row?: string): void =>
+  change(requestHandle, question, ({ selected }) => ({ selected: question.multiple || custom.trim() === '' ? selected : [], custom }), row)
 
 /** What can be sent now. Undefined as long as CodeX needs more, or there is nothing yet. */
 export function answersOf({ questions, blocking, answers: known = [] }: CodexAskedQuestions, draft?: readonly CodexQuestionAnswer[]): CodexQuestionAnswer[] | undefined {
