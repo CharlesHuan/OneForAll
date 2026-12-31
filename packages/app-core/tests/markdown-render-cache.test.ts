@@ -1,5 +1,7 @@
+import * as React from 'react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { hookHarness } from './helpers/hooks'
 
 const storeState = vi.hoisted(() => {
   ;(globalThis as { __DEV__?: boolean }).__DEV__ = false
@@ -51,6 +53,7 @@ vi.mock('react-native', () => ({
     timing: () => ({}),
   },
   Image: 'Image',
+  Keyboard: { isVisible: () => false, dismiss: vi.fn() },
   Linking: {
     openURL: vi.fn(async () => true),
     canOpenURL: vi.fn(async () => true),
@@ -568,12 +571,75 @@ describe('Codex confirmations above the composer', () => {
     expect(chat([ask, review], { ...session, backend: 'antigravity' } as RemoteSession).visibleMessages).toEqual([ask, review])
   })
 
+  it('shows one fixed target and blocks immediate taps when requests move, even before effects run', () => {
+    vi.useFakeTimers()
+    const hooks = [
+      vi.spyOn(React, 'useState').mockImplementation((initial?: unknown) => hookHarness.useState(initial)),
+      vi.spyOn(React, 'useMemo').mockImplementation(hookHarness.useMemo),
+      vi.spyOn(React, 'useRef').mockImplementation(hookHarness.useRef),
+      vi.spyOn(React, 'useEffect').mockImplementation(hookHarness.useEffect),
+    ]
+    try {
+      const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+      const other = { ...review, approvalId: 'approval-2', id: 'a2', toolName: 'second' }
+      const props = { onApproval: vi.fn(), onQuestion: vi.fn() }
+      function frame(pending: (QuestionActivity | ApprovalActivity)[], ready = true) {
+        const draw = () => render({ ...props, pending, ready })
+        const view = hookHarness.runRender(draw)
+        const cards = collectElements(view, el => el.props?.paused !== undefined)
+        expect(cards).toHaveLength(1)
+        const { item, paused } = cards[0]!.props!
+        return { item, paused, click(label: string) {
+          const [button] = collectElements(view, el => el.props?.label === label)
+          const press = button!.props!.onPress as () => void
+          press()
+        } }
+      }
+      // Auto-open, then give a tap intended for the composer time to finish.
+      frame([review])
+      expect(frame([review]).paused).toBe(true)
+      vi.advanceTimersByTime(499)
+      expect(frame([review]).paused).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(frame([review]).paused).toBe(false)
+      // Insertion, switching away and back, and a reply from another device all change the target.
+      const added = frame([other, review])
+      expect(added).toMatchObject({ item: review, paused: true })
+      added.click(strings.tools.previous)
+      const switched = frame([other, review])
+      expect(switched).toMatchObject({ item: other, paused: true })
+      switched.click(strings.tools.next)
+      expect(frame([other, review])).toMatchObject({ item: review, paused: true })
+      vi.advanceTimersByTime(500)
+      expect(frame([other, review]).paused).toBe(false)
+      expect(frame([other])).toMatchObject({ item: other, paused: true })
+      vi.advanceTimersByTime(500)
+      expect(frame([other]).paused).toBe(false)
+      expect(frame([other], false).paused).toBe(true)
+      expect(frame([other]).paused).toBe(true)
+      // A reply which will now start another turn must also be intentional.
+      const newTurn: QuestionActivity = { ...ask, asked: { ...ask.asked!, startsTurn: true } }
+      frame([ask])
+      vi.advanceTimersByTime(500)
+      expect(frame([ask]).paused).toBe(false)
+      expect(frame([newTurn]).paused).toBe(true)
+      expect(props.onApproval).not.toHaveBeenCalled()
+      expect(props.onQuestion).not.toHaveBeenCalled()
+    } finally {
+      hookHarness.reset()
+      for (const mock of hooks) mock.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps requests visible while reconnecting but respects another panel and the active thread', () => {
     const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
     const props = { pending: [ask], ready: true, onApproval: vi.fn(), onQuestion: vi.fn() }
     const waiting = render({ ...props, ready: false, pending: [ask, review] })
     expect(waiting).not.toBeNull()
-    expect(collectElements(waiting, el => el.props?.paused === true)).toHaveLength(2)
+    const cards = collectElements(waiting, el => el.props?.paused === true)
+    expect(cards.map(card => card.props?.item)).toEqual([ask])
+    expect(collectElements(waiting, el => el.props?.label === strings.tools.next)).toHaveLength(1)
     expect(render({ ...props, suspended: true })).toBeNull()
     expect(render(props)).not.toBeNull()
     expect(render({ ...props, pending: [] })).toBeNull()

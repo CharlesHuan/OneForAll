@@ -1224,7 +1224,24 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
   const styles = useThemedStyles(createStyles)
   const error = useAppStore(state => state.error)
   const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<string>()
   const shown = useRef(new Set<string>())
+  const index = Math.max(0, pending.findIndex(item => requestKey(item) === selected))
+  const current = pending[index]
+  const id = current && requestKey(current)
+  const visible = open && focused && !suspended && ready
+  // A tap aimed at the composer (or a request settled on the PC) must not approve the next request.
+  // Compare with this render's identity before accepting input, even before effect cleanup and on A → B → A.
+  const action = current?.kind === 'question' ? current.asked?.startsTurn : current?.codex?.decisions.join(',')
+  const multiple = pending.length > 1
+  const target = useMemo(() => ({ id, action, visible, error, multiple }), [id, action, visible, error, multiple])
+  const [armed, setArmed] = useState<typeof target>()
+  useEffect(() => {
+    if (!target.visible || !target.id) return
+    const timer = setTimeout(() => setArmed(target), 500)
+    return () => clearTimeout(timer)
+  }, [target])
+  useEffect(() => { setSelected(id) }, [id])
   useEffect(() => {
     if (!pending.length) {
       setOpen(false)
@@ -1232,20 +1249,26 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       return
     }
     if (!ready || !focused || suspended) return
-    const current = new Set(pending.map(requestKey))
-    const arrived = [...current].some(id => !shown.current.has(id))
-    shown.current = current
+    const waiting = new Set(pending.map(requestKey))
+    const arrived = [...waiting].some(key => !shown.current.has(key))
+    shown.current = waiting
     // Do not steal focus while someone is typing their regular message.
     if (arrived && !Keyboard.isVisible?.()) setOpen(true)
   }, [pending, ready, focused, suspended])
-  const first = pending[0]
-  if (!first || !focused || suspended) return null
-  const approval = first.kind === 'approval'
+  if (!current || !focused || suspended) return null
+  const approval = current.kind === 'approval'
   const Icon = approval ? ShieldAlert : HelpCircle
   const title = (approval ? zhCN.chat.permissionTitle : zhCN.codexAsks.question)
     + (pending.length > 1 ? ' · ' + pending.length : '')
-  const preview = !ready ? zhCN.codexAsks.checking : approval ? zhCN.chat.hostOperation(first.toolName) : first.questions[0]?.question
+  const preview = !ready ? zhCN.codexAsks.checking : approval ? zhCN.chat.hostOperation(current.toolName) : current.questions[0]?.question
   const close = () => setOpen(false)
+  const paused = !visible || armed !== target
+  const select = (at: number) => {
+    const item = pending[at]
+    if (!item) return
+    Keyboard.dismiss()
+    setSelected(requestKey(item))
+  }
 
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={title + ' ' + preview}
@@ -1259,21 +1282,26 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
     </Pressable>
     <SheetModal visible={open} onClose={close} avoidKeyboard>
       <View style={styles.permissionHeader}>
-        <Text style={[styles.permissionTitle, { flex: 1 }]}>Codex · {zhCN.sessionActivity.pending} ({pending.length})</Text>
+        <Text numberOfLines={1} style={[styles.permissionTitle, { flex: 1 }]}>Codex · {zhCN.sessionActivity.pending}</Text>
+        {multiple && <>
+          <IconButton dense label={zhCN.tools.previous} icon={ChevronLeft} disabled={index === 0} onPress={() => select(index - 1)} />
+          <Text style={styles.permissionKind}>{index + 1}/{pending.length}</Text>
+          <IconButton dense label={zhCN.tools.next} icon={ChevronRight} disabled={index === pending.length - 1} onPress={() => select(index + 1)} />
+        </>}
         <IconButton label={zhCN.common.close} icon={X} onPress={close} />
       </View>
       {!ready ? <Text accessibilityRole="alert" style={{ color: colors.warning }}>{zhCN.codexAsks.checking}</Text>
         : !!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
-      <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
-        {pending.map(item => <ChatItemView key={requestKey(item)} item={item} compact={false} paused={!ready}
-          onApproval={onApproval} onQuestion={onQuestion} />)}
+      <ScrollView key={id} pointerEvents={ready && paused ? 'none' : 'auto'} keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
+        <ChatItemView item={current} compact={false} paused={paused}
+          onApproval={onApproval} onQuestion={onQuestion} />
       </ScrollView>
     </SheetModal>
   </>
 })
 
 const requestKey = (item: ApprovalActivity | QuestionActivity) =>
-  item.kind === 'approval' ? item.approvalId : item.asked?.requestHandle ?? item.id
+  item.kind === 'approval' ? 'approval:' + item.approvalId : 'question:' + (item.asked?.requestHandle ?? item.id)
 
 function ApprovalCard({ item, busy, paused, onRespond }: {
   item: ApprovalActivity
