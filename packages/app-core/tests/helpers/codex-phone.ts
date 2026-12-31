@@ -8,6 +8,7 @@ const { app } = vi.hoisted(() => ({ app: {
   pc: undefined as unknown as Pc,
   files: new Map<string, string>(),
   keys: new Map<string, string>(),
+  native: {} as Record<string, unknown>,
 } }))
 export { app }
 
@@ -34,7 +35,8 @@ vi.mock('expo-crypto', () => ({
 }))
 vi.mock('expo-haptics', () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: {}, notificationAsync: async () => {}, NotificationFeedbackType: {} }))
 vi.mock('react-native', () => ({
-  Platform: { OS: 'android', Version: 34 }, NativeModules: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  Platform: { OS: 'android', Version: 34 }, NativeModules: app.native, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  Alert: {}, Text: 'Text', StyleSheet: { create: <T,>(styles: T) => styles },
 }))
 vi.mock('../../src/services/foreground-service', () => ({ foregroundService: new Proxy({}, { get: () => async () => undefined }) }))
 vi.mock('../../src/services/network-route', () => ({ resolveAutomaticPreferredTransports: async () => ['relay'] }))

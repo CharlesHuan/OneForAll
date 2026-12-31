@@ -696,6 +696,8 @@ const enUS = {
     previewUnsupported: 'Preview isn’t available for this file type.',
     previewTooLarge: 'Mobile limits: PDFs 16 MiB; images 8 MiB; image dimensions 8192 pixels and 16 million pixels total; Office sources: 50 MiB.',
     fileOutsideWorkspace: 'This file is outside the session workspace. Move it into the workspace or view it on your computer.',
+    fileMissing: 'This file cannot be found on the computer. It may have been moved, renamed or deleted.',
+    fileOffline: 'The computer is not connected. You can save the file once it is.',
     accessDenied: 'The Host denied access for this session. Check authorization on the computer.',
     previewChanged: 'The file changed while being read. Refresh and try again.',
     previewInvalid: 'The Host returned invalid file data. Preview was stopped.',

@@ -1,5 +1,6 @@
 import { Linking } from 'react-native'
 import MarkdownIt from 'markdown-it'
+import { installLocalFiles } from './local-files'
 import { installMath } from './markdown-math'
 import {
   markdownFilePath,
@@ -271,7 +272,7 @@ function isBareUrlText(text: string, href: string): boolean {
  *  2. 会话内部引用（dsh-session:）
  *  3. 工作区内部协议（workspace:）
  *  4. 引用来源角标（isCitationLink：[^1], [1], [来源 1]）
- *  5. 本地工作区文件（parseDshFileLink：支持相对路径、盘符绝对路径、尖括号包路径、行号 #L...）
+ *  5. 本地工作区文件（parseDshFileLink：支持相对路径、POSIX 与盘符绝对路径、尖括号包路径、行号 #L...，能否读取由会话的 Host 判定）
  *     注：非锚点的无协议相对路径若被 parseDshFileLink 拒绝（如路径穿越、带查询参数、UNC 等），一律严格阻断（isBlocked: true），绝不放行！
  *  6. 页面内部锚点（#...）与普通语义链接
  */
@@ -593,5 +594,6 @@ export function decodeSessionMentionUri(href: string): string | undefined {
 export function createMarkdownParser(): MarkdownIt {
   const parser = new MarkdownIt({ html: false, linkify: true, breaks: true })
   installMath(parser)
+  installLocalFiles(parser)
   return parser
 }

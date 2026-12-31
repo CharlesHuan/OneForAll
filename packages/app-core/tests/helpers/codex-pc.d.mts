@@ -44,7 +44,7 @@ export interface Pc {
   disconnect(): Promise<void>
 }
 
-export function createPc(options?: { timeline?: boolean; paged?: boolean; legacy?: boolean; directions?: boolean; uuids?: boolean; pageTurns?: number; others?: string[] }): Promise<Pc>
+export function createPc(options?: { timeline?: boolean; paged?: boolean; legacy?: boolean; directions?: boolean; uuids?: boolean; pageTurns?: number; others?: string[]; folders?: Record<string, string> }): Promise<Pc>
 export function connectionTo(pc: () => Pc): new () => object
 export function png(bytes: number, fill?: number): string
 export function image(bytes: number, fill?: number): Input

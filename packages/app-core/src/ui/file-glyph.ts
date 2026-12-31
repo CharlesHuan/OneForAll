@@ -1,3 +1,5 @@
+import { withoutLine } from './local-files'
+
 export interface FileGlyphInfo {
   icon: string
   label: string
@@ -69,7 +71,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 
   // 5. Strict safety constraints:
   // - Cannot be empty
-  // - Cannot start with '/' or '\\' (absolute POSIX/UNC paths forbidden, Windows drive letters C:/ are allowed)
+  // - Absolute paths are allowed: the Host of the session decides which of them can be read
   // - Cannot contain '?' (query parameters are strictly forbidden on local files, even if %3F encoded)
   // - Cannot contain control characters
   // - Cannot start with UNC path: // or \\
@@ -77,7 +79,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   // - Cannot start with URI scheme (except Windows drive letters e.g. C:/ or D:\)
   if (
     cleanPath.length === 0 ||
-    cleanPath.startsWith('/') ||
+    (cleanPath.startsWith('/') && !decoded.startsWith('/')) ||
     cleanPath.startsWith('\\') ||
     cleanPath.includes('?') ||
     /[\u0000-\u001f\u007f]/.test(cleanPath) ||
@@ -105,20 +107,15 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 }
 
 export function markdownFilePath(href: string): string | undefined {
-  const value = href?.trim() ?? ''
-  if (value.length === 0 || value.startsWith('#') || /^(?:https?|mailto|data|javascript|dsh-session):/iu.test(value)) return undefined
-  if (value.startsWith('file://')) {
-    try {
-      const url = new URL(value)
-      if (url.protocol !== 'file:') return undefined
-      const path = decodeURIComponent(url.pathname)
-      return path.length > 0 ? ( /^\/[A-Za-z]:\//u.test(path) ? path.slice(1) : path ) : undefined
-    } catch { return undefined }
-  }
+  const value = withoutLine(href?.trim() ?? '')
+  if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(value.slice('workspace:'.length))?.path
+  if (value.startsWith('#')) return undefined
   try {
-    let path = decodeURIComponent(value.split(/[?#]/u, 1)[0] ?? '')
-    if (path.startsWith('./')) path = path.slice(2)
-    return path.length > 0 && !path.startsWith('//') ? path : undefined
+    const local = value.replace(/^file:\/\/(?=\/)/iu, '')
+    const path = decodeURIComponent(local.split(/[?#]/u, 1)[0] ?? '').replace(/^\.\//u, '').replace(/^\/(?=[a-z]:[\\/])/iu, '')
+    // Only a drive letter stands before a colon. `sandbox:`, https and every other scheme name something else than a
+    // file of the session, and a network share is not reachable through it.
+    return path.length === 0 || /^(?:[\\/]{2}|[a-z][a-z\d+.-]+:)/iu.test(path) ? undefined : path
   } catch { return undefined }
 }
 

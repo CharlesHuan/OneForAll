@@ -415,7 +415,7 @@ function CodexTurnProcess({ segments, lastResponseIndex, end, running, responseH
                 return <SubagentTaskCard key={task.key} task={task} />
               }
               return item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
-                ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} /></View>
+                ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} suppressReferencedFiles /></View>
                 : <ChatItemView key={item.id} item={item} compact={item.kind === 'tool'} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />
             })}
           </View>)}
@@ -608,7 +608,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
       onContentSizeChange={() => { if (pending) body.current?.scrollToEnd({ animated: false }) }}
       contentContainerStyle={styles.processBody}>
       {items.map(item => item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
-        ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} /></View>
+        ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} suppressReferencedFiles /></View>
         : <ChatItemView key={item.id} item={item} compact={item.kind === 'tool'} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
     </ScrollView>}
   </View>
@@ -728,7 +728,8 @@ function AssistantMessageCallout({ item, searchHighlight }: { item: ChatMessage;
   return (
     <View style={styles.assistantProseWrap}>
       {body === undefined
-        ? <NativeMarkdown text={item.text} searchHighlight={searchHighlight} />
+        // Half a path names another file; the files follow with the complete text.
+        ? <NativeMarkdown text={item.text} suppressReferencedFiles={item.streaming === true} searchHighlight={searchHighlight} />
         : <HeartbeatMessage text={item.text} body={body} searchHighlight={searchHighlight} />}
     </View>
   )
@@ -1005,7 +1006,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
           ) : (
             hasVisibleMessageText(displayBody) && (
               <View style={styles.userMarkdownWrap}>
-                {pagedBody ?? <NativeMarkdown text={displayBody} colors={activePalette} searchHighlight={searchHighlight} />}
+                {pagedBody ?? <NativeMarkdown text={displayBody} colors={activePalette} suppressReferencedFiles searchHighlight={searchHighlight} />}
               </View>
             )
           )}
@@ -1069,7 +1070,7 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
           ? <ChevronDown size={16} color={colors.muted} />
           : <ChevronRight size={16} color={colors.muted} />}
       </Pressable>
-      {expanded && <View style={styles.reasoningBody}><NativeMarkdown text={item.reasoning ?? ''} /></View>}
+      {expanded && <View style={styles.reasoningBody}><NativeMarkdown text={item.reasoning ?? ''} suppressReferencedFiles /></View>}
     </View>
   )
 }

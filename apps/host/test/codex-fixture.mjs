@@ -35,9 +35,9 @@ function pageOf(rows, { cursor, limit = 25 }, most = 100) {
  * With the `turns` of another fixture this is the same PC after a restart: only what is stored is left.
  * Codex cannot read single items of an older chat (`legacy`). A page has at most `pageTurns` turns.
  * Without `directions` every page begins with the oldest turn. The ids of turns are numbers here, or as in Codex `uuids`.
- * The `others` are chats with the same turns.
+ * The `others` are chats with the same turns. By their ids, `folders` gives chats real folders to work in.
  */
-export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, directions = true, uuids = false, pageTurns = 100, turns = [] } = {}) {
+export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, directions = true, uuids = false, pageTurns = 100, folders = {}, turns = [] } = {}) {
   const calls = []
   const logs = []
   let clock = Math.max(1_700_000_000_000, ...turns.map(turn => turn.completedAt ?? turn.startedAt))
@@ -63,7 +63,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     }
   }
   const summary = id => ({
-    id: others.includes(id) ? id : threadId, cwd: ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
+    id: others.includes(id) ? id : threadId, cwd: folders[others.includes(id) ? id : threadId] ?? ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
     status: !loaded ? { type: 'notLoaded' } : running() ? { type: 'active', activeFlags: [] } : { type: 'idle' },
   })
   const emit = (method, params) => { if (!fixture.silent) app.inbound({ kind: 'notification', method, params: structuredClone({ threadId, ...params }) }) }
@@ -82,7 +82,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
       calls.push({ method, params })
       switch (method) {
         case 'account/read': return { requiresOpenaiAuth: false }
-        case 'project/list': return { data: [{ id: fixture.root === ROOT ? 'project' : 'other', name: 'Demo', roots: [{ path: fixture.root }] }] }
+        case 'project/list': return { data: [{ id: fixture.root === ROOT ? 'project' : 'other', name: 'Demo', roots: [fixture.root, ...fixture.root === ROOT ? Object.values(folders) : []].map(path => ({ path })) }] }
         case 'thread/list': return { data: fixture.root === ROOT ? [threadId, ...others].map(summary) : [] }
         case 'thread/read': return { thread: { ...summary(params.threadId), ...params.includeTurns ? { turns: turns.map(stored) } : {} } }
         case 'thread/turns/list': {

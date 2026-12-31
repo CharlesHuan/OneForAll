@@ -15,6 +15,7 @@ import type { ThemeColors } from './theme-context'
 import { getCachedThemedStyles } from './use-themed-styles'
 import { CodeBlockView, type CodeBlockSearchHighlight } from './code-block'
 import { PresentedFileGroup } from './file-card'
+import { fileHref, fileKey, isCertainFile, isFullPath, mentionedFile, mentionedFiles, mentionedFilesInCode, type ReferencedFile } from './local-files'
 import { QuotePreview } from './quote-preview'
 import { DshLinkIcon, classifyDshLinkPath } from './dsh-icons'
 import { AlertTriangle, Check, Info } from './icons'
@@ -71,6 +72,7 @@ type MarkdownLinkHandler = (href: string) => void
 const markdownLinkContext = createContext<MarkdownLinkHandler | undefined>(undefined)
 const workspaceFilePressContext = createContext<((path: string) => void) | undefined>(undefined)
 const workspaceStatReadyContext = createContext(true)
+const referencedFilesContext = createContext<((files: readonly ReferencedFile[]) => ReactNode) | undefined>(undefined)
 
 export function useMarkdownLink(): MarkdownLinkHandler | undefined {
   return useContext(markdownLinkContext)
@@ -79,7 +81,7 @@ export function useMarkdownLink(): MarkdownLinkHandler | undefined {
 export function useWorkspaceFilePress(): ((path: string) => void) | undefined {
   const filePress = useContext(workspaceFilePressContext)
   const linkPress = useContext(markdownLinkContext)
-  return filePress ?? linkPress
+  return useMemo(() => filePress ?? (linkPress && ((path: string) => linkPress(fileHref(path)))), [filePress, linkPress])
 }
 
 export function useWorkspaceStatReady(): boolean {
@@ -96,14 +98,19 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
 
 const markdownTextContext = createContext<((text: string) => string) | undefined>(undefined)
 
-export function MarkdownLinkProvider({ onLinkPress, onFilePress, canStatFiles = true, transformText, children }: {
-  onLinkPress?: MarkdownLinkHandler; onFilePress?: (path: string) => void; canStatFiles?: boolean; transformText?: (text: string) => string; children: ReactNode
+export function MarkdownLinkProvider({ onLinkPress, onFilePress, canStatFiles = true, renderFiles, transformText, children }: {
+  onLinkPress?: MarkdownLinkHandler; onFilePress?: (path: string) => void; canStatFiles?: boolean
+  /** Draws the files a message names, where they can be checked and saved. Without it they are listed only. */
+  renderFiles?: (files: readonly ReferencedFile[]) => ReactNode
+  transformText?: (text: string) => string; children: ReactNode
 }) {
   return (
     <markdownLinkContext.Provider value={onLinkPress}>
       <workspaceFilePressContext.Provider value={onFilePress}>
         <workspaceStatReadyContext.Provider value={canStatFiles}>
-          <markdownTextContext.Provider value={transformText}>{children}</markdownTextContext.Provider>
+          <referencedFilesContext.Provider value={renderFiles}>
+            <markdownTextContext.Provider value={transformText}>{children}</markdownTextContext.Provider>
+          </referencedFilesContext.Provider>
         </workspaceStatReadyContext.Provider>
       </workspaceFilePressContext.Provider>
     </markdownLinkContext.Provider>
@@ -117,35 +124,34 @@ export function MarkdownLinkProvider({ onLinkPress, onFilePress, canStatFiles = 
  * result and their rendered element, so per-chunk work is O(tail) instead of
  * O(whole message).
  */
-const referencedFilesCache = new WeakMap<MarkdownNode[], { path: string; name?: string }[]>()
+const referencedFilesCache = new WeakMap<MarkdownNode[], ReferencedFile[]>()
 
-export function extractReferencedFiles(nodes: MarkdownNode[]): { path: string; name?: string }[] {
+/** Files a message names, as links, inline code, quotations, table cells, lines of a code block or full paths in the text. */
+export function extractReferencedFiles(nodes: MarkdownNode[]): ReferencedFile[] {
   const cached = referencedFilesCache.get(nodes)
   if (cached !== undefined) return cached
 
-  const files: { path: string; name?: string }[] = []
-  const seen = new Set<string>()
+  const files: ReferencedFile[] = []
+  const seen = new Map<string, ReferencedFile>()
+  const add = (path: string, name?: string) => {
+    const known = seen.get(fileKey(path))
+    if (known !== undefined) known.name ??= name
+    else {
+      const file = name === undefined ? { path } : { path, name }
+      seen.set(fileKey(path), file)
+      files.push(file)
+    }
+  }
 
   function walk(list: MarkdownNode[]) {
     for (const node of list) {
-      if (node.token.type === 'fence' || node.token.type === 'code_block' || node.token.type === 'html') continue
+      if (node.token.type === 'fence' || node.token.type === 'code_block') {
+        for (const path of mentionedFilesInCode(node.token.content)) add(path)
+        continue
+      }
+      if (node.token.type === 'html') continue
       if (node.token.type === 'inline' && node.token.children) {
-        const children = node.token.children
-        for (let i = 0; i < children.length; i += 1) {
-          const child = children[i]!
-          if (child.type === 'link_open') {
-            const href = child.attrGet('href')
-            const path = href ? markdownFilePath(href) : undefined
-            if (path && !seen.has(path)) {
-              seen.add(path)
-              let label = ''
-              for (let j = i + 1; j < children.length && children[j]!.type !== 'link_close'; j += 1) {
-                if (children[j]!.content) label += children[j]!.content
-              }
-              files.push({ path, name: label || undefined })
-            }
-          }
-        }
+        for (const file of mentionedFiles(node.token.children, markdownFilePath)) add(file.path, file.name)
       }
       if (node.children.length > 0) walk(node.children)
     }
@@ -155,7 +161,7 @@ export function extractReferencedFiles(nodes: MarkdownNode[]): { path: string; n
   return files
 }
 
-const EMPTY_REFERENCED_FILES: { path: string; name?: string }[] = []
+const EMPTY_REFERENCED_FILES: ReferencedFile[] = []
 
 export const NativeMarkdown = memo(function NativeMarkdown({
   text,
@@ -171,13 +177,15 @@ export const NativeMarkdown = memo(function NativeMarkdown({
   sourceFile?: string
   preparsedNodes?: readonly MarkdownNode[]
   suppressReferencedFiles?: boolean
-  referencedFilesOverride?: readonly { path: string; name?: string }[]
+  referencedFilesOverride?: readonly ReferencedFile[]
   searchHighlight?: SearchHighlightState
 }) {
   const theme = useTheme()
   // A caller can paint one block on a dark surface (a user bubble) without touching the theme.
   const colors = palette ?? theme.colors
   const onLinkPress = useContext(markdownLinkContext)
+  const onFilePress = useWorkspaceFilePress()
+  const renderFiles = useContext(referencedFilesContext)
   const transformText = useContext(markdownTextContext)
   // `preparsedNodes` represents a caller-sliced block AST (e.g. a virtualized
   // chunk); never fall back to re-parsing `text` when it is supplied, or every
@@ -193,8 +201,7 @@ export const NativeMarkdown = memo(function NativeMarkdown({
   )
   const referencedFiles = useMemo(() => {
     if (suppressReferencedFiles) return EMPTY_REFERENCED_FILES
-    if (referencedFilesOverride !== undefined) return referencedFilesOverride as { path: string; name?: string }[]
-    return extractReferencedFiles(nodes as MarkdownNode[])
+    return referencedFilesOverride ?? extractReferencedFiles(nodes as MarkdownNode[])
   }, [suppressReferencedFiles, referencedFilesOverride, nodes])
 
   const normalizedQuery = searchHighlight === undefined ? '' : normalizeSearchQuery(searchHighlight.query)
@@ -216,7 +223,8 @@ export const NativeMarkdown = memo(function NativeMarkdown({
                 : renderBlockCached(node, styles, colors, onLinkPress)
             ))
           : nodes.map((node, index) => renderBlock(node, styles, colors, onLinkPress, activeSearch, index === 0 && !usePreparsed))}
-        {!suppressReferencedFiles && <PresentedFileGroup files={referencedFiles} onFilePress={onLinkPress} />}
+        {referencedFiles.length > 0 && (renderFiles !== undefined ? renderFiles(referencedFiles)
+          : <PresentedFileGroup files={referencedFiles.filter(isCertainFile).map(file => ({ path: file.path }))} onFilePress={onFilePress} />)}
       </View>
     </markdownFileContext.Provider>
   )
@@ -774,8 +782,10 @@ function renderInline(
     else if (token.type === 'text') output.push(renderSearchHighlightedRuns(token.content, search, key))
     else if (token.type === 'softbreak' || token.type === 'hardbreak') output.push('\n')
     else if (token.type === 'code_inline') {
-      const isMention = token.content.startsWith('/') || token.content.startsWith('@')
-      output.push(<Text key={key} style={[styles.inlineCode, isMention && styles.mentionCode]}>{renderSearchHighlightedRuns(token.content, search, key)}</Text>)
+      const file = onLinkPress === undefined ? undefined : mentionedFile(token.content)
+      const press = file !== undefined && isFullPath(file) ? () => onLinkPress!(fileHref(file)) : undefined
+      const isMention = press !== undefined || token.content.startsWith('/') || token.content.startsWith('@')
+      output.push(<Text key={key} style={[styles.inlineCode, isMention && styles.mentionCode]} accessibilityRole={press && 'link'} onPress={press}>{renderSearchHighlightedRuns(token.content, search, key)}</Text>)
     }
     else if (token.type === 'image') {
       const alt = token.content || token.children?.map(child => child.content).join('') || '图片'

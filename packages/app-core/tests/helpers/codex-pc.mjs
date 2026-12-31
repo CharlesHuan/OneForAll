@@ -1,14 +1,18 @@
 // A PC for tests of both sides together: the real Host, and the connections of real phones to it.
 // Only CodeX itself, the network and the encryption are scripted.
-import { CodexRemoteClient, RemoteClientCore } from '@dsh-remote/client-core'
+import { CodexRemoteClient, RemoteClientCore, RemoteTypertGateway } from '@dsh-remote/client-core'
+import { CodexWorkspaceBridge } from '../../../../apps/host/src/codex-workspace-bridge.ts'
 import { ConnectionController } from '../../../../apps/host/src/connection-controller.ts'
+import { HarnessRemoteBridge } from '../../../../apps/host/src/harness-remote-bridge.ts'
 import { PromptReceipts } from '../../../../apps/host/src/prompt-receipts.ts'
 import { RpcRouter } from '../../../../apps/host/src/rpc-router.ts'
 import { RpcError } from '../../../../apps/host/src/safe-error.ts'
+import { TerminalPolicy } from '../../../../apps/host/src/terminal-policy.ts'
 import {
   CODEX_TIMELINE_CAPABILITY, createEvent, decodeMessage, encodeMessage, MAX_SECURE_MESSAGE_BYTES,
 } from '../../../../apps/host/src/vendor/protocol/index.ts'
 import { codexFixture, image, png, text } from '../../../../apps/host/test/codex-fixture.mjs'
+import { HarnessSessionTools } from '../../src/services/session-tools.ts'
 
 export { image, png, text }
 
@@ -42,7 +46,9 @@ export async function createPc({ timeline = true, ...options } = {}) {
           (event, data) => send(createEvent(event, data)))
         peer.receipts = receipts.forPeer(context.peerDeviceId)
         const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : []]
-        const router = new RpcRouter(undefined, undefined, undefined, undefined, capabilities, peer, ...Array(10), peer.receipts)
+        const files = new HarnessRemoteBridge((event, data) => send(createEvent(event, data)), new TerminalPolicy(false, context.peerDeviceId, new Map()),
+          new CodexWorkspaceBridge(id => codex.domain.resolveThreadWorkspace(context.connectionId, id), () => false), '/none')
+        const router = new RpcRouter(undefined, undefined, undefined, files, capabilities, peer, ...Array(10), peer.receipts)
         const invoke = router.invoke.bind(router)
         router.invoke = async (method, params) => {
           const refused = await pc.before?.(method, params)
@@ -144,6 +150,7 @@ export const connectionTo = pc => class {
   async configureHistory(compact) { await this.requireCore().rpc('remote.history.configure', { compact }) }
   requireCore() { if (!this.core) throw new Error('Not connected.'); return this.core }
   requireCodex() { this.requireCore(); return this.codex }
+  requireSessionTools() { return new HarnessSessionTools(new RemoteTypertGateway(this.requireCore())) }
   proxy = { hostDescribe: async () => ({}), sessionList: async () => [], workspaceList: async () => ({ items: [], archivedSessionIds: [] }) }
   requireProxy() { return this.proxy }
   async checkHealth() {

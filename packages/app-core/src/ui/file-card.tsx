@@ -1,6 +1,6 @@
 import React, { memo, useState } from 'react'
 import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native'
-import { ChevronDown, ChevronRight, Files } from './icons'
+import { ChevronDown, ChevronRight, Download, Files } from './icons'
 import { strings } from '../locales/i18n'
 import type { ChatFile } from '../types'
 import { formatSubmittedFileMeta } from '../screens/chat/submitted-files'
@@ -9,7 +9,7 @@ import { radius } from './theme'
 import { useTheme } from './theme-context'
 import { DshFileTypeIcon, classifyDshFileType, getDshCategoryTheme } from './dsh-icons'
 import { useTranscriptDisclosure } from './transcript-disclosure'
-import { Pressable, View } from './pixel'
+import { ActivityIndicator, Pressable, View } from './pixel'
 import { UNIT } from './pixel-grid'
 
 export interface PresentedFileItem {
@@ -24,10 +24,15 @@ export interface PresentedFileItem {
 export interface PresentedFileCardProps {
   file: PresentedFileItem
   onFilePress?: (path: string) => void
+  /** Offers to save the file itself next to it. */
+  onSave?: (path: string) => void
+  saving?: boolean
+  /** Why the file is not available right now. */
+  note?: string
   style?: StyleProp<ViewStyle>
 }
 
-export const PresentedFileCard = memo(function PresentedFileCard({ file, onFilePress, style }: PresentedFileCardProps) {
+export const PresentedFileCard = memo(function PresentedFileCard({ file, onFilePress, onSave, saving = false, note, style }: PresentedFileCardProps) {
   const { colors } = useTheme()
   const category = classifyDshFileType(file.path)
   const theme = getDshCategoryTheme(category)
@@ -42,46 +47,65 @@ export const PresentedFileCard = memo(function PresentedFileCard({ file, onFileP
   }
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${actionLabel} ${filename} · ${metaText}`}
-      onPress={() => onFilePress?.(file.path)}
-      style={({ pressed }) => [
-        styles.card,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.border,
-          opacity: pressed ? 0.75 : 1,
-        },
-        style,
-      ]}
-    >
-      <View style={[styles.tile, { backgroundColor: theme.bgTint, borderColor: colors.border }]}>
-        <DshFileTypeIcon path={file.path} size={22} />
-      </View>
-      <View style={styles.info}>
-        <Text numberOfLines={1} style={[styles.title, { color: colors.ink }]}>
-          {actionLabel ? `${actionLabel} ` : ''}<Text style={styles.filename}>{filename}</Text>
-        </Text>
-        <Text numberOfLines={1} style={[styles.subtitle, { color: colors.muted }]}>
-          {metaText}
-        </Text>
-      </View>
-      <ChevronRight size={16} color={colors.muted} />
-    </Pressable>
+    <View style={[styles.card, note !== undefined && styles.noted, { backgroundColor: colors.surface, borderColor: colors.border }, style]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${actionLabel} ${filename} · ${note ?? metaText}`.trim()}
+        onPress={() => onFilePress?.(file.path)}
+        style={({ pressed }) => [styles.main, { opacity: pressed ? 0.75 : 1 }]}
+      >
+        <View style={[styles.tile, { backgroundColor: theme.bgTint, borderColor: colors.border }]}>
+          <DshFileTypeIcon path={file.path} size={22} />
+        </View>
+        <View style={styles.info}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.title, { color: note === undefined ? colors.ink : colors.muted }]}>
+            {actionLabel ? `${actionLabel} ` : ''}<Text style={styles.filename}>{filename}</Text>
+          </Text>
+          <Text numberOfLines={note === undefined ? 1 : 3} style={[styles.subtitle, { color: colors.muted }]}>
+            {note ?? metaText}
+          </Text>
+        </View>
+        {onSave === undefined && note === undefined && <ChevronRight size={16} color={colors.muted} />}
+      </Pressable>
+      {onSave !== undefined && <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${strings.tools.download} · ${filename}`}
+        accessibilityState={{ busy: saving, disabled: saving }}
+        disabled={saving}
+        onPress={() => onSave(file.path)}
+        style={({ pressed }) => [styles.save, { borderLeftColor: colors.border, opacity: pressed ? 0.6 : 1 }]}
+      >
+        {saving ? <ActivityIndicator size="small" color={colors.primary} /> : <Download size={19} color={colors.primary} />}
+      </Pressable>}
+    </View>
   )
 })
 
 const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
-    alignItems: 'center',
     height: 58,
-    paddingHorizontal: 10,
     borderRadius: 3,
     borderWidth: UNIT,
     marginVertical: 4,
     alignSelf: 'stretch',
+  },
+  noted: {
+    height: undefined,
+    minHeight: 58,
+  },
+  main: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  save: {
+    width: 52,
+    borderLeftWidth: UNIT,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tile: {
     width: 40,

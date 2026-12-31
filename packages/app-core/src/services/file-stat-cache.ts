@@ -4,8 +4,9 @@ const MAX_CACHE_ENTRIES = 256
 const MAX_CONCURRENT_STATS = 3
 
 export type StatLookupOutcome =
-  | { status: 'ok'; bytes?: number }
-  | { status: 'missing' }
+  | { status: 'ok'; bytes?: number; absolutePath?: string }
+  /** `reason` is the Host's own word for a refusal, for example `not-found` or `outside-root`. */
+  | { status: 'missing'; reason?: string }
 
 export type StatFetcher = (sessionId: string, path: string, signal?: AbortSignal) => Promise<WorkspaceFileStat>
 
@@ -64,9 +65,10 @@ export class FileStatCache {
     sessionId: string,
     path: string,
     fetcher: StatFetcher,
+    fresh = false,
   ): Promise<StatLookupOutcome> {
     const cached = this.get(generation, sessionId, path)
-    if (cached !== undefined) return cached
+    if (cached !== undefined && !fresh) return cached
 
     const key = this.key(generation, sessionId, path)
     const pending = this.inflight.get(key)
@@ -84,16 +86,19 @@ export class FileStatCache {
           .then(() => fetcher(sessionId, path))
           .then(
             stat => {
-              const outcome: StatLookupOutcome = typeof stat.bytes === 'number' && Number.isFinite(stat.bytes) && stat.bytes >= 0
-                ? { status: 'ok', bytes: stat.bytes }
-                : { status: 'ok' }
+              const outcome: StatLookupOutcome = {
+                status: 'ok',
+                ...(typeof stat.bytes === 'number' && Number.isFinite(stat.bytes) && stat.bytes >= 0 ? { bytes: stat.bytes } : {}),
+                ...(typeof stat.absolutePath === 'string' ? { absolutePath: stat.absolutePath } : {}),
+              }
               if (epoch === this.generation) {
                 this.set(generation, sessionId, path, outcome)
               }
               resolve(outcome)
             },
-            () => {
-              const outcome: StatLookupOutcome = { status: 'missing' }
+            (error: unknown) => {
+              const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
+              const outcome: StatLookupOutcome = { status: 'missing', ...(typeof reason === 'string' ? { reason } : {}) }
               if (epoch === this.generation) {
                 this.set(generation, sessionId, path, outcome)
               }

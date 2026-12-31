@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { ActivityTracker } from '../src/activity-tracker.ts'
@@ -288,6 +288,35 @@ test('phone RPC binary upload and chunked download cross the 4 MiB read boundary
   assert.equal(last.offset, page)
   assert.equal(last.version, first.version)
   assert.ok(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(last.data, 'base64')]).equals(contents))
+})
+
+test('a workspace behind a link serves its files under the path of the session, and nothing else', async t => {
+  const { rpc, roots, root, other } = await fixture(t)
+  const folder = dirname(root)
+  const linked = join(folder, 'linked')
+  await symlink(root, linked, 'junction')
+  roots.set('sample', linked)
+  await mkdir(join(root, '输出 1'))
+  await writeFile(join(root, '输出 1', '月度 报告.xlsx'), 'inside')
+  await writeFile(join(other, '月度 报告.xlsx'), 'outside')
+  await symlink(other, join(root, 'escape'), 'junction')
+  const real = await realpath(root)
+  const inside = join(real, '输出 1', '月度 报告.xlsx')
+  for (const path of [join(linked, '输出 1', '月度 报告.xlsx'), join(root, '输出 1', '月度 报告.xlsx'), join('输出 1', '月度 报告.xlsx')]) {
+    const { value } = await rpc('harness.remote.call', call('workspaceFiles/stat', { path }))
+    assert.equal(value.absolutePath, inside)
+    const read = await rpc('harness.remote.call', call('workspaceFiles/readBytes', { path }))
+    assert.equal(Buffer.from(read.value.data, 'base64').toString(), 'inside')
+  }
+  assert.deepEqual((await rpc('harness.remote.call', call('workspaceFiles/list', { path: linked }))).value.entries.map(entry => entry.name), ['输出 1'])
+  for (const path of [
+    join(other, '月度 报告.xlsx'), join(linked, '..', 'unrelated', '月度 报告.xlsx'), linked + '-2',
+    join(linked, 'escape', '月度 报告.xlsx'), join(root, 'escape', '月度 报告.xlsx'), join(linked, '月度 报告.xlsx'),
+  ]) {
+    for (const endpoint of ['workspaceFiles/stat', 'workspaceFiles/readBytes']) {
+      await rpc('harness.remote.call', call(endpoint, { path }), 'CODEX_WORKSPACE_PATH_DENIED')
+    }
+  }
 })
 
 test('workspace authority rejects forged paths, revocation at commit and orphaned partial files', async t => {

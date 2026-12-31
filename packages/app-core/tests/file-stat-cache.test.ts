@@ -15,12 +15,13 @@ describe('FileStatCache', () => {
       cache.lookup(1, 's1', 'report.pdf', fetcher),
     ])
 
-    expect(a).toEqual({ status: 'ok', bytes: 1_500_000 })
-    expect(b).toEqual({ status: 'ok', bytes: 1_500_000 })
+    const known = { status: 'ok', bytes: 1_500_000, absolutePath: '/ws/report.pdf' }
+    expect(a).toEqual(known)
+    expect(b).toEqual(known)
     expect(fetcher).toHaveBeenCalledTimes(1)
 
     const cached = await cache.lookup(1, 's1', 'report.pdf', fetcher)
-    expect(cached).toEqual({ status: 'ok', bytes: 1_500_000 })
+    expect(cached).toEqual(known)
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
@@ -33,6 +34,22 @@ describe('FileStatCache', () => {
     expect(await cache.lookup(1, 's1', 'gone.pdf', fetcher)).toEqual({ status: 'missing' })
     expect(await cache.lookup(1, 's1', 'gone.pdf', fetcher)).toEqual({ status: 'missing' })
     expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the reason of a refusal and asks again when told to', async () => {
+    const cache = new FileStatCache()
+    let written = false
+    const fetcher = vi.fn(async (_sid: string, path: string) => {
+      if (!written) throw Object.assign(new Error('gone'), { code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'not-found' } })
+      return { absolutePath: `/ws/${path}`, version: 'v1', bytes: 9 }
+    })
+
+    expect(await cache.lookup(1, 's1', 'new.xlsx', fetcher)).toEqual({ status: 'missing', reason: 'not-found' })
+    written = true
+    expect(await cache.lookup(1, 's1', 'new.xlsx', fetcher)).toEqual({ status: 'missing', reason: 'not-found' })
+    expect(await cache.lookup(1, 's1', 'new.xlsx', fetcher, true)).toMatchObject({ status: 'ok', bytes: 9 })
+    expect(await cache.lookup(1, 's1', 'new.xlsx', fetcher)).toMatchObject({ status: 'ok', bytes: 9 })
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it('bounds concurrent stat calls to 3 and resolves queued entries cleanly on clear()', async () => {
@@ -64,7 +81,7 @@ describe('FileStatCache', () => {
 
     expect(await p4).toEqual({ status: 'missing' })
     expect(await p5).toEqual({ status: 'missing' })
-    expect(await p1).toEqual({ status: 'ok', bytes: 42 })
+    expect(await p1).toEqual({ status: 'ok', bytes: 42, absolutePath: '/ws/f1.pdf' })
     await Promise.all([p2, p3])
     expect(cache.get(1, 's1', 'f1.pdf')).toBeUndefined()
   })
@@ -99,8 +116,8 @@ describe('FileStatCache', () => {
 
     resolveFresh()
     expect(await Promise.all([freshA, freshB])).toEqual([
-      { status: 'ok', bytes: 222 },
-      { status: 'ok', bytes: 222 },
+      { status: 'ok', bytes: 222, absolutePath: '/ws/a.pdf' },
+      { status: 'ok', bytes: 222, absolutePath: '/ws/a.pdf' },
     ])
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
