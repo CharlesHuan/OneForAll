@@ -1081,6 +1081,39 @@ test('questions on early pages survive more than 64 later requests', async t => 
   assert.deepEqual(all.map(({ items }) => items[1].id), turns.map(({ id }) => 'question-' + id))
 })
 
+test('a refresh during a pending read sees newly appended questions without a third refresh', { timeout: 5000 }, async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const probe = await open(path, 'r')
+  const proto = Object.getPrototypeOf(probe)
+  await probe.close()
+  const stat = proto.stat
+  const measured = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let reads = 0
+  t.mock.method(proto, 'stat', async function (...args) {
+    const result = await stat.apply(this, args)
+    reads++
+    measured.resolve()
+    await gate.promise
+    return result
+  })
+  const first = index.addTo(SAVED, [{ id: 'turn-1', items: [user('First')] }])
+  const refresh = () => index.addTo(SAVED, [{ id: 'turn-2', items: [user('Second')] }])
+  const following = []
+  try {
+    await measured.promise
+    await appendFile(path, begun('turn-2') + '\n' + asItem('turn-2').replace(THREAD, SAVED).replace('call_1', 'call_2') + '\n')
+    following.push(refresh(), refresh())
+  } finally {
+    gate.resolve()
+  }
+  assert.equal((await first)[0].items[1]?.id, 'call_1')
+  for (const [turn] of await Promise.all(following)) assert.equal(turn.items[1]?.id, 'call_2')
+  assert.equal(reads, 2)
+})
+
 test('a recovered question precedes its reply even on a page beginning with that reply', async t => {
   const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
   const index = new StoredQuestions()

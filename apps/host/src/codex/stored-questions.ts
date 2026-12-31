@@ -81,6 +81,7 @@ class ChatFile {
   // CodeX appends to the rollout. Never start another scan while one for
   // this thread is in progress, even when a waiting phone disconnected.
   private reading?: Promise<void>
+  private scans = 0
   private identity = ''
   private mtime = 0
   private offset = 0
@@ -94,9 +95,13 @@ class ChatFile {
   constructor(readonly home: string, readonly path: string, private readonly threadId: string) {}
 
   read(turns: HistoryTurn[]): Promise<void> {
-    // Share a scan, then let a concurrent older page request the skipped portion if needed.
+    // An in-flight scan may already have measured the old file. A burst of refreshes
+    // can share the next scan, unless an older page needs its own bounded replay.
     const previous = this.reading
-    const read = previous ? previous.then(() => this.needsEarlier(turns) ? this.readOn(turns) : undefined) : this.readOn(turns)
+    const seen = this.scans
+    const read = previous ? previous.then(() => {
+      if (seen === this.scans || this.needsEarlier(turns)) return this.readOn(turns)
+    }) : this.readOn(turns)
     const done = read.catch(() => this.startAgain('')).finally(() => {
       if (this.reading === done) this.reading = undefined
     })
@@ -104,6 +109,7 @@ class ChatFile {
   }
 
   private async readOn(turns: HistoryTurn[]): Promise<void> {
+    this.scans++
     const home = await realpath(this.home)
     const base = sessionPath(this.home, this.path, this.threadId) ? this.home : home
     if (!sessionPath(base, this.path, this.threadId)) return this.startAgain('')
