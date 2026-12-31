@@ -258,7 +258,6 @@ export class CodexRemoteDomain {
   ) {
     this.detachedApprovalGraceMs = clampDetachedApprovalGraceSec(detachedApprovalGraceSec) * 1_000
     this.timelines.questions.onChange = asked => this.announceQuestions(asked)
-    this.storedQuestions.onLate = threadId => { void this.timelines.get(threadId).refresh().catch(() => undefined) }
   }
 
   private startPromise?: Promise<void>
@@ -1825,7 +1824,9 @@ export class CodexRemoteDomain {
       },
       page: async (place?: HistoryPlace) => {
         const page = await reader.page(place)
-        return { ...page, turns: await this.storedQuestions.addTo(threadId, page.turns) }
+        let lateQuestions: Promise<typeof page.turns> | undefined
+        const turns = await this.storedQuestions.addTo(threadId, page.turns, pending => { lateQuestions = pending })
+        return { ...page, turns, lateQuestions }
       },
     }
   }

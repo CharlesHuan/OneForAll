@@ -1118,6 +1118,67 @@ test('older questions survive added photos and a cold reopen without a visible r
   await check(open())
 })
 
+test('compaction inside a turn does not hide a question before the last photo', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), 'x'.repeat(128 * 1024), asItem('turn-1')])
+  await truncate(path, 6 * 1024 * 1024)
+  await appendFile(path, '\n' + line('turn_context', { turn_id: 'turn-1' }) + '\n' + FORMS.events.said('Done') + '\n')
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [user('Photo'), answer('Done')] }])
+  assert.deepEqual(turn.items.map(item => item.id).filter(Boolean), ['call_1'])
+})
+
+for (const older of [false, true]) {
+  test(`questions on a slow ${older ? 'older' : 'current'} page arrive once without reading again`, { timeout: 9000 }, async t => {
+    const path = await sessionFile(t, [begun('turn-1'), 'x'.repeat(128 * 1024), asItem('turn-1')])
+    const turns = Array.from({ length: older ? 12 : 2 }, (_, n) => ({
+      id: 'turn-' + (n + 1), status: 'completed', startedAt: 1_700_000_000_000 + n * 1000, completedAt: 1_700_000_000_500 + n * 1000,
+      items: [user(n === 1 ? envelope('call_1', [0, 'Staging']) : 'Task ' + n), answer('Done')].map(disk => ({ live: {}, disk })),
+    }))
+    if (older) {
+      await truncate(path, 6 * 1024 * 1024)
+      await appendFile(path, '\n' + turns.slice(1).map(turn => begun(turn.id)).join('\n') + '\n')
+    }
+    const codex = await codexFixture({ threadId: SAVED, pageTurns: 4, turns })
+    t.after(() => codex.close())
+    codex.path = path
+    const phone = newPhone(codex)
+    if (older) {
+      await phone.open()
+      await phone.older()
+    }
+    const probe = await open(path, 'r')
+    const proto = Object.getPrototypeOf(probe)
+    await probe.close()
+    const stat = proto.stat
+    const gate = Promise.withResolvers()
+    let reads = 0
+    t.mock.method(proto, 'stat', async function (...args) {
+      reads += 1
+      await gate.promise
+      return stat.apply(this, args)
+    })
+    try {
+      if (older) await phone.all()
+      else await phone.open()
+      assert.equal(phone.view.turns.length, turns.length)
+      assert.equal(asked(phone).length, 0)
+    } finally {
+      gate.resolve()
+    }
+    const { epoch } = phone.view
+    for (let n = 0; n < 70 && !asked(phone).length; n++) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      await phone.take()
+    }
+    assert.equal(asked(phone).length, 1)
+    assert.equal(asked(phone)[0].answers[0].text, 'Staging')
+    assert.equal(asked(phone)[0].requestHandle, undefined)
+    assert.equal(phone.view.epoch, epoch)
+    assert.equal(reads, 1)
+  })
+}
+
 test('tool activity in a long turn cannot evict its earlier questions', async t => {
   const path = await sessionFile(t, [
     begun('turn-1'), asItem('turn-1'), call('call_early', { questions: [QUESTIONS[0]] }),

@@ -39,12 +39,14 @@ const MAX_TIMELINES = 8
 const MAX_NUMBERED_TURNS = 500
 const MAX_EXPECTED_PROMPTS = 16
 
+type TimelinePage = HistoryPage & { lateQuestions?: Promise<HistoryPage['turns']> }
+
 /** Reads a chat from the newest turns back. */
 export interface TimelineHistory {
   /** What CodeX says about the chat now. Fails if it may not be read. */
   thread(): Promise<JsonRecord>
   /** The turns at a place or the newest ones, with references in the place of their pictures. */
-  page(place?: HistoryPlace): Promise<HistoryPage>
+  page(place?: HistoryPlace): Promise<TimelinePage>
 }
 
 /** A turn as it was read. What takes time has been done, so that it can be taken over in one step. */
@@ -534,7 +536,7 @@ export class CodexTimeline {
    * Compares the turns of a page and projects those that have changed, in steps. The records are only put
    * into the cache here; they count when the whole reading is applied.
    */
-  private *prepare({ turns, place }: HistoryPage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
+  private *prepare({ turns, place, lateQuestions }: TimelinePage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
     const prepared: StoredTurn[] = []
     for (const { items, ...turn } of turns) {
       const { id } = turn
@@ -553,6 +555,28 @@ export class CodexTimeline {
         yield* timelineRecordSteps(stored.live ?? stored, this.contextOf(id, stored.source, createdAt))
       }
       prepared.push(stored)
+    }
+    if (lateQuestions) {
+      // Let this page finish installing before applying its questions. Re-reading the end would miss older
+      // pages and can loop indefinitely on a slow drive. A late page must never bring changed turns back.
+      void Promise.all([lateQuestions, this.reading, this.readingOlder]).then(async ([restored]) => {
+        const changed = restored.filter((turn, index) => turn !== turns[index])
+        if (changed.length === 0 || this.createdAt !== createdAt) return
+        const latest = newest && changed.at(-1) === restored.at(-1)
+        const enriched = await inSlices(this.prepare({ turns: changed, place }, createdAt, latest))
+        let updated = false
+        for (const source of enriched) {
+          const before = prepared.find(turn => turn.id === source.id)
+          const turn = this.turns.find(turn => turn.id === source.id)
+          if (!before || !turn || turn.fingerprint !== this.fingerprint(before, before.running, createdAt)) continue
+          this.applyStoredTurn(turn, source, this.readAt)
+          updated = true
+        }
+        if (updated) {
+          this.project()
+          for (const follower of this.followers) follower.changed(true)
+        }
+      }).catch(() => undefined)
     }
     return prepared
   }

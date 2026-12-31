@@ -39,8 +39,6 @@ const TOOL = 'request_user_input'
  * They show what was asked and said and cannot be answered: nobody knows whether anybody still waits for it.
  */
 export class StoredQuestions {
-  /** Called when a chat has questions and nobody has waited until they were read. */
-  onLate?: (threadId: string) => void
   private readonly files = new Map<string, ChatFile>()
 
   /** CodeX says with every chat where it keeps it. */
@@ -55,25 +53,24 @@ export class StoredQuestions {
   }
 
   /** Adds the missing questions to turns that CodeX has just given back. */
-  async addTo(threadId: string, turns: HistoryTurn[]): Promise<HistoryTurn[]> {
+  async addTo(threadId: string, turns: HistoryTurn[], onLate?: (pending: Promise<HistoryTurn[]>) => void): Promise<HistoryTurn[]> {
     const file = this.files.get(threadId)
     if (file === undefined || !turns.length) return turns
-    const reading = file.read(turns)
+    const reading = file.read(turns).then(() => this.files.get(threadId) === file ? turns.map(turn => file.restore(turn)) : turns)
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = await Promise.race([
       reading.then(() => false),
       new Promise<boolean>(resolve => { timer = setTimeout(resolve, WAIT_MS, true) }),
     ])
     clearTimeout(timer)
-    if (late) void reading.then(() => { if (file.hasQuestions && this.files.get(threadId) === file) this.onLate?.(threadId) })
-    if (late || this.files.get(threadId) !== file) return turns
-    return turns.map(turn => file.restore(turn))
+    if (!late) return reading
+    onLate?.(reading)
+    return turns
   }
 }
 
 class ChatFile {
   private readonly turns = new Map<string, JsonRecord[]>()
-  hasQuestions = false
   /** The calls that have no answer yet, and the turns in which they are. */
   private readonly unanswered = new Map<string, JsonRecord[]>()
   // CodeX appends to the rollout. Never start another scan while one for
@@ -191,7 +188,7 @@ class ChatFile {
   }
 
   private startAgain(identity: string): void {
-    Object.assign(this, { identity, offset: 0, indexed: 0, mtime: 0, skipped: false, missingTurn: false, turnId: '', rest: Buffer.alloc(0), hasQuestions: false })
+    Object.assign(this, { identity, offset: 0, indexed: 0, mtime: 0, skipped: false, missingTurn: false, turnId: '', rest: Buffer.alloc(0) })
     this.covered.clear()
     this.turns.clear()
     this.unanswered.clear()
@@ -228,7 +225,8 @@ class ChatFile {
       case 'task_started':
       case 'turn_context':
         this.turnId = string(payload.turn_id) ?? this.turnId
-        if (this.skipped && this.turnId) this.covered.add(this.turnId)
+        // Compaction writes another turn_context in the middle of the same turn.
+        if (kind === 'task_started' && this.skipped && this.turnId) this.covered.add(this.turnId)
         return
       case 'user_message':
       case 'agent_message': return this.add(this.said(), {
@@ -274,7 +272,6 @@ class ChatFile {
     const entry = asked ? { ...item, anchorKey } : { type: item.type, id: item.id, anchorKey }
     if (!twin) said.push(entry)
     else Object.assign(twin, asked ? entry : {}, { id: twin.id ?? item.id })
-    this.hasQuestions ||= asked
   }
 
   private takeCall({ name, call_id: id, arguments: input }: JsonRecord): void {
@@ -284,7 +281,6 @@ class ChatFile {
     if (this.unanswered.size >= MAX_TURNS) this.unanswered.delete(this.unanswered.keys().next().value!)
     this.said().push(blockingQuestionsItem(id, { questions, blocking: true }))
     this.unanswered.set(id, this.said())
-    this.hasQuestions = true
   }
 
   private takeAnswers({ call_id: id, output }: JsonRecord): void {
