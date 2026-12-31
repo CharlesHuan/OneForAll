@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { CodexAskedQuestions, CodexQuestion } from '@dsh-remote/protocol'
 import { checkedAnswers, choicesOf, invalidAnswer, wordsOf, type InteractionResponse } from './interactions.js'
 import { array, integer, record, string, type JsonRecord } from './virtual-values.js'
@@ -54,11 +54,12 @@ export function askedIn(item: JsonRecord): CodexAskedQuestions | undefined {
  * item before it that both have. `said` is what is known of the turn, in its order.
  */
 export function withQuestions(items: readonly JsonRecord[], said: readonly JsonRecord[]): readonly JsonRecord[] {
-  if (!said.some(item => askedIn(item) !== undefined && !items.some(({ id }) => id === item.id))) return items
+  if (!said.some(item => askedIn(item) !== undefined && !items.some(other => item.id !== undefined && other.id === item.id && askedIn(other)))) return items
+  const keys = new Map<JsonRecord, string>()
   let merged = items
   let end = 0
   for (const item of said) {
-    const at = merged.findIndex((other, index) => index >= end && isSame(other, item))
+    const at = merged.findIndex((other, index) => index >= end && isSame(other, item, keys))
     if (at >= 0) {
       end = at + 1
       // Older versions wrote only the text of the message.
@@ -68,11 +69,26 @@ export function withQuestions(items: readonly JsonRecord[], said: readonly JsonR
   return merged
 }
 
+/** Match ordinary messages across numbering changes without retaining the text in the file cache. */
+export function messageKey(text: unknown): string {
+  return createHash('sha256').update(typeof text === 'string' ? text.trim() : '').digest('base64url')
+}
+
 /** CodeX numbers messages again when it reads them. */
-function isSame(left: JsonRecord, right: JsonRecord): boolean {
-  if (left.id === right.id) return true
+function isSame(left: JsonRecord, right: JsonRecord, keys: Map<JsonRecord, string>): boolean {
+  if (left.id !== undefined && left.id === right.id) return true
+  if (left.type !== right.type) return false
+  if (typeof right.anchorKey === 'string') {
+    let key = keys.get(left)
+    if (key === undefined) {
+      const text = textOf(left)
+      key = text ? messageKey(text) : ''
+      keys.set(left, key)
+    }
+    return key !== '' && key === right.anchorKey
+  }
   const text = textOf(left)
-  return left.type === right.type && text !== '' && text === textOf(right)
+  return text !== '' && text === textOf(right)
 }
 
 const textOf = ({ text, content }: JsonRecord): string =>

@@ -137,7 +137,7 @@ export async function codexFixture({ threadId = THREAD, attention, others = [], 
   const start = () => turns.push({ id: newTurnId(), status: 'inProgress', startedAt: now(), items: [] })
   const report = (item, method = 'item/completed') => emit(method, { turnId: last().id, item: item.live })
   const fixture = {
-    turns, calls, logs, app, last,
+    threadId, turns, calls, logs, app, last,
     /** The workspace that phones may see. Another one takes the chat away from them. */
     root: ROOT,
     /** The file in which Codex says it keeps the chat. */
@@ -286,7 +286,7 @@ export function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'pho
     async open(cursor = phone.view && codexTimelineCursor(phone.view)) {
       taken = frames().length
       join = createCodexTimelineJoiner()
-      const opened = await peer.openStream({ streamId: `stream-${++streams}`, threadId: THREAD, timeline: cursor ?? {}, ...more })
+      const opened = await peer.openStream({ streamId: `stream-${++streams}`, threadId: codex.threadId, timeline: cursor ?? {}, ...more })
       assert.equal(opened.timeline, true)
       return phone.take()
     },
@@ -295,7 +295,7 @@ export function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'pho
       const { epoch, turnId, at } = codexTimelineCursor(phone.view)
       let page
       try {
-        page = await peer.call({ method: 'dsh/timeline', params: { threadId: THREAD, before: { epoch, turnId, at } } })
+        page = await peer.call({ method: 'dsh/timeline', params: { threadId: codex.threadId, before: { epoch, turnId, at } } })
       } catch (error) {
         // The order has changed. The new one arrives through the stream.
         if (error.code !== 'REQUEST_CONFLICT') throw error
@@ -311,7 +311,7 @@ export function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'pho
       while (phone.view.hasMore) await phone.older()
       return phone.view
     },
-    call: (method, params) => peer.call({ method, params: { threadId: THREAD, ...params } }),
+    call: (method, params) => peer.call({ method, params: { threadId: codex.threadId, ...params } }),
   }
   return phone
 }

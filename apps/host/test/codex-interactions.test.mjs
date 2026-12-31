@@ -1,11 +1,12 @@
 // What CodeX asks the user: confirmations, questions that stop it and questions that do not. The requests have the
 // form in which CodeX 0.177.4 and 0.180.0 send them.
 import assert from 'node:assert/strict'
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, link, mkdir, mkdtemp, open, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { StoredQuestions } from '../src/codex/stored-questions.ts'
 import { CodexAppServerError } from '../src/codex/app-server.ts'
 import { codexFixture, text, THREAD, timelinePhone } from './codex-fixture.mjs'
 
@@ -778,6 +779,8 @@ test('the list of what waits has every question until it is answered or over', a
   assert.deepEqual(await listed(), [])
 })
 
+const SAVED = '12345678-1234-1234-1234-123456789012'
+const home = process.env.CODEX_HOME
 const line = (type, payload) => JSON.stringify({ timestamp: '2026-01-01T00:00:00.000Z', type, payload })
 const event = payload => line('event_msg', payload)
 /** How CodeX writes the messages of a chat. An older chat has events without an id. */
@@ -801,13 +804,25 @@ const step = (id, value) => event({ type: 'item_completed', thread_id: THREAD, t
 const call = (id, input, name = 'request_user_input') => line('response_item', { type: 'function_call', id: `fc_${id}`, name, arguments: typeof input === 'string' ? input : JSON.stringify(input), call_id: id })
 const output = (id, value) => line('response_item', { type: 'function_call_output', id: `fco_${id}`, call_id: id, output: JSON.stringify(value) })
 
+async function sessionFile(t, lines) {
+  const root = await mkdtemp(join(tmpdir(), 'ofa-questions-'))
+  t.after(async () => {
+    if (home === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = home
+    await rm(root, { recursive: true, force: true })
+  })
+  process.env.CODEX_HOME = root
+  const folder = join(root, 'sessions', '2026', '01', '01')
+  await mkdir(folder, { recursive: true })
+  const path = join(folder, `rollout-2026-01-01T00-00-00-${SAVED}.jsonl`)
+  await writeFile(path, [line('session_meta', { id: SAVED }), ...lines].map(value => value.replaceAll(THREAD, SAVED) + '\n').join(''))
+  return path
+}
+
 /** A PC on which another program has run a chat, with the file it has written. */
 async function readBack(t, turns, lines) {
-  const folder = await mkdtemp(join(tmpdir(), 'ofa-questions-'))
-  t.after(() => rm(folder, { recursive: true, force: true }))
-  const path = join(folder, 'rollout chat.jsonl')
-  await writeFile(path, lines.map(value => `${value}\n`).join(''))
-  const codex = await codexFixture({ turns: turns.map((items, index) => ({
+  const path = await sessionFile(t, lines)
+  const codex = await codexFixture({ threadId: SAVED, turns: turns.map((items, index) => ({
     id: `turn-${index + 1}`, status: 'completed', startedAt: 1_700_000_000_000 + index * 1000, completedAt: 1_700_000_000_500 + index * 1000, items: items.map(disk => ({ live: {}, disk })),
   })) })
   t.after(() => codex.close())
@@ -818,6 +833,88 @@ async function readBack(t, turns, lines) {
 }
 const user = value => ({ type: 'userMessage', content: [text(value)] })
 const answer = (value, more) => ({ type: 'agentMessage', text: value, ...more })
+
+test('only a matching single-link Codex rollout may supply questions, even after the first read', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const index = new StoredQuestions()
+  const rows = async () => (await index.addTo(SAVED, [{ id: 'turn-1', items: [] }]))[0].items
+  const other = '12345678-1234-1234-1234-123456789099'
+  const another = path.replace(SAVED, other)
+  const copy = id => line('session_meta', { id }) + '\n' + asItem('turn-1').replace(THREAD, SAVED) + '\n'
+  await writeFile(another, copy(SAVED))
+  const outside = join(process.env.CODEX_HOME, `rollout-2026-01-01T00-00-00-${SAVED}.jsonl`)
+  await writeFile(outside, copy(SAVED))
+  for (const candidate of [outside, another, 'relative.jsonl', null]) {
+    index.locate(SAVED, candidate)
+    assert.deepEqual(await rows(), [])
+  }
+  index.locate(SAVED, path)
+  assert.equal((await rows()).length, 1)
+  await link(path, path + '.link')
+  assert.deepEqual(await rows(), [])
+  await rm(path)
+  await writeFile(path, copy(other))
+  assert.deepEqual(await rows(), [])
+  await writeFile(path, copy(SAVED))
+  assert.equal((await rows()).length, 1)
+  index.locate(SAVED, undefined)
+  assert.deepEqual(await rows(), [])
+})
+
+test('opening a large chat reads bounded edges once and looks back only for a visible native answer', async t => {
+  const path = await sessionFile(t, [begun('turn-1')])
+  const mib = 1024 * 1024
+  await truncate(path, 2 * mib - 245)
+  await appendFile(path, '\n' + asItem('turn-1').replace(THREAD, SAVED) + '\n')
+  await truncate(path, 12 * mib)
+  await appendFile(path, '\n' + asItem('turn-2').replace(THREAD, SAVED).replace('call_1', 'call_2') + '\n')
+  const probe = await open(path, 'r')
+  const proto = Object.getPrototypeOf(probe)
+  await probe.close()
+  const read = proto.read
+  let bytes = 0
+  t.mock.method(proto, 'read', async function (...args) {
+    const result = await read.apply(this, args)
+    bytes += result.bytesRead
+    return result
+  })
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const latest = () => index.addTo(SAVED, [{ id: 'turn-2', items: [] }])
+  for (const turns of await Promise.all([latest(), latest(), latest()])) assert.deepEqual(turns[0].items.map(i => i.id), ['call_2'])
+  assert.ok(bytes > 0 && bytes < 5 * mib)
+  const first = bytes
+  await latest()
+  assert.equal(bytes, first)
+  const older = () => index.addTo(SAVED, [{ id: 'turn-1', items: [user(envelope('call_1', [0, 'Staging']))] }])
+  assert.deepEqual((await older())[0].items.map(item => item.type), ['agentMessage', 'userMessage'])
+  assert.ok(bytes > first)
+  const total = bytes
+  await older()
+  assert.equal(bytes, total)
+})
+
+test('only native Codex records can add questions, including at the exact tail boundary', async t => {
+  const valid = asItem('turn-1')
+  const falseItem = asItem('turn-2').replace('"event_msg"', '"response_item"')
+  const falseCall = call('call_2', { questions: QUESTIONS }).replace('"response_item"', '"event_msg"')
+  const rest = [valid, begun('turn-2'), falseItem, falseCall].join('\n') + '\n'
+  const tail = rest + 'x'.repeat(4 * 1024 * 1024 - Buffer.byteLength(rest.replaceAll(THREAD, SAVED)) - 1)
+  const path = await sessionFile(t, ['x'.repeat(128 * 1024), tail])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const turns = await index.addTo(SAVED, ['turn-1', 'turn-2'].map(id => ({ id, items: [] })))
+  assert.deepEqual(turns.map(t => t.items.map(i => i.id)), [['call_1'], []])
+})
+
+test('an item with a known id and missing options is supplemented once', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [answer(ASKED_TEXT, { id: 'call_1' })] }])
+  assert.equal(turn.items.length, 1)
+  assert.deepEqual(turn.items[0].questions, ASKED)
+})
 
 for (const [name, write, given] of [
   ['as an item, which CodeX leaves out of an older chat', () => [asItem('turn-1')], []],
@@ -834,7 +931,7 @@ for (const [name, write, given] of [
       [user(reply), answer('Staging, by Friday.')],
     ]
     const { codex, phone } = await readBack(t, turns, [
-      line('session_meta', { id: THREAD }), begun('turn-1'), asks('Deploy the site'), said('I look at the settings.'), ...write(), said('I go on meanwhile.'),
+      begun('turn-1'), asks('Deploy the site'), said('I look at the settings.'), ...write(), said('I go on meanwhile.'),
       begun('turn-2'), asks(reply), said('Staging, by Friday.'),
     ])
     assert.deepEqual(asked(phone), [{ questions: SHOWN, answers: [{ id: '0', text: 'Staging' }, { id: '1', text: 'Friday' }] }])
@@ -913,7 +1010,7 @@ test('a chat is shown without its file, and with one that has other or endless l
 
 for (const withFile of [false, true]) {
   test(`a question in an older chat stays there when the turn is over, and can still be answered (${withFile ? 'with' : 'without'} its file)`, async t => {
-    const { codex, phone } = await working(t)
+    const { codex, phone } = await working(t, { threadId: SAVED })
     codex.domain.timelines.settleMs = 0
     codex.say('I look at the settings.')
     const itemId = codex.ask(ASKED, null)
@@ -922,11 +1019,8 @@ for (const withFile of [false, true]) {
     await phone.take()
     const [{ requestHandle }] = asked(phone)
     if (withFile) {
-      const folder = await mkdtemp(join(tmpdir(), 'ofa-questions-'))
-      t.after(() => rm(folder, { recursive: true, force: true }))
-      codex.path = join(folder, 'chat.jsonl')
       const { user: asks, said } = FORMS.events
-      await writeFile(codex.path, `${[begun('turn-1'), asks('Deploy the site'), said('I look at the settings.'), asItem('turn-1').replace('call_1', itemId), said('I go on meanwhile.')].join('\n')}\n`)
+      codex.path = await sessionFile(t, [begun('turn-1'), asks('Deploy the site'), said('I look at the settings.'), asItem('turn-1').replace('call_1', itemId), said('I go on meanwhile.')])
     }
     // CodeX does not give the question back.
     for (const _reading of [1, 2]) {
@@ -935,7 +1029,7 @@ for (const withFile of [false, true]) {
       assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle }])
       assert.deepEqual(spoken(phone), ['Deploy the site', 'I look at the settings.', ASKED_TEXT, 'I go on meanwhile.'])
     }
-    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] })
+    await respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] }, SAVED)
     await phone.take()
     assert.deepEqual(asked(phone)[0].answers, [{ id: '0', text: 'Staging' }])
   })
