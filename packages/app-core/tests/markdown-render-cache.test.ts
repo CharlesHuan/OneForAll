@@ -643,6 +643,46 @@ describe('Codex confirmations above the composer', () => {
     }
   })
 
+  it('opens for a new request that comes as another one goes, unless that one was on the screen', () => {
+    const hooks = [
+      vi.spyOn(React, 'useState').mockImplementation((initial?: unknown) => hookHarness.useState(initial)),
+      vi.spyOn(React, 'useMemo').mockImplementation(hookHarness.useMemo),
+      vi.spyOn(React, 'useRef').mockImplementation(hookHarness.useRef),
+      vi.spyOn(React, 'useEffect').mockImplementation(hookHarness.useEffect),
+    ]
+    try {
+      const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+      const request = (n: number): ApprovalActivity => ({ ...review, id: 'a' + n, approvalId: 'approval-' + n })
+      const frame = (pending: ApprovalActivity[], ready = true) => {
+        const draw = () => render({ onApproval: vi.fn(), onQuestion: vi.fn(), pending, ready })
+        let view = hookHarness.runRender(draw)
+        while (hookHarness.isDirty()) view = hookHarness.runRender(draw)
+        const [sheet] = collectElements(view, el => el.props?.onClose !== undefined)
+        return { open: sheet!.props!.visible, close: sheet!.props!.onClose as () => void }
+      }
+      expect(frame([request(1)]).open).toBe(true)
+      expect(frame([request(2)]).open).toBe(false)
+      const next = frame([request(3)])
+      expect(next.open).toBe(true)
+      // After a reconnect everything that has changed comes at once, before the chat is ready.
+      next.close()
+      expect(frame([request(3)], false).open).toBe(false)
+      expect(frame([request(4)], false).open).toBe(false)
+      const back = frame([request(4)])
+      expect(back.open).toBe(true)
+      // What the user has closed stays closed when only another request goes.
+      back.close()
+      expect(frame([request(4)]).open).toBe(false)
+      const both = frame([request(4), request(5)])
+      expect(both.open).toBe(true)
+      both.close()
+      expect(frame([request(5)]).open).toBe(false)
+    } finally {
+      hookHarness.reset()
+      for (const mock of hooks) mock.mockRestore()
+    }
+  })
+
   it('keeps requests visible while reconnecting but respects another panel and the active thread', () => {
     const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
     const props = { pending: [ask], ready: true, onApproval: vi.fn(), onQuestion: vi.fn() }

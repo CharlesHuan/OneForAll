@@ -1251,9 +1251,10 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       return
     }
     const waiting = new Set(pending.map(requestKey))
-    if (replaced) {
+    if (replaced && open) {
       // A finger can still be down on the old decision, even past the guard interval.
       // Leave the next request in the dock until the user explicitly opens it.
+      // With the dialog closed, a new request in the same update (as after a reconnect) opens it as usual.
       shown.current = waiting
       setOpen(false)
       return
@@ -1263,7 +1264,7 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
     shown.current = waiting
     // Do not steal focus while someone is typing their regular message.
     if (arrived && !Keyboard.isVisible?.()) setOpen(true)
-  }, [pending, ready, focused, suspended, replaced])
+  }, [pending, ready, focused, suspended, replaced, open])
   if (!current || !focused || suspended) return null
   const approval = current.kind === 'approval'
   const Icon = approval ? ShieldAlert : HelpCircle
