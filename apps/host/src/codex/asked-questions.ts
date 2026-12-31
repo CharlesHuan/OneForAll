@@ -53,7 +53,7 @@ export function askedIn(item: JsonRecord): CodexAskedQuestions | undefined {
  * CodeX does not give all questions back when it reads a turn. Those that are missing are added, each after the last
  * item before it that both have. `said` is what is known of the turn, in its order.
  */
-export function withQuestions(items: readonly JsonRecord[], said: readonly JsonRecord[], unanchoredAt = 0): readonly JsonRecord[] {
+export function withQuestions(items: readonly JsonRecord[], said: readonly JsonRecord[]): readonly JsonRecord[] {
   if (!said.some(item => askedIn(item) !== undefined && !items.some(other => item.id !== undefined && other.id === item.id && askedIn(other)))) return items
   const keys = new Map<JsonRecord, string>()
   let merged = items
@@ -65,8 +65,12 @@ export function withQuestions(items: readonly JsonRecord[], said: readonly JsonR
       // Older versions wrote only the text of the message.
       if (questionsIn(item) !== undefined && questionsIn(merged[at]!) === undefined) merged = merged.with(at, { ...merged[at]!, questions: item.questions })
     } else if (askedIn(item) !== undefined) {
-      // A reverse lookup can find the question without any preceding anchors.
-      if (!end) end = unanchoredAt
+      if (!end) {
+        // An image can make the opener too large to index. Keep it first, except on a page starting with this reply.
+        const first = merged[0]
+        const reply = first && repliesIn(first)?.some(part => part.itemId === undefined || part.itemId === item.id)
+        end = first?.type === 'userMessage' && !reply ? 1 : 0
+      }
       merged = merged.toSpliced(end++, 0, item)
     }
   }

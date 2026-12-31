@@ -2,7 +2,7 @@
 // form in which CodeX 0.177.4 and 0.180.0 send them.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { appendFile, link, mkdir, mkdtemp, open, rm, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, link, mkdir, mkdtemp, open, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1010,6 +1010,126 @@ async function readBack(t, turns, lines) {
 }
 const user = value => ({ type: 'userMessage', content: [text(value)] })
 const answer = (value, more) => ({ type: 'agentMessage', text: value, ...more })
+
+test('a question follows a photo opener even when the rollout skipped its entire image line', async t => {
+  const image = 'data:image/png;base64,' + 'A'.repeat(180_000)
+  const opener = { type: 'userMessage', content: [{ type: 'image', url: image }] }
+  const path = await sessionFile(t, [
+    begun('turn-1'), event({ type: 'user_message', message: '', images: [image] }),
+    call('call_blocking', { questions: [QUESTIONS[0]] }), asItem('turn-1'),
+  ])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const restore = async items => (await index.addTo(SAVED, [{ id: 'turn-1', items }]))[0].items
+  for (const first of [opener, user('Examine the photo')]) {
+    const restored = await restore([first, answer('Done')])
+    assert.deepEqual(restored.map(item => item.type), ['userMessage', 'userInput', 'agentMessage', 'agentMessage'])
+    assert.equal(restored[2].id, 'call_1')
+    assert.equal(restored[3].text, 'Done')
+  }
+})
+
+test('a recovered question precedes its reply even on a page beginning with that reply', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const reply = user(envelope('call_1', [0, 'Staging']))
+  const [{ items }] = await index.addTo(SAVED, [{ id: 'turn-1', items: [reply] }])
+  assert.deepEqual(items.map(item => item.type), ['agentMessage', 'userMessage'])
+})
+
+test('a blocking question following a multi-megabyte photo stays with the right turn', async t => {
+  const path = await sessionFile(t, [begun('turn-1')])
+  await truncate(path, 120_000)
+  await appendFile(path, '\n' + begun('turn-2') + '\n')
+  await truncate(path, 5 * 1024 * 1024)
+  await appendFile(path, '\n' + [
+    call('call_after_photo', { questions: [QUESTIONS[0]] }),
+    output('call_after_photo', { answers: { place: { answers: ['Staging'] } } }),
+    begun('turn-3'),
+  ].join('\n') + '\n')
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const pages = ['turn-1', 'turn-2', 'turn-3'].map(id => ({ id, items: [user(id)] }))
+  const restored = await index.addTo(SAVED, pages)
+  assert.deepEqual(restored.map(turn => turn.items.map(item => item.type)), [['userMessage'], ['userMessage', 'userInput'], ['userMessage']])
+  assert.deepEqual(restored[1].items[1].asked.answers, [{ id: 'place', text: 'Staging' }])
+})
+
+test('resolve a linked Codex home but do not follow a substituted directory below it', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const original = process.env.CODEX_HOME
+  const dir = await mkdtemp(join(tmpdir(), 'ofa-link-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const alias = join(dir, 'home')
+  await symlink(original, alias, 'junction')
+  process.env.CODEX_HOME = alias
+  const index = new StoredQuestions()
+  const rows = async file => {
+    index.locate(SAVED, file)
+    return (await index.addTo(SAVED, [{ id: 'turn-1', items: [] }]))[0].items.map(item => item.id)
+  }
+  assert.deepEqual(await rows(await realpath(path)), ['call_1'])
+  assert.deepEqual(await rows(path.replace(original, alias)), ['call_1'])
+  process.env.CODEX_HOME = dir
+  await symlink(join(original, 'sessions'), join(dir, 'sessions'), 'junction')
+  assert.deepEqual(await rows(path.replace(original, dir)), [])
+  assert.deepEqual(await rows(path), [])
+})
+
+test('a long session header is verified even in a photo-heavy chat', async t => {
+  const path = await sessionFile(t, [])
+  const write = id => writeFile(path, [
+    line('session_meta', { base_instructions: { text: 'x'.repeat(70 * 1024) }, id }),
+    'x'.repeat(6 * 1024 * 1024), asItem('turn-1').replace(THREAD, SAVED), '',
+  ].join('\n'))
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const rows = async () => (await index.addTo(SAVED, [{ id: 'turn-1', items: [] }]))[0].items
+  await write('not-this-session')
+  assert.deepEqual(await rows(), [])
+  await write(SAVED)
+  assert.deepEqual((await rows()).map(item => item.id), ['call_1'])
+})
+
+test('older questions survive added photos and a cold reopen without a visible reply', async t => {
+  const path = await sessionFile(t, [
+    begun('turn-1'), 'x'.repeat(1024 * 1024),
+    call('call_photo', { questions: [QUESTIONS[0]] }),
+    output('call_photo', { answers: { place: { answers: ['Staging'] } } }),
+    asItem('turn-1'),
+  ])
+  const open = () => {
+    const index = new StoredQuestions()
+    index.locate(SAVED, path)
+    return index
+  }
+  const check = async index => {
+    const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [user('Photo'), answer('Done')] }])
+    assert.deepEqual(turn.items.map(item => item.id).filter(Boolean), ['call_photo', 'call_1'])
+    assert.deepEqual(turn.items[1].asked.answers, [{ id: 'place', text: 'Staging' }])
+    assert.equal(turn.items[1].asked.requestHandle, undefined)
+  }
+  const active = open()
+  await check(active)
+  await truncate(path, 7 * 1024 * 1024)
+  await appendFile(path, '\n' + begun('turn-2') + '\n')
+  await check(active)
+  await check(open())
+})
+
+test('tool activity in a long turn cannot evict its earlier questions', async t => {
+  const path = await sessionFile(t, [
+    begun('turn-1'), asItem('turn-1'), call('call_early', { questions: [QUESTIONS[0]] }),
+    ...Array.from({ length: 4_200 }, (_, index) => step('tool-' + index)),
+    output('call_early', { answers: { place: { answers: ['Staging'] } } }),
+  ])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [user('Photo')] }])
+  assert.deepEqual(turn.items.map(item => item.id).filter(Boolean), ['call_1', 'call_early'])
+  assert.deepEqual(turn.items[2].asked.answers, [{ id: 'place', text: 'Staging' }])
+})
 
 test('only a matching single-link Codex rollout may supply questions, even after the first read', async t => {
   const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])

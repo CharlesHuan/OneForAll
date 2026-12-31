@@ -1,7 +1,7 @@
 import type { CodexAskedQuestions } from '@dsh-remote/protocol'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { askedIn, blockingQuestionsItem, messageKey, repliesIn, withQuestions } from './asked-questions.js'
 import type { HistoryTurn } from './history-reader.js'
 import { inputAnswer, inputQuestions } from './interactions.js'
@@ -10,7 +10,7 @@ import { array, isRecord, record, string, type JsonRecord } from './virtual-valu
 const BLOCK = 1024 * 1024
 const MAX_LINE_BYTES = 64 * 1024
 const TAIL = 4 * BLOCK
-const MAX_LOOKBACK = 128 * BLOCK
+const MAX_LOOKBACK = 256 * BLOCK
 const HEAD_BYTES = 512
 const MAX_FILES = 8
 const MAX_TURNS = 64
@@ -48,7 +48,8 @@ export class StoredQuestions {
     const known = this.files.get(threadId)
     this.files.delete(threadId)
     const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))
-    if (!sessionPath(home, path, threadId)) return
+    // The server can return the real path of a linked CODEX_HOME. Check its directory before any access in readOn.
+    if (typeof path !== 'string' || !isAbsolute(path) || ROLLOUT.exec(basename(path))?.[1] !== threadId) return
     this.files.set(threadId, known?.path === path && known.home === home ? known : new ChatFile(home, path, threadId))
     if (this.files.size > MAX_FILES) this.files.delete(this.files.keys().next().value!)
   }
@@ -82,19 +83,18 @@ class ChatFile {
   private mtime = 0
   private offset = 0
   private indexed = 0
-  private earliest = 0
+  private skipped = false
+  private missingTurn = false
+  private readonly covered = new Set<string>()
   private turnId = ''
   private rest: Buffer | undefined = Buffer.alloc(0)
-  private readonly older = new Map<string, { turnId: string; item: JsonRecord; offset: number; requested: boolean }>()
 
   constructor(readonly home: string, readonly path: string, private readonly threadId: string) {}
 
   read(turns: HistoryTurn[]): Promise<void> {
-    // Share the forward scan. Concurrent pages with their own answers
-    // must also get a lookup, including questions cached by the first read.
+    // Share a scan, then let a concurrent older page request the skipped portion if needed.
     const previous = this.reading
-    if (previous && !turns.some(turn => turn.items.some(item => repliesIn(item)))) return previous
-    const read = previous ? previous.then(() => this.readOn(turns)) : this.readOn(turns)
+    const read = previous ? previous.then(() => this.needsEarlier(turns) ? this.readOn(turns) : undefined) : this.readOn(turns)
     const done = read.catch(() => this.startAgain('')).finally(() => {
       if (this.reading === done) this.reading = undefined
     })
@@ -102,8 +102,11 @@ class ChatFile {
   }
 
   private async readOn(turns: HistoryTurn[]): Promise<void> {
-    const [home, target, before] = await Promise.all([realpath(this.home), realpath(this.path), lstat(this.path)])
-    if (!before.isFile() || before.nlink !== 1 || relative(home, target) !== relative(this.home, this.path)) return this.startAgain('')
+    const home = await realpath(this.home)
+    const base = sessionPath(this.home, this.path, this.threadId) ? this.home : home
+    if (!sessionPath(base, this.path, this.threadId)) return this.startAgain('')
+    const [target, before] = await Promise.all([realpath(this.path), lstat(this.path)])
+    if (!before.isFile() || before.nlink !== 1 || relative(home, target) !== relative(base, this.path)) return this.startAgain('')
     const file = await open(target, 'r')
     try {
       const stat = await file.stat()
@@ -111,20 +114,35 @@ class ChatFile {
       if (!stat.isFile() || stat.nlink !== 1 || ino !== before.ino || dev !== before.dev) return this.startAgain('')
       const identity = [dev, ino, birthtimeMs].join(':')
       if (identity !== this.identity || size < this.offset || size === this.offset && mtimeMs !== this.mtime) this.startAgain(identity)
-      // Bound retained anchors even if a single turn keeps growing for days.
-      if (this.indexed && size - this.indexed > TAIL) this.startAgain(identity)
+      // Follow ordinary appends without losing earlier requests or re-reading the same photos after every 4 MiB.
+      if (this.indexed && size - this.indexed > MAX_LOOKBACK) this.startAgain(identity)
       this.mtime = mtimeMs
       if (!this.indexed) this.indexed = size
       // Keep the beginning as an ordering anchor when one image spans most
       // of a conversation. Ignore the cut line on both sides of the gap.
-      if (size - this.offset > TAIL + MAX_LINE_BYTES) {
-        if (!this.offset) await this.forward(file, MAX_LINE_BYTES)
-        this.offset = this.earliest = size - TAIL - 1
+      if (!this.offset && size > TAIL + MAX_LINE_BYTES) {
+        await this.forward(file, MAX_LINE_BYTES)
+        this.skipped = true
+        this.covered.clear()
+        this.offset = size - TAIL - 1
         this.rest = undefined
         this.turnId = ''
       }
       if (this.offset < size) await this.forward(file, size)
-      if (this.earliest > 0 || this.older.size) await this.recoverMissing(file, turns)
+      if (this.needsEarlier(turns)) {
+        // The page crosses the gap. Replay bounded native records in file order so a call, its output and its turn
+        // stay together. Never parse long image lines. Cache this pass even if the file contains no questions.
+        this.startAgain(identity)
+        this.mtime = mtimeMs
+        this.indexed = size
+        if (size > MAX_LOOKBACK + MAX_LINE_BYTES) {
+          await this.forward(file, MAX_LINE_BYTES)
+          this.offset = size - MAX_LOOKBACK - 1
+          this.rest = undefined
+          this.turnId = ''
+        }
+        await this.forward(file, size)
+      }
     } finally {
       await file.close()
     }
@@ -136,8 +154,15 @@ class ChatFile {
       const { bytesRead } = await file.read(buffer, 0, Math.min(end - this.offset, buffer.length), this.offset)
       if (!bytesRead) throw new Error('Session changed during read')
       if (!this.offset) {
-        const end = buffer.subarray(0, bytesRead).indexOf(10)
-        const header = end < 0 ? {} : record(parsed(buffer.toString('utf8', 0, end)))
+        let meta = buffer.subarray(0, bytesRead)
+        // Instructions in session_meta can exceed the 64 KiB record limit. Still require a complete verified header.
+        if (meta.indexOf(10) < 0 && bytesRead < BLOCK) {
+          const extended = Buffer.allocUnsafe(BLOCK)
+          const read = await file.read(extended, 0, BLOCK, 0)
+          meta = extended.subarray(0, read.bytesRead)
+        }
+        const newline = meta.indexOf(10)
+        const header = newline < 0 ? {} : record(parsed(meta.toString('utf8', 0, newline)))
         if (header.type !== 'session_meta' || record(header.payload).id !== this.threadId) throw new Error('Unrelated session')
       }
       this.offset += bytesRead
@@ -145,72 +170,29 @@ class ChatFile {
     }
   }
 
-  /** A visible native reply can refer to a question that the App Server
-   * omitted. Read backwards only then. Each item_completed is self-contained.
-   * Skip image lines without decoding them or caching their surrounding text. */
-  private async recoverMissing(file: FileHandle, turns: HistoryTurn[]): Promise<void> {
-    const missing = new Set<string>()
-    for (const turn of turns) for (const item of turn.items) {
-      for (const { itemId } of repliesIn(item) ?? []) if (itemId && /^call_[\w-]{1,240}$/.test(itemId)) missing.add(itemId)
-    }
-    if (!missing.size) return
-    for (const turn of turns) for (const item of turn.items) if (askedIn(item)) missing.delete(String(item.id))
-    for (const items of this.turns.values()) for (const item of items) if (askedIn(item)) missing.delete(String(item.id))
-    for (const [id, entry] of this.older) if (missing.delete(id)) entry.requested = true
-    const floor = Math.max(0, this.offset - MAX_LOOKBACK)
-    if (!missing.size || this.earliest <= floor) return
-    const buffer = Buffer.allocUnsafe(BLOCK + MAX_LINE_BYTES + 1)
-    while (this.earliest > floor && missing.size) {
-      const start = Math.max(floor, this.earliest - BLOCK)
-      const base = Math.max(0, start - 1)
-      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, this.offset - base), base)
-      const block = buffer.subarray(0, bytesRead)
-      if (block.includes('"questions"')) {
-        let from = start > 0 ? block.indexOf(10) + 1 : 0
-        if (start > 0 && !from) from = block.length
-        for (; from < block.length && base + from <= this.earliest;) {
-          const end = block.indexOf(10, from)
-          if (end < 0) break
-          const line = block.subarray(from, end)
-          from = end + 1
-          if (line.length > MAX_LINE_BYTES || !line.includes('"questions"')) continue
-          const row = record(parsed(line.toString('utf8')))
-          if (row.type !== 'event_msg') continue
-          const event = record(row.payload)
-          const message = record(event.item)
-          if (event.type !== 'item_completed' || event.thread_id !== this.threadId || typeof event.turn_id !== 'string'
-            || message.type !== 'AgentMessage' || message.delivery !== 'async' || typeof message.id !== 'string'
-            || !/^call_[\w-]{1,240}$/.test(message.id)) continue
-          const item = asMessage(message)
-          if (!askedIn(item)) continue
-          const requested = missing.delete(message.id)
-          if (requested && this.older.size >= MAX_TURNS) {
-            const spare = [...this.older].find(([, entry]) => !entry.requested)
-            if (spare) this.older.delete(spare[0])
-          }
-          if (this.older.size < MAX_TURNS) this.older.set(message.id, { turnId: event.turn_id, item, offset: base + end, requested })
-          this.hasQuestions = true
+  private needsEarlier(turns: HistoryTurn[]): boolean {
+    if (!this.skipped) return false
+    if (this.missingTurn) return true
+    for (const turn of turns) {
+      // An item_completed has a turn ID but does not guarantee we saw the start of this turn.
+      if (!this.covered.has(turn.id) && (turn.items.length || !this.turns.has(turn.id))) return true
+      for (const item of turn.items) {
+        for (const { itemId } of repliesIn(item) ?? []) {
+          if (itemId && ![...this.turns.values()].some(rows => rows.some(row => row.id === itemId && askedIn(row)))) return true
         }
       }
-      this.earliest = start
     }
+    return false
   }
 
   restore(turn: HistoryTurn): HistoryTurn {
-    let items = withQuestions(turn.items, this.turns.get(turn.id) ?? [])
-    // The answer can start the next turn on another page. Put a missing
-    // question in its own turn, never alongside the new turn's reply.
-    const older = [...this.older.values()].filter(entry => entry.requested && entry.turnId === turn.id)
-    for (const { item } of older.sort((a, b) => a.offset - b.offset)) {
-      const index = items.findIndex(other => repliesIn(other)?.some(reply => reply.itemId === item.id))
-      items = withQuestions(items, [item], index < 0 ? items.length : index)
-    }
+    const items = withQuestions(turn.items, this.turns.get(turn.id) ?? [])
     return items === turn.items ? turn : { ...turn, items: [...items] }
   }
 
   private startAgain(identity: string): void {
-    Object.assign(this, { identity, offset: 0, indexed: 0, mtime: 0, earliest: 0, turnId: '', rest: Buffer.alloc(0), hasQuestions: false })
-    this.older.clear()
+    Object.assign(this, { identity, offset: 0, indexed: 0, mtime: 0, skipped: false, missingTurn: false, turnId: '', rest: Buffer.alloc(0), hasQuestions: false })
+    this.covered.clear()
     this.turns.clear()
     this.unanswered.clear()
   }
@@ -244,7 +226,10 @@ class ChatFile {
     if (kind === 'item_completed' && typeof payload.turn_id === 'string') this.turnId = payload.turn_id
     switch (kind) {
       case 'task_started':
-      case 'turn_context': return void (this.turnId = string(payload.turn_id) ?? this.turnId)
+      case 'turn_context':
+        this.turnId = string(payload.turn_id) ?? this.turnId
+        if (this.skipped && this.turnId) this.covered.add(this.turnId)
+        return
       case 'user_message':
       case 'agent_message': return this.add(this.said(), {
         type: kind === 'user_message' ? 'userMessage' : 'agentMessage', text: payload.message, delivery: payload.delivery, questions: payload.questions,
@@ -259,7 +244,12 @@ class ChatFile {
   private said(turnId = this.turnId): JsonRecord[] {
     const known = this.turns.get(turnId)
     if (known !== undefined) {
-      if (known.length >= MAX_ANCHORS) known.splice(0, MAX_ANCHORS / 2)
+      if (known.length >= MAX_ANCHORS) {
+        // Keep the question and its nearest preceding anchor, even if thousands of tool calls follow it.
+        const oldest = known.splice(0, MAX_ANCHORS / 2)
+        const keep = oldest.filter((item, at) => askedIn(item) || askedIn(oldest[at + 1] ?? known[0]!))
+        known.unshift(...keep.slice(-2 * MAX_TURNS))
+      }
       return known
     }
     const [id, before] = [...this.turns].at(-2) ?? []
@@ -289,7 +279,8 @@ class ChatFile {
 
   private takeCall({ name, call_id: id, arguments: input }: JsonRecord): void {
     const questions = name === TOOL ? inputQuestions(record(parsed(input)).questions) : undefined
-    if (!this.turnId || questions === undefined || typeof id !== 'string' || id === '') return
+    if (questions === undefined || typeof id !== 'string' || id === '') return
+    if (!this.turnId) { this.missingTurn = true; return }
     if (this.unanswered.size >= MAX_TURNS) this.unanswered.delete(this.unanswered.keys().next().value!)
     this.said().push(blockingQuestionsItem(id, { questions, blocking: true }))
     this.unanswered.set(id, this.said())
