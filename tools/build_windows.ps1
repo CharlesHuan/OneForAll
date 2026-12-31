@@ -200,7 +200,7 @@ try {
     Write-KitJson (Join-Path $stage 'client_manifest.json') ([ordered]@{
         version = $version; built_at = $built; exe_sha256 = Get-KitHash $client
         exe_size = [IO.FileInfo]::new($client).Length; download_path = '/download/EVA-Hub-Connect.exe'
-        changelog = "See why each Hub address failed. Verify a replacement certificate before requesting access again. Includes Remote Host $hostVersion."
+        changelog = "Stream large Codex chat uploads with lower memory use. Includes Remote Host $hostVersion for mobile questions and file downloads."
     })
     $meta = Join-Path $stage 'bundle.json'
     Write-KitJson $meta ([ordered]@{ version = $hostVersion; host = 'eva-remote-host.mjs'; service = 'EvaHubRemoteService.exe' })
@@ -210,7 +210,7 @@ try {
         version = $hostVersion; built_at = $built; sha256 = Get-KitHash $zip; size_bytes = [IO.FileInfo]::new($zip).Length
         artifact_name = 'eva-remote-bundle.zip'; download_path = '/download/remote/eva-remote-bundle.zip'
         min_client_version = '2.5.2'; requires_idle = $true
-        changelog = 'Bundle the Windows service for client 2.5.17 with the matching Remote Host runtime.'
+        changelog = 'Handle Codex questions and approvals from Android. Update the Android app and the Windows client together.'
     })
     if ($IncludeNode) {
         $meta = Join-Path $stage 'runtime.json'
