@@ -1029,6 +1029,40 @@ test('a question follows a photo opener even when the rollout skipped its entire
   }
 })
 
+for (const typed of ['text', 'image', 'item']) {
+  test('question follows a photo sent midway through a turn (' + typed + ')', async t => {
+    const image = 'data:image/png;base64,' + 'A'.repeat(5 * 1024 * 1024)
+    const first = FORMS.events.user('Review these')
+    const caption = typed === 'image' ? '' : 'And this one'
+    const middle = typed === 'item'
+      ? event({ type: 'item_completed', thread_id: THREAD, turn_id: 'turn-1', item: {
+          type: 'UserMessage', id: 'image-1', content: [{ type: 'image', url: image }, { type: 'text', text: caption }],
+        } })
+      : event({ type: 'user_message', message: caption, images: [image] })
+    const path = await sessionFile(t, [begun('turn-1'), first, FORMS.events.said('Reading'), middle, asItem('turn-1')])
+    const index = new StoredQuestions()
+    index.locate(SAVED, path)
+    const photo = { type: 'userMessage', id: 'renumbered-photo', content: [{ type: 'image', url: '' }, text(caption)] }
+    const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [user('Review these'), answer('Reading'), photo, answer('Done')] }])
+    assert.strictEqual(turn.items[2], photo)
+    assert.equal(turn.items[3].id, 'call_1')
+  })
+}
+
+test('questions on early pages survive more than 64 later requests', async t => {
+  const turns = Array.from({ length: 100 }, (_, n) => ({ id: 'turn-' + n, items: [user('Task ' + n), answer('Done')] }))
+  const path = await sessionFile(t, turns.flatMap(({ id }) => [begun(id), asItem(id).replace('call_1', 'question-' + id)]))
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  // Cross the cache boundary in both directions, and include older clients' single whole-history read.
+  for (const end of [100, 20, 10, 70, 90, 30, 40]) {
+    const older = await index.addTo(SAVED, turns.slice(end - 10, end))
+    assert.deepEqual(older.map(({ items }) => items[1].id), older.map(({ id }) => 'question-' + id))
+  }
+  const all = await index.addTo(SAVED, turns)
+  assert.deepEqual(all.map(({ items }) => items[1].id), turns.map(({ id }) => 'question-' + id))
+})
+
 test('a recovered question precedes its reply even on a page beginning with that reply', async t => {
   const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
   const index = new StoredQuestions()

@@ -82,10 +82,16 @@ export function messageKey(text: unknown): string {
   return createHash('sha256').update(typeof text === 'string' ? text.trim() : '').digest('base64url')
 }
 
+export const hasPhoto = (content: unknown): boolean => array(content).some(part => {
+  const { type } = record(part)
+  return type === 'image' || type === 'inputImage' || type === 'input_image' || type === 'Image'
+})
+
 /** CodeX numbers messages again when it reads them. */
 function isSame(left: JsonRecord, right: JsonRecord, keys: Map<JsonRecord, string>): boolean {
   if (left.id !== undefined && left.id === right.id) return true
   if (left.type !== right.type) return false
+  if (right.photo && left.type === 'userMessage' && hasPhoto(left.content)) return true
   if (typeof left.id === 'string' && typeof right.id === 'string' && !NUMBERED.test(left.id)
     && !NUMBERED.test(right.id) && askedIn(left) && askedIn(right)) return false
   if (typeof right.anchorKey === 'string') {

@@ -2,7 +2,7 @@ import type { CodexAskedQuestions } from '@dsh-remote/protocol'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { askedIn, blockingQuestionsItem, messageKey, repliesIn, withQuestions } from './asked-questions.js'
+import { askedIn, blockingQuestionsItem, hasPhoto, messageKey, repliesIn, withQuestions } from './asked-questions.js'
 import type { HistoryTurn } from './history-reader.js'
 import { inputAnswer, inputQuestions } from './interactions.js'
 import { array, isRecord, record, string, type JsonRecord } from './virtual-values.js'
@@ -14,6 +14,8 @@ const MAX_LOOKBACK = 256 * BLOCK
 const HEAD_BYTES = 512
 const MAX_FILES = 8
 const MAX_TURNS = 64
+// Bound the exceptional whole-history read of older clients independently of ordinary timeline pages.
+const MAX_PAGE_TURNS = 512
 const MAX_ANCHORS = 2048
 const WAIT_MS = 800
 
@@ -71,6 +73,9 @@ export class StoredQuestions {
 
 class ChatFile {
   private readonly turns = new Map<string, JsonRecord[]>()
+  // Retain only ids for older evicted questions. On a page miss prioritise that page during the bounded replay.
+  private readonly evicted = new Set<string>()
+  private page = new Set<string>()
   /** The calls that have no answer yet, and the turns in which they are. */
   private readonly unanswered = new Map<string, JsonRecord[]>()
   // CodeX appends to the rollout. Never start another scan while one for
@@ -113,6 +118,7 @@ class ChatFile {
       if (identity !== this.identity || size < this.offset || size === this.offset && mtimeMs !== this.mtime) this.startAgain(identity)
       // Follow ordinary appends without losing earlier requests or re-reading the same photos after every 4 MiB.
       if (this.indexed && size - this.indexed > MAX_LOOKBACK) this.startAgain(identity)
+      this.page = new Set(turns.slice(-MAX_PAGE_TURNS).map(turn => turn.id))
       this.mtime = mtimeMs
       if (!this.indexed) this.indexed = size
       // Keep the beginning as an ordering anchor when one image spans most
@@ -168,6 +174,7 @@ class ChatFile {
   }
 
   private needsEarlier(turns: HistoryTurn[]): boolean {
+    if (turns.slice(-MAX_PAGE_TURNS).some(turn => this.evicted.has(turn.id))) return true
     if (!this.skipped) return false
     if (this.missingTurn) return true
     for (const turn of turns) {
@@ -191,6 +198,7 @@ class ChatFile {
     Object.assign(this, { identity, offset: 0, indexed: 0, mtime: 0, skipped: false, missingTurn: false, turnId: '', rest: Buffer.alloc(0) })
     this.covered.clear()
     this.turns.clear()
+    this.evicted.clear()
     this.unanswered.clear()
   }
 
@@ -198,12 +206,37 @@ class ChatFile {
     let start = 0
     for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
       const line = chunk.subarray(start, end)
-      if (this.rest && this.rest.length + line.length <= MAX_LINE_BYTES) this.takeLine(this.rest.length === 0 ? line : Buffer.concat([this.rest, line]))
+      if (this.rest) {
+        if (this.rest.length + line.length <= MAX_LINE_BYTES) this.takeLine(this.rest.length === 0 ? line : Buffer.concat([this.rest, line]))
+        else this.takePhoto(Buffer.concat([this.rest, line], MAX_LINE_BYTES))
+      }
       this.rest = Buffer.alloc(0)
       start = end + 1
     }
     const rest = chunk.subarray(start)
-    this.rest = this.rest === undefined || this.rest.length + rest.length > MAX_LINE_BYTES ? undefined : Buffer.concat([this.rest, rest])
+    if (!this.rest) return
+    if (this.rest.length + rest.length > MAX_LINE_BYTES) {
+      this.takePhoto(Buffer.concat([this.rest, rest], MAX_LINE_BYTES))
+      this.rest = undefined
+    } else this.rest = Buffer.concat([this.rest, rest])
+  }
+
+  // An additional photo can arrive after work has begun. Only read the metadata preceding the array,
+  // as an ordering anchor. Never parse the image bytes or recover a question from a partial record.
+  private takePhoto(prefix: Buffer): void {
+    const kind = KIND.exec(prefix.toString('latin1', 0, HEAD_BYTES))?.[1]
+    if (kind !== 'user_message' && kind !== 'item_completed') return
+    const head = prefix.toString('utf8')
+    const start = head.search(kind === 'user_message' ? /,\s*"images"\s*:\s*\[/u : /,\s*"content"\s*:\s*\[/u)
+    if (start < 0) return
+    const row = record(parsed(head.slice(0, start) + (kind === 'user_message' ? '}}' : '}}}')))
+    const p = record(row.payload)
+    if (row.type !== 'event_msg' || p.type !== kind || p.thread_id != null && p.thread_id !== this.threadId) return
+    if (kind === 'user_message') this.add(this.said(), { type: 'userMessage', text: p.message, photo: true })
+    else if (record(p.item).type === 'UserMessage' && typeof p.turn_id === 'string') {
+      this.turnId = p.turn_id
+      this.add(this.said(), { type: 'userMessage', id: record(p.item).id, photo: true })
+    }
   }
 
   private takeLine(line: Buffer): void {
@@ -231,6 +264,7 @@ class ChatFile {
       case 'user_message':
       case 'agent_message': return this.add(this.said(), {
         type: kind === 'user_message' ? 'userMessage' : 'agentMessage', text: payload.message, delivery: payload.delivery, questions: payload.questions,
+        photo: kind === 'user_message' && array(payload.images).length > 0,
       })
       case 'item_completed': return this.takeItem(this.said(string(payload.turn_id)), record(payload.item))
       case 'function_call': return this.takeCall(payload)
@@ -252,7 +286,14 @@ class ChatFile {
     }
     const [id, before] = [...this.turns].at(-2) ?? []
     if (id !== undefined && !before!.some(item => askedIn(item) !== undefined)) this.turns.delete(id)
-    if (this.turns.size >= MAX_TURNS) this.turns.delete(this.turns.keys().next().value!)
+    if (this.turns.size >= MAX_TURNS) {
+      for (const [old, rows] of this.turns) {
+        if (this.page.has(old)) continue
+        if (rows.some(row => askedIn(row))) this.evicted.add(old)
+        this.turns.delete(old)
+        break
+      }
+    }
     const said: JsonRecord[] = []
     this.turns.set(turnId, said)
     return said
@@ -267,11 +308,12 @@ class ChatFile {
    * Codex versions can record the same message twice, with and without id. */
   private add(said: JsonRecord[], item: JsonRecord): void {
     const anchorKey = messageKey(item.text)
-    const twin = said.findLast(other => other.type === item.type && other.anchorKey === anchorKey && (other.id === undefined) !== (item.id === undefined))
+    const twin = said.findLast(other => other.type === item.type && (other.id === undefined) !== (item.id === undefined)
+      && (other.anchorKey === anchorKey || item.photo && other.photo))
     const asked = askedIn(item) !== undefined
-    const entry = asked ? { ...item, anchorKey } : { type: item.type, id: item.id, anchorKey }
+    const entry = asked ? { ...item, anchorKey } : { type: item.type, id: item.id, anchorKey, ...(item.photo ? { photo: true } : {}) }
     if (!twin) said.push(entry)
-    else Object.assign(twin, asked ? entry : {}, { id: twin.id ?? item.id })
+    else Object.assign(twin, asked ? entry : {}, { id: twin.id ?? item.id, photo: twin.photo || item.photo })
   }
 
   private takeCall({ name, call_id: id, arguments: input }: JsonRecord): void {
@@ -300,7 +342,8 @@ class ChatFile {
 
 function asMessage({ type, id, content, delivery, questions }: JsonRecord): JsonRecord {
   const text = array(content).flatMap(part => string(record(part).text) ?? []).join('\n')
-  return { type: type === 'UserMessage' ? 'userMessage' : 'agentMessage', id, text, delivery, questions }
+  return { type: type === 'UserMessage' ? 'userMessage' : 'agentMessage', id, text, delivery, questions,
+    photo: type === 'UserMessage' && hasPhoto(content) }
 }
 
 function parsed(value: unknown): unknown {
