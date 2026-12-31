@@ -168,11 +168,13 @@ import {
 import {
   ChatItemView,
   ChatProcessGroup,
+  CodexRequestDock,
   getUserBubblePalettes,
   MarkdownChunkRow,
 } from '../src/screens/chat/messages'
 import { WholeText } from '../src/screens/chat/whole-text'
-import type { ApprovalActivity, ChatMessage, QuestionActivity } from '../src/types'
+import { useChatTranscript } from '../src/screens/chat/use-chat-transcript'
+import type { ApprovalActivity, ChatMessage, QuestionActivity, RemoteSession } from '../src/types'
 
 type ElementNode = { type: unknown; props?: Record<string, unknown> }
 
@@ -538,6 +540,42 @@ describe('chat message palette cache and targeted busyAction handling', () => {
     expect(questionBusyButtons.some(el => (el.props?.accessibilityState as { busy?: boolean } | undefined)?.busy === true)).toBe(true)
 
     storeState.busyAction = undefined
+  })
+})
+
+describe('Codex confirmations above the composer', () => {
+  const session = { sessionId: 'codex:one', backend: 'codex', running: true } as RemoteSession
+  const ask: QuestionActivity = {
+    kind: 'question', sessionId: session.sessionId, id: 'q', createdAt: 2,
+    questions: [{ id: 'format', question: 'Which format?' }],
+    asked: { requestHandle: 'ask-1', questions: [{ id: 'format', question: 'Which format?', options: [] }] },
+  }
+  const review: ApprovalActivity = {
+    kind: 'approval', sessionId: session.sessionId, id: 'a', createdAt: 3, approvalId: 'approval-1', toolName: 'npm',
+  }
+  const chat = (messages: (QuestionActivity | ApprovalActivity)[], selected = session) =>
+    useChatTranscript({ session: selected, sessions: [selected], messages, hostId: 'pc' })
+
+  it('exposes each current request in one place and puts the outcome back into history', () => {
+    const past: QuestionActivity = { ...ask, id: 'old', asked: { questions: [] }, outcome: 'unavailable' }
+    const opened = chat([past, ask, review])
+    expect(opened.codexRequests).toEqual([ask, review])
+    expect(opened.visibleMessages).toEqual([past])
+    const closed = chat([{ ...ask, outcome: 'answered' }, { ...review, outcome: 'rejected' }])
+    expect(closed.codexRequests).toEqual([])
+    expect(closed.visibleMessages.map(item => item.id)).toEqual(['q', 'a'])
+    expect(chat([{ ...ask, sessionId: 'codex:other' }]).codexRequests).toEqual([])
+    expect(chat([ask, review], { ...session, backend: 'antigravity' } as RemoteSession).visibleMessages).toEqual([ask, review])
+  })
+
+  it('hides the dock until the current thread is ready and closes when the last request goes away', () => {
+    const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+    const props = { pending: [ask], ready: true, onApproval: vi.fn(), onQuestion: vi.fn() }
+    expect(render({ ...props, ready: false })).toBeNull()
+    expect(render(props)).not.toBeNull()
+    expect(render({ ...props, pending: [] })).toBeNull()
+    expect(props.onApproval).not.toHaveBeenCalled()
+    expect(props.onQuestion).not.toHaveBeenCalled()
   })
 })
 

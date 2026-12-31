@@ -316,6 +316,7 @@ export function createStyles(
       ...floatingShadow(colors, 'low'),
     },
     permissionHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    requestDock: { marginBottom: 6, padding: 10, borderRadius: radius.md, backgroundColor: colors.warningSoft },
     permissionIcon: { width: 36, height: 36, borderRadius: radius.md, backgroundColor: colors.warningSoft, alignItems: 'center', justifyContent: 'center' },
     permissionHeaderCopy: { flex: 1, gap: 1 },
     permissionTitle: { ...t.bodyStrong, color: colors.ink },

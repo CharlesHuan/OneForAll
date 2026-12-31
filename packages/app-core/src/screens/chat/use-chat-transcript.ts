@@ -5,7 +5,7 @@ import type { ChatSection } from '../../state/message-helpers'
 import { chatSections, inboxQueuedItems, inboxRpcIds, mergeReplyReasoning } from '../../state/message-helpers'
 import { extractReferencedFiles, parseMarkdownBlocks } from '../../ui/markdown'
 import { aggregateTurnUsageByTurn } from '../chat-process'
-import type { AgentTeamState, ChatItem, RemoteSession, TeamMemberSnapshot, TeamTaskSnapshot } from '../../types'
+import type { AgentTeamState, ApprovalActivity, QuestionActivity, ChatItem, RemoteSession, TeamMemberSnapshot, TeamTaskSnapshot } from '../../types'
 import { chunkTranscriptSections, isSectionLive, type DisplayChatSection } from './transcript-chunks'
 import { useSessionUiArtifacts } from './use-session-ui-artifacts'
 
@@ -16,7 +16,14 @@ export function useChatTranscript({ session, sessions, messages, hostId }: { ses
   const idleSubmissionIds = useMemo(() => new Set(session?.running === true ? [] : messages.flatMap(item =>
     item.kind === 'message' && item.submittedWhileIdle && item.requestRpcId !== undefined ? [item.requestRpcId] : [])),
   [messages, session?.running])
+  const codexRequests = useMemo(() => session?.backend === 'codex'
+    ? messages.filter((item): item is ApprovalActivity | QuestionActivity =>
+      item.sessionId === session.sessionId && (item.kind === 'approval'
+        ? item.outcome === undefined
+        : item.kind === 'question' && item.outcome === undefined && item.asked?.requestHandle !== undefined))
+    : [], [session?.backend, session?.sessionId, messages])
   const visibleMessages = useMemo(() => (session?.backend === 'codex' ? mergeReplyReasoning(messages) : messages).filter(item =>
+    item.kind === 'approval' || item.kind === 'question' ? !codexRequests.includes(item) :
     item.kind !== 'message' || (item.role !== 'system' && !item.context && !item.usageOnly && (item.sendState !== 'queued'
       || (item.requestRpcId !== undefined && idleSubmissionIds.has(item.requestRpcId)))
       && (
@@ -26,7 +33,7 @@ export function useChatTranscript({ session, sessions, messages, hostId }: { ses
         || (item.files?.length ?? 0) > 0
         // Output-less failure turns keep an empty assistant row carrying only the
         // turnEnd reason — it must stay visible so the failure is explainable.
-        || item.turnEnd !== undefined))), [messages, session?.backend, idleSubmissionIds])
+        || item.turnEnd !== undefined))), [messages, session?.backend, idleSubmissionIds, codexRequests])
   const turnUsageByTurn = useMemo(() => aggregateTurnUsageByTurn(messages), [messages])
   // Feed the previous list back so untouched groups keep their identity; the
   // streaming delta then only rebuilds the group that actually changed.
@@ -121,5 +128,5 @@ export function useChatTranscript({ session, sessions, messages, hostId }: { ses
       ...(typeof record.failure === 'string' ? { failure: record.failure } : {}),
     }
   }, [session?.projections?.values])
-  return { visibleMessages, visibleSections, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState }
+  return { codexRequests, visibleMessages, visibleSections, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState }
 }
