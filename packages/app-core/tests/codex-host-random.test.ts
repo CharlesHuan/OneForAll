@@ -16,6 +16,8 @@ const REQUESTS: Array<(id: string) => [method: string, params: object]> = [
   id => ['item/permissions/requestApproval', { reason: id, permissions: { network: { enabled: true } } }],
   id => ['mcpServer/elicitation/request', { itemId: undefined, serverName: 'tickets', mode: 'form', message: id, requestedSchema: { type: 'object', properties: {} }, _meta: null }],
   id => ['item/tool/requestUserInput', { itemId: `ask-${id}`, isBlocking: true, questions: [{ id: 'a', header: id, question: 'Which?', isOther: true, isSecret: false, options: [{ label: 'One', description: '' }] }] }],
+  // CodeX does not insist on this one.
+  id => ['item/tool/requestUserInput', { itemId: `ask-${id}`, isBlocking: false, autoResolutionMs: 4_000, questions: [{ id: 'a', header: id, question: 'Which?', isOther: true, isSecret: true, options: null }] }],
 ]
 const isAllowed = (result: any) => result.decision === 'accept' || result.action === 'accept' || result.scope !== undefined && Object.keys(result.permissions).length > 0
   || result.answers !== undefined && Object.keys(result.answers).length > 0
@@ -46,7 +48,7 @@ const repliesIn = (text: string): Array<{ answer: string; question: string; ques
   JSON.parse(/^<send_user_message_question_reply>\n(.*)\n<\/send_user_message_question_reply>$/su.exec(text)?.[1] ?? '[]')
 const promptsStored = () => app.pc.codex.turns.flatMap(turn => turn.items.flatMap(({ disk }) => disk.type === 'userMessage'
   ? [(disk.content as Array<{ text?: string }>).map(part => part.text ?? '').join('')] : []))
-const asShown = (text: string) => repliesIn(text).map(({ question, answer }) => `> ${question}\n\n${answer}`).join('\n\n') || text
+const asShown = (text: string) => repliesIn(text).map(({ question, answer }) => `${question}\n${answer}`).join('\n\n') || text
 
 /** All messages, questions and commands that CodeX has stored. */
 const stored = () => app.pc.codex.turns.flatMap(turn => turn.items.flatMap(({ disk }) => disk.type === 'userMessage'
@@ -75,6 +77,8 @@ async function conversation(seed: number, log: string[]) {
   let questionIds = 0
   /** What the user has allowed or answered, by the number of the request. */
   const allowed = new Set<string>()
+  /** The messages with questions whose card has said that an answer begins a new turn. */
+  const agreed = new Set<string>()
   /** Prompts of the phone that CodeX has taken, over all restarts of the PC. */
   const taken: string[] = []
   const sent: Array<{ words: string; result?: string }> = []
@@ -88,6 +92,9 @@ async function conversation(seed: number, log: string[]) {
     const { call } = server
     waiting = []
     server.call = async (method, params) => {
+      if (method === 'turn/start') for (const { questionItemId } of repliesIn((params.input as Array<{ text: string }>)[0]!.text)) {
+        expect(agreed.has(JSON.parse(questionItemId)[1]), 'no turn begins without the user').toBe(true)
+      }
       // Another device can be faster by a moment.
       if (method === 'turn/start' && !running() && chance(0.15)) { app.pc.codex.begin(input()); answer = undefined }
       const result = await call.call(server, method, params)
@@ -165,7 +172,8 @@ async function conversation(seed: number, log: string[]) {
         if (decision === 'accept') allowed.add((reason ?? message)!)
         void phone.get().answerCodex(SESSION, row.approvalId, { decision })
       } else if (row?.kind === 'question') {
-        const { questions, answers = [], blocking, requestHandle } = row.asked!
+        const { questions, answers = [], blocking, startsTurn, requestHandle } = row.asked!
+        if (startsTurn) agreed.add(row.id.slice(row.turn!.length + 1))
         const open = questions.filter(({ id }) => !answers.some(answer => answer.id === id))
         const chosen = blocking ? open : open.filter((_question, index) => index === 0 || chance(0.5))
         const isSkipped = blocking && chance(0.3)
@@ -240,6 +248,9 @@ async function conversation(seed: number, log: string[]) {
   // Nothing that has stopped CodeX is open any more. The other questions can be answered as long as the PC waits for them.
   const waits = [...app.pc.codex.domain.timelines.questions.in('thread-1')].filter(asked => asked.waits).map(asked => asked.handle)
   expect(phone.rows().map(handleOf).filter(handle => handle !== undefined).sort()).toEqual(waits.sort())
+  // What was asked before a turn was stopped or has failed is over.
+  const stopped = app.pc.codex.turns.findLastIndex(({ status }) => status !== 'completed')
+  for (const row of phone.rows()) if (handleOf(row) !== undefined) expect(app.pc.codex.turns.findIndex(({ id }) => id === row.turn)).toBeGreaterThan(stopped)
   // CodeX has every answer once, and the phone shows the same. A question can have been taken back together with its turn.
   const answers = promptsStored().flatMap(repliesIn)
   expect(new Set(answers.map(({ questionItemId }) => questionItemId)).size).toBe(answers.length)

@@ -69,11 +69,15 @@ export interface ProjectedNativeEvent {
   view?: ToolEventView
 }
 
-/** The items of a turn in their order, each with the tool pictures that are shown with it. */
+/**
+ * The items of a turn in their order, each with the tool pictures that are shown with it. An answer to a question never
+ * counts as the opener: the message that has begun the turn may only not have been reported yet.
+ */
 export function codexTurnItems(value: unknown): Array<{ item: JsonRecord; images: JsonRecord[]; opener: boolean }> {
   const items = coalesceCodexSubAgentActivities(array(value))
   const toolImages = items.flatMap(toolOutputImageBlocks)
-  const opener = items.findIndex(item => item.type === 'userMessage')
+  const first = items.findIndex(item => item.type === 'userMessage')
+  const opener = first >= 0 && repliesIn(items[first]!) === undefined ? first : -1
   const imageOwner = items.findLastIndex(item => item.type === 'agentMessage')
   return items.map((item, index) => ({ item, images: index === imageOwner ? toolImages : [], opener: index === opener }))
 }

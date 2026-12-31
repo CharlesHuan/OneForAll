@@ -135,9 +135,9 @@ export function repliesIn(item: JsonRecord): QuestionReply[] | undefined {
   return known.length > 0 && known.length === replies.length ? known : undefined
 }
 
-/** As every client of CodeX shows them. */
+/** Without the marks for a quotation: a phone takes these for a message that the user has quoted. */
 export const readableReplies = (replies: readonly QuestionReply[]): string =>
-  replies.map(({ question, answer }) => `> ${question}\n\n${answer}`).join('\n\n')
+  replies.map(({ question, answer }) => `${question}\n${answer}`).join('\n\n')
 
 function replyMessage(itemId: string, replies: ReadonlyArray<{ index: number; question: string; answer: string }>): string {
   const entries = replies.map(({ index, question, answer }) => ({
@@ -165,15 +165,15 @@ export interface WaitingQuestions {
   readonly turnId: string
   readonly itemId: string
   readonly questions: readonly CodexQuestion[]
-  /** What CodeX has accepted, and in which turn. CodeX takes it into the chat when it gets to it. */
-  readonly sent: Map<string, { answer: string; turnId?: string }>
+  /** What CodeX has accepted, when, and in which turn. CodeX takes it into the chat when it gets to it. */
+  readonly sent: Map<string, { answer: string; at: number; turnId?: string }>
   waits: boolean
 }
 
 /**
  * The questions CodeX has asked since the PC program runs. Only these can be answered with a card: a question that
  * was read from the history can be from another program or long over. They do not hold up anything, so they wait
- * until they are answered or the user goes on with something else.
+ * until they are answered, a turn is stopped or fails, or the user goes on with something else.
  */
 export class AskedQuestions {
   /** Called when a message with questions begins to wait for the user, and when it no longer does. */
@@ -202,11 +202,11 @@ export class AskedQuestions {
   }
 
   accepted(asked: WaitingQuestions, answers: ReadonlyArray<{ id: string; text: string }>, turnId: string | undefined): void {
-    for (const { id, text } of answers) asked.sent.set(id, { answer: text, turnId })
+    for (const { id, text } of answers) asked.sent.set(id, { answer: text, at: Date.now(), turnId })
     this.update(asked)
   }
 
-  /** The turn has ended before CodeX got to the answer. */
+  /** The turn has ended before CodeX got to the answer, or was taken back. */
   lost(asked: WaitingQuestions, id: string): void {
     asked.sent.delete(id)
     this.update(asked)
@@ -268,10 +268,12 @@ export function addReply(asked: readonly QuestionsInChat[], { itemId, index, que
   meant?.answers.set(meant.questions.find(isOpen(meant))!.id, answer)
 }
 
-export const askedNow = (questions: readonly CodexQuestion[], answers: ReadonlyMap<string, string>, requestHandle?: string): CodexAskedQuestions => ({
+export const askedNow = (
+  questions: readonly CodexQuestion[], answers: ReadonlyMap<string, string>, open?: Pick<CodexAskedQuestions, 'requestHandle' | 'startsTurn'>,
+): CodexAskedQuestions => ({
   questions,
   ...(answers.size === 0 ? {} : { answers: questions.flatMap(({ id }) => answers.has(id) ? [{ id, text: answers.get(id)! }] : []) }),
-  ...(requestHandle === undefined ? {} : { requestHandle }),
+  ...open,
 })
 
 function parsed(text: string): unknown {

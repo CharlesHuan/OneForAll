@@ -105,6 +105,14 @@ it.each(['picked', 'echoed'])('reconciles a %s Codex image after encrypted stora
   await b.clearBrowseMemory()
 })
 
+it('keeps a question, but no way to answer it', async () => {
+  const { sanitizeCachedMessage } = await load()
+  const asked = { questions: [{ id: '0', question: 'Which name?', options: [{ label: 'Orion' }], custom: true }], answers: [{ id: '0', text: 'Orion' }] }
+  const row = { kind: 'question' as const, id: 'row', sessionId: 'codex:thread-1', createdAt: 1, questions: [], asked: { ...asked, requestHandle: 'handle', endsAt: 1, startsTurn: true as const } }
+  expect(Object.keys((sanitizeCachedMessage(row as never) as unknown as typeof row).asked)).toEqual(['questions', 'answers'])
+  expect(sanitizeCachedMessage(row as never)).toMatchObject({ asked, outcome: 'unavailable' })
+})
+
 it('persists subagent routing fields across reloads so cached sessions keep their durable parent address', async () => {
   const a = await load()
   const subagent = {...session(3), sessionId: 'dsh:sub', nativeId: 'sub',

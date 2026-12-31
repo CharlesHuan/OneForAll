@@ -63,6 +63,8 @@ export interface CodexAskedQuestions {
   requestHandle?: string
   /** When the PC stops waiting, by its clock, and CodeX goes on without an answer. Only if CodeX does not insist on one. */
   endsAt?: number
+  /** Nothing runs any more that could take the answer: it would begin a new turn. The user has to know that before. */
+  startsTurn?: true
   /**
    * What has been answered so far, in the words that CodeX has received. Without words it was a secret. Empty if CodeX
    * has gone on without the answers it has waited for.

@@ -39,6 +39,7 @@ const DECISIONS = ['accept', 'acceptForSession', 'decline', 'cancel'] as const s
 const responseSchema = z.object({
   requestHandle: z.string().min(1).max(256),
   threadId: z.string().min(1).max(256).optional(),
+  newTurn: z.literal(true).optional(),
   decision: z.enum(DECISIONS).optional(),
   answers: z.array(z.object({
     id: z.string().max(1024),
@@ -50,6 +51,7 @@ const responseSchema = z.object({
 export interface InteractionResponse {
   requestHandle: string
   threadId?: string
+  newTurn?: true
   decision?: CodexDecision
   answers?: readonly CodexQuestionAnswer[]
 }
