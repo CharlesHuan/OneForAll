@@ -1192,6 +1192,7 @@ const zhTW = {
     imagePreviewTimeout: '讀取圖片逾時 · 點按重試',
   },
   codexAsks: {
+    checking: '等待電腦確認請求狀態，暫時無法送出。',
     title: { command: '要執行這條指令嗎？', input: '要向正在執行的終端機輸入內容嗎？', network: '要允許存取這台主機嗎？', 'file-change': '要修改檔案嗎？', folder: '要允許寫入這個目錄嗎？', permissions: '要給 Codex 這些權限嗎？', tool: (name: string) => `要使用工具「${name}」嗎？`, server: (name: string) => `${name} 需要你確認` },
     inputNote: '最後一段是要輸入的內容，前面是正在執行的指令。',
     files: '檔案', changes: { add: '新增', delete: '刪除', update: '修改' }, showChanges: '查看變更', hideChanges: '收起變更',

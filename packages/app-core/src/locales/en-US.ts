@@ -1194,6 +1194,7 @@ const enUS = {
     imagePreviewTimeout: 'Timed out loading image · Tap to retry',
   },
   codexAsks: {
+    checking: 'Waiting for the computer to confirm these requests. Sending is paused.',
     title: { command: 'Run this command?', input: 'Type this into a running terminal?', network: 'Allow access to this host?', 'file-change': 'Allow this file change?', folder: 'Allow writing to this folder?', permissions: 'Give Codex these permissions?', tool: (name: string) => `Use the tool “${name}”?`, server: (name: string) => `${name} needs your confirmation` },
     inputNote: 'The last part is what gets typed. The part before it is the running command.',
     files: 'Files', changes: { add: 'New', delete: 'Delete', update: 'Edit' }, showChanges: 'Show changes', hideChanges: 'Hide changes',

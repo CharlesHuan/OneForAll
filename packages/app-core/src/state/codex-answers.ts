@@ -126,7 +126,8 @@ export function createCodexAnswerActions({ get, set, runtime }: SessionAccess): 
       const waiting = () => get().messages[sessionId]?.find(row => openRequest(row) === requestHandle)
       // It may just have been answered on another device.
       runtime.flushPendingCodexFrames()
-      if (get().selectedSession?.sessionId !== sessionId || get().codexReadySessionId !== sessionId || runtime.activeCodexStream === undefined) {
+      if (get().connection.phase !== 'connected' || get().selectedSession?.sessionId !== sessionId
+        || get().codexReadySessionId !== sessionId || runtime.activeCodexStream === undefined) {
         set({ error: strings.runtime.openSessionFirst })
         return
       }

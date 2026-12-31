@@ -568,10 +568,13 @@ describe('Codex confirmations above the composer', () => {
     expect(chat([ask, review], { ...session, backend: 'antigravity' } as RemoteSession).visibleMessages).toEqual([ask, review])
   })
 
-  it('hides the dock until the current thread is ready and closes when the last request goes away', () => {
+  it('keeps requests visible while reconnecting but respects another panel and the active thread', () => {
     const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
     const props = { pending: [ask], ready: true, onApproval: vi.fn(), onQuestion: vi.fn() }
-    expect(render({ ...props, ready: false })).toBeNull()
+    const waiting = render({ ...props, ready: false, pending: [ask, review] })
+    expect(waiting).not.toBeNull()
+    expect(collectElements(waiting, el => el.props?.paused === true)).toHaveLength(2)
+    expect(render({ ...props, suspended: true })).toBeNull()
     expect(render(props)).not.toBeNull()
     expect(render({ ...props, pending: [] })).toBeNull()
     expect(props.onApproval).not.toHaveBeenCalled()

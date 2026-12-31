@@ -1184,6 +1184,7 @@ const frFR = {
     imagePreviewTimeout: "Délai dépassé · Toucher pour réessayer",
   },
   codexAsks: {
+    checking: 'En attente de confirmation de l’ordinateur. Les envois sont suspendus.',
     title: { command: 'Exécuter cette commande ?', input: 'Saisir ceci dans un terminal en cours ?', network: 'Autoriser l’accès à cet hôte ?', 'file-change': 'Autoriser cette modification de fichiers ?', folder: 'Autoriser l’écriture dans ce dossier ?', permissions: 'Donner ces autorisations à Codex ?', tool: (name: string) => `Utiliser l’outil « ${name} » ?`, server: (name: string) => `${name} attend votre confirmation` },
     inputNote: 'La dernière partie est ce qui sera saisi. Ce qui précède est la commande en cours.',
     files: 'Fichiers', changes: { add: 'Créer', delete: 'Supprimer', update: 'Modifier' }, showChanges: 'Voir les modifications', hideChanges: 'Masquer les modifications',

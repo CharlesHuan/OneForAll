@@ -1184,6 +1184,7 @@ const jaJP = {
     imagePreviewTimeout: "画像の読み込みがタイムアウトしました · タップして再試行",
   },
   codexAsks: {
+    checking: 'パソコンでの確認を待っています。送信は一時停止中です。',
     title: { command: 'このコマンドを実行しますか？', input: '実行中のターミナルに入力しますか？', network: 'このホストへのアクセスを許可しますか？', 'file-change': 'ファイルを変更しますか？', folder: 'このフォルダーへの書き込みを許可しますか？', permissions: 'Codex にこれらの権限を与えますか？', tool: (name: string) => `ツール「${name}」を使いますか？`, server: (name: string) => `${name} が確認を求めています` },
     inputNote: '最後の部分が入力される内容で、その前は実行中のコマンドです。',
     files: 'ファイル', changes: { add: '新規', delete: '削除', update: '変更' }, showChanges: '変更を表示', hideChanges: '変更を閉じる',

@@ -1192,6 +1192,7 @@ const zhCN = {
     imagePreviewTimeout: '读取图片超时 · 点按重试',
   },
   codexAsks: {
+    checking: '等待电脑确认请求状态，暂时无法提交。',
     title: { command: '要运行这条命令吗？', input: '要向正在运行的终端输入内容吗？', network: '要允许访问这台主机吗？', 'file-change': '要修改文件吗？', folder: '要允许写入这个目录吗？', permissions: '要给 Codex 这些权限吗？', tool: (name: string) => `要使用工具“${name}”吗？`, server: (name: string) => `${name} 需要你确认` },
     inputNote: '最后一段是要输入的内容，前面是正在运行的命令。',
     files: '文件', changes: { add: '新建', delete: '删除', update: '修改' }, showChanges: '查看改动', hideChanges: '收起改动',

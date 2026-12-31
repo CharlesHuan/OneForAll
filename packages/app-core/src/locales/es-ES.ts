@@ -1184,6 +1184,7 @@ const esES = {
     imagePreviewTimeout: "Tiempo agotado al cargar la imagen · Toca para reintentar",
   },
   codexAsks: {
+    checking: 'Esperando a que el equipo confirme las solicitudes. El envío está en pausa.',
     title: { command: '¿Ejecutar este comando?', input: '¿Escribir esto en una terminal en marcha?', network: '¿Permitir el acceso a este host?', 'file-change': '¿Permitir este cambio de archivos?', folder: '¿Permitir escribir en esta carpeta?', permissions: '¿Dar estos permisos a Codex?', tool: (name: string) => `¿Usar la herramienta «${name}»?`, server: (name: string) => `${name} necesita tu confirmación` },
     inputNote: 'La última parte es lo que se escribirá. Lo anterior es el comando en marcha.',
     files: 'Archivos', changes: { add: 'Crear', delete: 'Eliminar', update: 'Modificar' }, showChanges: 'Ver los cambios', hideChanges: 'Ocultar los cambios',

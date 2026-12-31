@@ -619,9 +619,10 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
   </View>
 })
 
-export const ChatItemView = memo(function ChatItemView({ item, busyAction, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble, searchHighlight }: {
+export const ChatItemView = memo(function ChatItemView({ item, busyAction, paused, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble, searchHighlight }: {
   item: ChatItem
   busyAction?: string
+  paused?: boolean
   compact: boolean
   showActions?: boolean
   turnUsage?: ChatMessage['usage']
@@ -633,12 +634,12 @@ export const ChatItemView = memo(function ChatItemView({ item, busyAction, compa
   onSendPrompt?: (text: string) => Promise<boolean>
   searchHighlight?: SearchHighlightState
 }) {
-  if (item.kind === 'approval' && item.codex !== undefined) return <CodexApprovalCard item={item} request={item.codex} />
-  if (item.kind === 'question' && item.asked !== undefined) return <CodexQuestionCard item={item} asked={item.asked} />
+  if (item.kind === 'approval' && item.codex !== undefined) return <CodexApprovalCard item={item} request={item.codex} paused={paused} />
+  if (item.kind === 'question' && item.asked !== undefined) return <CodexQuestionCard item={item} asked={item.asked} paused={paused} />
   if (item.kind === 'approval') {
     return (
       <ApprovalCard
-        item={item}
+        item={item} paused={paused}
         busy={busyAction !== undefined ? busyAction === `approval:${item.id}` : undefined}
         onRespond={onApproval}
       />
@@ -1211,9 +1212,10 @@ function compactActivityText(value: string | undefined): string | undefined {
 }
 
 /** A folded process or a virtualized row must never be the only way to find a live Codex request. */
-export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready, onApproval, onQuestion }: {
+export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready, suspended, onApproval, onQuestion }: {
   pending: (ApprovalActivity | QuestionActivity)[]
   ready: boolean
+  suspended?: boolean
   onApproval: Parameters<typeof ApprovalCard>[0]['onRespond']
   onQuestion: Parameters<typeof QuestionCard>[0]['onRespond']
 }) {
@@ -1229,20 +1231,20 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       shown.current.clear()
       return
     }
-    if (!ready || !focused) return
+    if (!ready || !focused || suspended) return
     const current = new Set(pending.map(requestKey))
     const arrived = [...current].some(id => !shown.current.has(id))
     shown.current = current
     // Do not steal focus while someone is typing their regular message.
     if (arrived && !Keyboard.isVisible?.()) setOpen(true)
-  }, [pending, ready, focused])
+  }, [pending, ready, focused, suspended])
   const first = pending[0]
-  if (!first || !ready || !focused) return null
+  if (!first || !focused || suspended) return null
   const approval = first.kind === 'approval'
   const Icon = approval ? ShieldAlert : HelpCircle
   const title = (approval ? zhCN.chat.permissionTitle : zhCN.codexAsks.question)
     + (pending.length > 1 ? ' · ' + pending.length : '')
-  const preview = approval ? zhCN.chat.hostOperation(first.toolName) : first.questions[0]?.question
+  const preview = !ready ? zhCN.codexAsks.checking : approval ? zhCN.chat.hostOperation(first.toolName) : first.questions[0]?.question
   const close = () => setOpen(false)
 
   return <>
@@ -1260,9 +1262,10 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
         <Text style={[styles.permissionTitle, { flex: 1 }]}>Codex · {zhCN.sessionActivity.pending} ({pending.length})</Text>
         <IconButton label={zhCN.common.close} icon={X} onPress={close} />
       </View>
-      {!!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
+      {!ready ? <Text accessibilityRole="alert" style={{ color: colors.warning }}>{zhCN.codexAsks.checking}</Text>
+        : !!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
       <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
-        {pending.map(item => <ChatItemView key={requestKey(item)} item={item} compact={false}
+        {pending.map(item => <ChatItemView key={requestKey(item)} item={item} compact={false} paused={!ready}
           onApproval={onApproval} onQuestion={onQuestion} />)}
       </ScrollView>
     </SheetModal>
@@ -1272,8 +1275,9 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
 const requestKey = (item: ApprovalActivity | QuestionActivity) =>
   item.kind === 'approval' ? item.approvalId : item.asked?.requestHandle ?? item.id
 
-function ApprovalCard({ item, busy, onRespond }: {
+function ApprovalCard({ item, busy, paused, onRespond }: {
   item: ApprovalActivity
+  paused?: boolean
   busy?: boolean
   onRespond: (itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string) => Promise<void>
 }) {
@@ -1308,8 +1312,8 @@ function ApprovalCard({ item, busy, onRespond }: {
       )}
       <Text style={styles.permissionScope}>{zhCN.chat.permissionScope}</Text>
       <View style={styles.permissionActions}>
-        <Button label={zhCN.chat.allowOnce} variant="inverse" onPress={() => void onRespond(item.id, 'allowed-once', item.sessionId)} loading={isBusy} />
-        <Button label={zhCN.chat.deny} variant="secondary" onPress={() => void onRespond(item.id, 'rejected', item.sessionId)} disabled={isBusy} />
+        <Button label={zhCN.chat.allowOnce} variant="inverse" onPress={() => void onRespond(item.id, 'allowed-once', item.sessionId)} loading={isBusy} disabled={paused} />
+        <Button label={zhCN.chat.deny} variant="secondary" onPress={() => void onRespond(item.id, 'rejected', item.sessionId)} disabled={paused || isBusy} />
       </View>
     </View>
   )

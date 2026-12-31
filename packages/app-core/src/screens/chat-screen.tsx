@@ -2089,7 +2089,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           )}
           {features.writable && queueItems.length > 0 && <QueueDock items={queueItems} />}
           {session.backend === 'codex' && <CodexRequestDock key={'requests:' + memoryKey} pending={codexRequests}
-            ready={connected && codexReadySessionId === session.sessionId && !panelOpen}
+            ready={connected && codexReadySessionId === session.sessionId} suspended={panelOpen}
             onApproval={respondApproval} onQuestion={respondQuestion} />}
           {!acpReadOnly && (session.backend === 'codex' || isAcpManagedBackend(session.backend)) &&
             <PendingPromptBar key={memoryKey} scope={memoryScope} sessionId={session.sessionId} draft={draft}

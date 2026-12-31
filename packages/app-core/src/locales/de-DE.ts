@@ -1184,6 +1184,7 @@ const deDE = {
     imagePreviewTimeout: "Zeitüberschreitung beim Laden · Tippen für erneuten Versuch",
   },
   codexAsks: {
+    checking: 'Warte auf Bestätigung vom Computer. Senden ist vorübergehend deaktiviert.',
     title: { command: 'Diesen Befehl ausführen?', input: 'Das in ein laufendes Terminal eingeben?', network: 'Zugriff auf diesen Host erlauben?', 'file-change': 'Diese Dateiänderung erlauben?', folder: 'Schreiben in diesen Ordner erlauben?', permissions: 'Codex diese Berechtigungen geben?', tool: (name: string) => `Werkzeug „${name}“ verwenden?`, server: (name: string) => `${name} braucht deine Bestätigung` },
     inputNote: 'Der letzte Teil wird eingegeben. Davor steht der laufende Befehl.',
     files: 'Dateien', changes: { add: 'Neu', delete: 'Löschen', update: 'Ändern' }, showChanges: 'Änderungen anzeigen', hideChanges: 'Änderungen ausblenden',

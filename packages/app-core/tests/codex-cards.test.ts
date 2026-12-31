@@ -194,6 +194,33 @@ describe('questions', () => {
     expect(draw({ questions, requestHandle: 'new' }).inputs[0]!.value).toBe('')
   })
 
+  it('keeps the question draft but disables both questions and approvals during a reconnect', () => {
+    const asked = { requestHandle: 'ask-new', questions: [where], blocking: true as const }
+    const item = { kind: 'question' as const, sessionId: SESSION, id: 'q', createdAt: 0, questions: [] }
+    const show = (paused: boolean) => screen(CodexQuestionCard({ item, asked, paused }))
+    show(false).inputs[0]!.onChangeText('Recover me')
+    const waiting = show(true)
+    const submit = strings.chat.submitAnswer
+    expect(waiting.inputs[0]!.value).toBe('Recover me')
+    expect(waiting.button(submit).disabled).toBe(true)
+    expect(waiting.button(labels.skip).disabled).toBe(true)
+    waiting.tap(submit)
+    const decision = screen(CodexApprovalCard({
+      item: { kind: 'approval', id: 'a', approvalId: 'approval', sessionId: SESSION, toolName: 'test', createdAt: 1 },
+      request: { kind: 'command', decisions: ['accept', 'cancel'], command: 'npm test' },
+      paused: true,
+    }))
+    expect(decision.buttons).toHaveLength(2)
+    for (const label of decision.buttons) {
+      expect(decision.button(label).disabled).toBe(true)
+      decision.tap(label)
+    }
+    expect(answerCodex).not.toHaveBeenCalled()
+    const resumed = show(false)
+    expect(resumed.inputs[0]!.value).toBe('Recover me')
+    expect(resumed.button(submit).disabled).toBe(false)
+  })
+
   it('that CodeX waits for are filled in and sent together, or skipped', () => {
     const asked = { questions: [where, token, labelled], blocking: true as const, requestHandle: 'handle' }
     let card = draw(asked)

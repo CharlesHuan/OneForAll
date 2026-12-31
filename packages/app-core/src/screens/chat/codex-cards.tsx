@@ -16,12 +16,12 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { createStyles } from './styles'
 
 /** What CodeX only does if the user agrees. Everything that the user would agree to is on the card. */
-export function CodexApprovalCard({ item, request }: { item: ApprovalActivity; request: CodexApprovalRequest }) {
+export function CodexApprovalCard({ item, request, paused }: { item: ApprovalActivity; request: CodexApprovalRequest; paused?: boolean }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const answerCodex = useAppStore(state => state.answerCodex)
   const sending = useCodexAnswers(state => state.sending[item.approvalId])
-  const isReady = useIsReady(item.sessionId)
+  const isReady = useIsReady(item.sessionId) && !paused
   const labels = strings.codexAsks
   if (item.outcome !== undefined) return <Resolved item={item} request={request} />
   const { decisions, command, requested = [], arguments: given = [] } = request
@@ -120,11 +120,11 @@ function Resolved({ item: { outcome, decision }, request }: { item: ApprovalActi
  * Questions of CodeX. They can only be answered while the PC takes an answer. Otherwise they show what was asked,
  * and what has been answered as far as it is known.
  */
-export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; asked: CodexAskedQuestions }) {
+export function CodexQuestionCard({ item, asked, paused }: { item: QuestionActivity; asked: CodexAskedQuestions; paused?: boolean }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const answerCodex = useAppStore(state => state.answerCodex)
-  const isReady = useIsReady(item.sessionId)
+  const isReady = useIsReady(item.sessionId) && !paused
   const { requestHandle, questions, blocking, startsTurn, server, message } = asked
   // Only a live handle can prefill a form. After the sheet unmounts, recover plain unsent text for display only.
   const scope = useAppStore(browseScope)
@@ -149,7 +149,7 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
           {question.header !== undefined && <Text style={styles.permissionScope}>{question.header}</Text>}
           <Text selectable style={styles.questionText}>{question.question}</Text>
           {requestHandle !== undefined && answer === undefined
-            ? <Answer question={question} row={row} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined} />
+            ? <Answer question={question} row={row} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined || (!!question.secret && !isReady)} />
             : <Answered question={question} answer={answer} unsent={answer === undefined && !question.secret
               ? draft?.find(entry => entry.id === question.id && !entry.secret)?.custom : undefined} />}
         </View>
