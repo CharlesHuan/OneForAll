@@ -4,7 +4,8 @@ import { randomUUID } from 'expo-crypto'
 import { File as LocalFile, FileMode, Paths } from 'expo-file-system'
 import * as FileSystem from 'expo-file-system/legacy'
 import { strings as t } from '../locales/i18n'
-import { requireSessionTools } from '../state/store'
+import { isRecoverableTransportError } from '../lib/errors'
+import { requireSessionTools, useAppStore } from '../state/store'
 import { loadWorkspaceDownload, PREVIEW_CHUNK_BYTES, safeOpenMimeType, sanitizeOpenFileName, type TransferProgress } from '../services/workspace-file-preview'
 import { useTheme } from '../ui/theme-context'
 import { spacing, type } from '../ui/theme'
@@ -57,6 +58,7 @@ export function transferError(error: unknown): string {
   const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
   if (code === 'workspace-preview/too-large') return t.tools.downloadTooLarge
   if (code === 'DOWNLOAD_FAILED' || code === 'ERR_FILESYSTEM') return t.tools.downloadStorageError
+  if (isRecoverableTransportError(error) || useAppStore.getState().connection.phase !== 'connected') return t.tools.fileOffline
   if (code === 'CODEX_WORKSPACE_PATH_DENIED') {
     return sessionToolsError({ ...error as object, code: 'WORKSPACE_PATH_DENIED' })
   }
@@ -73,16 +75,24 @@ export async function openAndroidFile(uri: string, name: string): Promise<void> 
 
 // One transfer per chat. The viewer and the chat share this store, so dismissing a
 // file sheet cannot tear down the writer. Never carry a transfer across sessions.
-function createDownload(sessionId: string) {
+export function createDownload(sessionId: string) {
   let snapshot: Transfer | undefined
   let running: AbortController | undefined
+  // Files tapped while another one is on its way. They follow it unless it fails or is cancelled.
+  let waiting: string[] = []
   const listeners = new Set<() => void>()
   const emit = (next: Transfer | undefined) => {
     snapshot = next
     listeners.forEach(listener => listener())
   }
   async function save(path: string) {
-    if (running) return
+    if (running) {
+      if (!pending(path) && snapshot) {
+        waiting.push(path)
+        emit({ ...snapshot })
+      }
+      return
+    }
     const controller = new AbortController()
     running = controller
     const { signal } = controller
@@ -144,15 +154,24 @@ function createDownload(sessionId: string) {
       if (incomplete) await FileSystem.deleteAsync(incomplete, { idempotent: true }).catch(() => {})
       if (running === controller) {
         running = undefined
+        const next = snapshot?.phase === 'done' ? waiting.shift() : undefined
+        if (next === undefined) waiting = []
         if (signal.aborted) emit({ name, path, phase: 'cancelled', written: 0, message: t.tools.downloadCancelled })
+        else if (next !== undefined) void save(next)
+        else if (snapshot) emit({ ...snapshot })
       }
     }
   }
+  const pending = (path: string) => (running !== undefined && snapshot?.path === path) || waiting.includes(path)
   return {
     save,
+    pending,
     dismiss: () => { if (!running) emit(undefined) },
     cancel: () => { if (snapshot?.phase === 'reading') running?.abort() },
-    dispose: () => { running?.abort() },
+    dispose: () => {
+      waiting = []
+      running?.abort()
+    },
     get: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)

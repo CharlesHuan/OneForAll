@@ -98,6 +98,7 @@ export function WorkspaceFileViewer({
   const [page, setPage] = useState<WorkspaceText>()
   const [binary, setBinary] = useState<Awaited<ReturnType<typeof loadWorkspacePreview>>>()
   const [loading, setLoading] = useState(true)
+  const [convertible, setConvertible] = useState(true)
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [revision, setRevision] = useState(0)
@@ -179,12 +180,16 @@ export function WorkspaceFileViewer({
     setBinary(undefined)
     const run = async () => {
       const tools = requireSessionTools(sessionId)
+      setConvertible(tools.officePreview(sessionId))
       if (kind === 'text') {
         const result = await tools.readFile(sessionId, file, offset, controller.signal)
         if (!controller.signal.aborted) {
           setPage(result)
           preview.current?.scrollTo({ y: 0, animated: false })
         }
+      } else if (kind === 'office' && !tools.officePreview(sessionId)) {
+        // Saving and opening the file itself remain; say so only when it is there.
+        await tools.statFile(sessionId, file, controller.signal)
       } else if (kind === 'image' || kind === 'pdf' || kind === 'office') {
         const result = await loadWorkspacePreview(tools, sessionId, file, kind, controller.signal)
         if (!controller.signal.aborted) setBinary(result)
@@ -320,10 +325,12 @@ export function WorkspaceFileViewer({
                   {error}
                 </Text>
                 <Button label={t.tools.retry} onPress={() => setRevision(v => v + 1)} />
+                {/* Without a preview the file itself is still there. */}
+                {fileBytes !== undefined && <Button label={t.tools.download} icon={Download} variant="secondary" disabled={tooLargeToSave || downloading || sharing} onPress={download} />}
               </View>
             )}
 
-            {!loading && error === undefined && kind === 'unsupported' && (
+            {!loading && error === undefined && (kind === 'unsupported' || (kind === 'office' && !convertible)) && (
               <View style={[styles.centerState, { paddingTop: headerHeight }]}>
                 <DshFileTypeIcon path={file} size={42} />
                 <Text style={[styles.unsupportedTitle, { color: colors.ink }]} numberOfLines={2}>

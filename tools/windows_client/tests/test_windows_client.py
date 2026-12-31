@@ -33,7 +33,8 @@ def build_windows_tests(output, main):
     service = REPO / "tools/windows_service"
     csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     references = ("System", "System.Core", "System.Drawing", "System.Windows.Forms", "System.Web.Extensions",
-                  "System.ServiceProcess", "System.IO.Compression", "System.IO.Compression.FileSystem")
+                  "System.ServiceProcess", "System.IO.Compression", "System.IO.Compression.FileSystem",
+                  "System.Runtime.Serialization", "System.Xml")
     helpers = ("RuntimeSettings.cs", "VersionStore.cs", "NodeRuntime.cs", "ServiceIpc.cs", "HubSyncClient.cs", "GitRelease.cs")
     # The windows of the client load this resource. An empty 16 x 16 image is enough here.
     icon = output.with_suffix(".ico")
@@ -65,6 +66,17 @@ class WindowsClientTests(unittest.TestCase):
     def test_snapshot_state_and_endpoints(self):
         exe = self.root / "ChatSnapshotTests.exe"
         build_windows_tests(exe, main="ChatSnapshotTests")
+        # Include a compressed frame that spans multiple input buffers when the
+        # local Node runtime supports Zstd, without adding any test dependency.
+        if shutil.which("node"):
+            subprocess.run(["node", "-e", """
+                const z = require('zlib');
+                if (!z.zstdCompressSync) process.exit(0);
+                const line = JSON.stringify({type:'response_item',
+                    payload:{type:'message',role:'user',content:'test'}}) + '\\n';
+                const frame = z.zstdCompressSync(Buffer.from(line.repeat(8000)));
+                require('fs').writeFileSync('frame.zst', frame);
+            """], check=True, cwd=self.root, timeout=15)
         result = subprocess.run([exe], capture_output=True, cwd=self.root, timeout=45)
         self.assertEqual(result.returncode, 0, "Snapshot or settings round trip failed")
 
@@ -326,6 +338,12 @@ else if (args.includes('--json')) console.log(%s)
         rows = [{"seq": i, "role": "assistant", "content": f"item:{i}"} for i in range(1, 242)]
         rows[0].update(role="user", content="汉字：🌊\nline")
         with (self.root / "demo.jsonl").open("w", encoding="utf-8") as stream:
+            # A large repeated image in a compaction must not appear in the snapshot.
+            stream.write('{"type":"compacted","replacement_history":[{"image_url":"')
+            block = "a" * 65536
+            for _ in range(260):
+                stream.write(block)
+            stream.write('"}]}\n')
             for row in rows:
                 event = dict(type="response_item", timestamp="2023-11-14T22:13:20Z",
                              payload=dict(type="message", role=row["role"], content=[{"text": row["content"]}]))

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 const storeState = vi.hoisted(() => {
@@ -147,12 +148,15 @@ import {
   type ChatAppearance,
   type ThemeColors,
 } from '../src/ui/theme'
+import { strings } from '../src/locales/i18n'
 import { getCachedThemedStyles } from '../src/ui/use-themed-styles'
 import {
   MAX_MARKDOWN_CACHE_ENTRIES,
   MAX_MARKDOWN_CACHE_TEXT_LEN,
+  MarkdownLinkProvider,
   createStyles as createMarkdownStyles,
   extractReferencedFiles,
+  markdownFilePath,
   parseMarkdownBlocks,
   type BlockParseCache,
 } from '../src/ui/markdown'
@@ -182,6 +186,13 @@ function renderElementTree(node: unknown): unknown {
   const memoType = el.type as { type?: unknown } | undefined
   if (memoType !== undefined && typeof memoType === 'object' && typeof memoType.type === 'function') {
     return renderElementTree((memoType.type as (props: Record<string, unknown>) => unknown)(el.props ?? {}))
+  }
+  // A provider hands its value down while its children are drawn.
+  const context = el.type as { _currentValue?: unknown } | undefined
+  if (typeof context === 'object' && context !== null && '_currentValue' in context && el.props !== undefined && 'value' in el.props) {
+    const before = context._currentValue
+    context._currentValue = el.props.value
+    try { return renderElementTree(el.props.children) } finally { context._currentValue = before }
   }
   if (el.props !== undefined && 'children' in el.props) {
     const { children } = el.props
@@ -527,5 +538,48 @@ describe('chat message palette cache and targeted busyAction handling', () => {
     expect(questionBusyButtons.some(el => (el.props?.accessibilityState as { busy?: boolean } | undefined)?.busy === true)).toBe(true)
 
     storeState.busyAction = undefined
+  })
+})
+
+describe('files named by an answer', () => {
+  const report = 'C:\\Projects\\表格结果\\月度 报告.xlsx'
+  const message = (text: string, changes: Partial<ChatMessage> = {}) => ({
+    id: 'm1', kind: 'message', role: 'assistant', text, at: 1, ...changes,
+  } as ChatMessage)
+  const draw = (item: ChatMessage, renderFiles?: (files: readonly unknown[]) => null) => {
+    const opened: (string | undefined)[] = []
+    const tree = renderElementTree(MarkdownLinkProvider({
+      onLinkPress: href => { opened.push(markdownFilePath(href)) }, renderFiles,
+      children: (ChatItemView as unknown as { type: (p: unknown) => ReactNode }).type({ item, compact: false, onApproval: vi.fn(), onQuestion: vi.fn() }),
+    }))
+    return { tree, opened }
+  }
+
+  it('opens exactly the file that a full path names, in the text and in inline code', () => {
+    const { tree, opened } = draw(message(`见 ${report} 或 \`${report}\`，不是 \`报告.xlsx\``), () => null)
+    const links = collectElements(tree, el => el.type === 'Text' && typeof el.props?.onPress === 'function')
+    expect(links).toHaveLength(2)
+    for (const link of links) (link.props!.onPress as () => void)()
+    expect(opened).toEqual([report, report])
+  })
+
+  it('offers them once the answer is complete, and never for what the user wrote', () => {
+    const offered: unknown[] = []
+    const text = `[报告](${report}) 和 \`明细.csv\``
+    const collect = (files: readonly unknown[]) => { offered.push(files); return null }
+    draw(message(text, { streaming: true }), collect)
+    draw(message(text, { role: 'user' }), collect)
+    draw(message('', { reasoning: text }), collect)
+    expect(offered).toEqual([])
+    draw(message(text), collect)
+    expect(offered).toEqual([[{ path: report, name: '报告' }, { path: '明细.csv' }]])
+  })
+
+  it('lists only certain files where nobody can check them', () => {
+    const { relatedFiles } = strings.sessionActivity
+    const labels = (text: string) => collectElements(draw(message(text)).tree, () => true)
+      .flatMap(el => String(el.props?.accessibilityLabel).startsWith(relatedFiles) ? [el.props?.accessibilityLabel] : [])
+    expect(labels(`[报告](${report}) 和 \`明细.csv\``)).toEqual([`${relatedFiles} · 1`])
+    expect(labels('`明细.csv`')).toEqual([])
   })
 })

@@ -31,7 +31,8 @@ export function sessionToolsError(error: unknown, scope: 'general' | 'changes' =
     if (isOutsideWorkspaceError(error)) return strings.tools.fileOutsideWorkspace
     const reason = errorReason(error)
     if (reason === 'too-large') return strings.tools.tooLarge
-    if (reason === 'not-found' || reason === 'not-regular-file' || reason === 'io') return strings.tools.failed
+    if (reason === 'not-found') return strings.tools.fileMissing
+    if (reason === 'not-regular-file' || reason === 'io') return strings.tools.failed
     return strings.tools.accessDenied
   }
   if (code === 'TERMINAL_DISABLED') return strings.tools.terminalDisabled

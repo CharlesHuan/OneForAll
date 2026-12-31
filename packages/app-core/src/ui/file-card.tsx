@@ -1,6 +1,6 @@
-import React, { memo, useState } from 'react'
+import React, { memo, useState, type ReactNode } from 'react'
 import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native'
-import { ChevronDown, ChevronRight, Files } from './icons'
+import { ChevronDown, ChevronRight, Download, Files } from './icons'
 import { strings } from '../locales/i18n'
 import type { ChatFile } from '../types'
 import { formatSubmittedFileMeta } from '../screens/chat/submitted-files'
@@ -9,7 +9,7 @@ import { radius } from './theme'
 import { useTheme } from './theme-context'
 import { DshFileTypeIcon, classifyDshFileType, getDshCategoryTheme } from './dsh-icons'
 import { useTranscriptDisclosure } from './transcript-disclosure'
-import { Pressable, View } from './pixel'
+import { ActivityIndicator, Pressable, View } from './pixel'
 import { UNIT } from './pixel-grid'
 
 export interface PresentedFileItem {
@@ -24,10 +24,15 @@ export interface PresentedFileItem {
 export interface PresentedFileCardProps {
   file: PresentedFileItem
   onFilePress?: (path: string) => void
+  /** Offers to save the file itself next to it. */
+  onSave?: (path: string) => void
+  saving?: boolean
+  /** Why the file is not available right now. */
+  note?: string
   style?: StyleProp<ViewStyle>
 }
 
-export const PresentedFileCard = memo(function PresentedFileCard({ file, onFilePress, style }: PresentedFileCardProps) {
+export const PresentedFileCard = memo(function PresentedFileCard({ file, onFilePress, onSave, saving = false, note, style }: PresentedFileCardProps) {
   const { colors } = useTheme()
   const category = classifyDshFileType(file.path)
   const theme = getDshCategoryTheme(category)
@@ -42,46 +47,65 @@ export const PresentedFileCard = memo(function PresentedFileCard({ file, onFileP
   }
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${actionLabel} ${filename} · ${metaText}`}
-      onPress={() => onFilePress?.(file.path)}
-      style={({ pressed }) => [
-        styles.card,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.border,
-          opacity: pressed ? 0.75 : 1,
-        },
-        style,
-      ]}
-    >
-      <View style={[styles.tile, { backgroundColor: theme.bgTint, borderColor: colors.border }]}>
-        <DshFileTypeIcon path={file.path} size={22} />
-      </View>
-      <View style={styles.info}>
-        <Text numberOfLines={1} style={[styles.title, { color: colors.ink }]}>
-          {actionLabel ? `${actionLabel} ` : ''}<Text style={styles.filename}>{filename}</Text>
-        </Text>
-        <Text numberOfLines={1} style={[styles.subtitle, { color: colors.muted }]}>
-          {metaText}
-        </Text>
-      </View>
-      <ChevronRight size={16} color={colors.muted} />
-    </Pressable>
+    <View style={[styles.card, note !== undefined && styles.noted, { backgroundColor: colors.surface, borderColor: colors.border }, style]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${actionLabel} ${filename} · ${note ?? metaText}`.trim()}
+        onPress={() => onFilePress?.(file.path)}
+        style={({ pressed }) => [styles.main, { opacity: pressed ? 0.75 : 1 }]}
+      >
+        <View style={[styles.tile, { backgroundColor: theme.bgTint, borderColor: colors.border }]}>
+          <DshFileTypeIcon path={file.path} size={22} />
+        </View>
+        <View style={styles.info}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.title, { color: note === undefined ? colors.ink : colors.muted }]}>
+            {actionLabel ? `${actionLabel} ` : ''}<Text style={styles.filename}>{filename}</Text>
+          </Text>
+          <Text numberOfLines={note === undefined ? 1 : 3} style={[styles.subtitle, { color: colors.muted }]}>
+            {note ?? metaText}
+          </Text>
+        </View>
+        {onSave === undefined && note === undefined && <ChevronRight size={16} color={colors.muted} />}
+      </Pressable>
+      {onSave !== undefined && <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${strings.tools.download} · ${filename}`}
+        accessibilityState={{ busy: saving, disabled: saving }}
+        disabled={saving}
+        onPress={() => onSave(file.path)}
+        style={({ pressed }) => [styles.save, { borderLeftColor: colors.border, opacity: pressed ? 0.6 : 1 }]}
+      >
+        {saving ? <ActivityIndicator size="small" color={colors.primary} /> : <Download size={19} color={colors.primary} />}
+      </Pressable>}
+    </View>
   )
 })
 
 const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
-    alignItems: 'center',
     height: 58,
-    paddingHorizontal: 10,
     borderRadius: 3,
     borderWidth: UNIT,
     marginVertical: 4,
     alignSelf: 'stretch',
+  },
+  noted: {
+    height: undefined,
+    minHeight: 58,
+  },
+  main: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  save: {
+    width: 52,
+    borderLeftWidth: UNIT,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tile: {
     width: 40,
@@ -112,28 +136,45 @@ const styles = StyleSheet.create({
   },
 })
 
+/** Opening a list, and every further tap, shows this many. */
+const FILES_PER_TAP = 20
+
+/** A quiet line that opens a list of `count` files, of which the first `shown` are its children. */
+export function FileList({ count, shown, onShow, children }: { count: number; shown: number; onShow: (shown: number) => void; children: ReactNode }) {
+  const preserveReadingPosition = useTranscriptDisclosure()
+  const { colors } = useTheme()
+  if (count === 0) return null
+  const expanded = shown > 0
+  const label = `${strings.sessionActivity.relatedFiles} · ${count}`
+  const more = `${strings.sessionActivity.showMore} · ${count - shown}`
+  const show = (next: number) => { preserveReadingPosition(); onShow(next) }
+  const row = ({ pressed }: { pressed: boolean }): ViewStyle => ({
+    minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8,
+    paddingHorizontal: 6, borderRadius: 3, backgroundColor: pressed ? colors.surfaceStrong : 'transparent',
+  })
+  const text = { flex: 1, fontSize: 13, lineHeight: 18, color: colors.muted }
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} onPress={() => show(expanded ? 0 : FILES_PER_TAP)} style={row}>
+      <Files size={17} color={colors.muted} />
+      <Text style={text} numberOfLines={1}>{label}</Text>
+      {expanded ? <ChevronDown size={16} color={colors.muted} /> : <ChevronRight size={16} color={colors.muted} />}
+    </Pressable>
+    {expanded && children}
+    {expanded && shown < count && <Pressable accessibilityRole="button" accessibilityLabel={more} onPress={() => show(shown + FILES_PER_TAP)} style={row}>
+      <Text style={[text, { textAlign: 'center' }]} numberOfLines={1}>{more}</Text>
+    </Pressable>}
+  </View>
+}
+
 /** File references and real tool edits remain available without repeating a card stack in every reply. */
 export const PresentedFileGroup = memo(function PresentedFileGroup({ files, onFilePress }: {
   files: PresentedFileItem[]
   onFilePress?: (path: string) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const preserveReadingPosition = useTranscriptDisclosure()
-  const { colors } = useTheme()
-  if (files.length === 0) return null
-  const label = `${strings.sessionActivity.relatedFiles} · ${files.length}`
-  return <View>
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }}
-      onPress={() => { preserveReadingPosition(); setExpanded(value => !value) }} style={({ pressed }) => ({
-        minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8,
-        paddingHorizontal: 6, borderRadius: 3, backgroundColor: pressed ? colors.surfaceStrong : 'transparent',
-      })}>
-      <Files size={17} color={colors.muted} />
-      <Text style={{ flex: 1, fontSize: 13, lineHeight: 18, color: colors.muted }} numberOfLines={1}>{label}</Text>
-      {expanded ? <ChevronDown size={16} color={colors.muted} /> : <ChevronRight size={16} color={colors.muted} />}
-    </Pressable>
-    {expanded && files.map(file => <PresentedFileCard key={file.path} file={file} onFilePress={onFilePress} />)}
-  </View>
+  const [shown, setShown] = useState(0)
+  return <FileList count={files.length} shown={shown} onShow={setShown}>
+    {files.slice(0, shown).map(file => <PresentedFileCard key={file.path} file={file} onFilePress={onFilePress} />)}
+  </FileList>
 })
 
 export const SubmittedFileCard = memo(function SubmittedFileCard({

@@ -696,6 +696,8 @@ const jaJP = {
     previewUnsupported: "このファイル形式ではプレビューは利用できません。",
     previewTooLarge: "モバイル制限: PDF は 16 MiB、画像は 8 MiB、画像サイズは 8192 ピクセル、合計 1600 万ピクセル。オフィスソース: 50 MiB。",
     fileOutsideWorkspace: 'このファイルはセッションのワークスペース外にあります。ワークスペース内に移動するか、パソコンで確認してください。',
+    fileMissing: 'このファイルはコンピューター上に見つかりません。移動、名前変更、または削除された可能性があります。',
+    fileOffline: 'コンピューターに接続されていません。接続後に保存できます。',
     accessDenied: "ホストはこのセッションへのアクセスを拒否しました。コンピューターの認証を確認してください。",
     previewChanged: "読み取り中にファイルが変更されました。更新して再試行してください。",
     previewInvalid: "ホストが無効なファイル データを返しました。プレビューが停止されました。",
@@ -1215,6 +1217,7 @@ const jaJP = {
   },
   sessionActivity: {
     relatedFiles: "関連ファイル",
+    showMore: "もっと見る",
     composeRunning: "生成中 · メッセージを追加",
     todos: "やること",
     taskChecklist: "タスク進捗チェックリスト",

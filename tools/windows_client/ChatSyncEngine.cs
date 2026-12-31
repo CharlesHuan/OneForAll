@@ -8,11 +8,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+using System.Xml;
 
 namespace EvaHubConnect
 {
@@ -86,7 +88,10 @@ namespace EvaHubConnect
         private static extern IntPtr archive_read_new();
 
         [DllImport("archiveint.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int archive_read_support_filter_all(IntPtr a);
+        private static extern int archive_read_support_filter_zstd(IntPtr a);
+
+        [DllImport("archiveint.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int archive_filter_code(IntPtr a, int index);
 
         [DllImport("archiveint.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int archive_read_support_format_raw(IntPtr a);
@@ -103,99 +108,152 @@ namespace EvaHubConnect
         [DllImport("archiveint.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int archive_read_free(IntPtr a);
 
-        public static string ReadAllTextShared(string path, bool strict = false)
+        public static string ReadAllTextShared(string path)
         {
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var sr = new StreamReader(fs, strict ? new UTF8Encoding(false, true) : Encoding.UTF8, true))
+            using (var sr = new StreamReader(fs, Encoding.UTF8, true))
             {
                 return sr.ReadToEnd();
             }
         }
 
-        public static string ReadTextMaybeZst(string path)
+        // The segment is borrowed until the next MoveNext. Decode across chunk boundaries.
+        internal static IEnumerable<ArraySegment<byte>> ReadChunks(string path, Func<bool> cancelled)
         {
+            var buffer = new byte[65536];
             if (!path.EndsWith(".zst", StringComparison.OrdinalIgnoreCase))
             {
-                return ReadAllTextShared(path, true);
-            }
-
-            // 1. Primary: in-process Windows 11 archiveint.dll (libzstd)
-            try
-            {
-                return DecompressViaArchiveInt(path);
-            }
-            catch { }
-
-            // 2. Fallback: Node 22+ built-in zlib.zstdDecompressSync
-            try
-            {
-                string nodeOut = RunToolStdout("node.exe",
-                    "-e \"const f=require('fs'),z=require('zlib');if(!z.zstdDecompressSync)process.exit(2);process.stdout.write(z.zstdDecompressSync(f.readFileSync(process.argv[1])))\" \"" + path + "\"");
-                if (!string.IsNullOrEmpty(nodeOut)) return nodeOut;
-            }
-            catch { }
-
-            // 3. Fallback: zstd CLI if installed
-            try
-            {
-                string zOut = RunToolStdout("zstd.exe", "-dc -- \"" + path + "\"");
-                if (!string.IsNullOrEmpty(zOut)) return zOut;
-            }
-            catch { }
-
-            throw new InvalidOperationException("无法解压 .jsonl.zst 文件（需要 Windows 11 内置 libarchive 或 Node 22+ / zstd）: " + Path.GetFileName(path));
-        }
-
-        private static string DecompressViaArchiveInt(string path)
-        {
-            IntPtr a = archive_read_new();
-            if (a == IntPtr.Zero) throw new InvalidOperationException("archive_read_new failed");
-            try
-            {
-                archive_read_support_filter_all(a);
-                archive_read_support_format_raw(a);
-                if (archive_read_open_filename_w(a, path, (UIntPtr)65536) != 0)
-                    throw new IOException("archive_read_open_filename_w failed");
-                IntPtr entry;
-                if (archive_read_next_header(a, out entry) != 0)
-                    throw new IOException("archive_read_next_header failed");
-                using (var ms = new MemoryStream())
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, buffer.Length, FileOptions.SequentialScan))
                 {
-                    byte[] buf = new byte[65536];
+                    int count;
+                    while ((count = file.Read(buffer, 0, buffer.Length)) > 0)
+                        yield return new ArraySegment<byte>(buffer, 0, count);
+                }
+                yield break;
+            }
+
+            // Fall back only if a decoder is unavailable, never after consuming a prefix.
+            IntPtr archive = TryOpenArchive(path, buffer.Length);
+            if (archive != IntPtr.Zero)
+            {
+                try
+                {
                     while (true)
                     {
-                        long n = archive_read_data(a, buf, (UIntPtr)buf.Length).ToInt64();
-                        if (n < 0) throw new InvalidDataException("对话压缩文件读取失败。");
-                        if (n == 0) break;
-                        ms.Write(buf, 0, (int)n);
+                        long count = archive_read_data(archive, buffer, (UIntPtr)buffer.Length).ToInt64();
+                        if (count < 0) throw new InvalidDataException("对话压缩文件读取失败。");
+                        if (count == 0) yield break;
+                        yield return new ArraySegment<byte>(buffer, 0, (int)count);
                     }
-                    return new UTF8Encoding(false, true).GetString(ms.ToArray());
                 }
+                finally { archive_read_free(archive); }
             }
-            finally
+
+            string quoted = "\"" + Path.GetFullPath(path) + "\"";
+            bool emitted = false;
+            foreach (var chunk in ReadTool("zstd.exe", "-dc -- " + quoted, buffer, cancelled))
             {
-                archive_read_free(a);
+                emitted = true;
+                yield return chunk;
             }
+            if (emitted) yield break;
+            foreach (var chunk in ReadTool("node.exe", NodeDecoder + quoted, buffer, cancelled))
+            {
+                emitted = true;
+                yield return chunk;
+            }
+            if (!emitted) throw new InvalidOperationException("无法解压 .jsonl.zst 文件，需要 Windows libarchive、支持 Zstd 的 Node.js 或 zstd。");
         }
 
-        private static string RunToolStdout(string exe, string args)
+        // Node 24 can silently end at the first frame, or accept truncated input.
+        // As a last resort accept only a frame ending exactly at the file boundary.
+        // Pass one extra byte with the final chunk: if the decoder needs that byte
+        // or ignores an additional frame, bytesWritten will differ from file size.
+        internal const string NodeDecoder = "-e \"const fs=require('fs'),z=require('zlib'),file=process.argv[1];" +
+            "if(!z.createZstdDecompress)process.exit(42);" +
+            "const size=fs.statSync(file).size,dec=z.createZstdDecompress();" +
+            "async function* guarded(src){let last;for await(const part of src){if(last)yield last;last=part}" +
+            "if(!last)throw Error();yield Buffer.concat([last,Buffer.alloc(1)])}" +
+            "require('stream').pipeline(fs.createReadStream(file),guarded,dec,process.stdout," +
+            "e=>{if(e||dec.bytesWritten!==size)process.exitCode=1})\" -- ";
+
+        private static IntPtr TryOpenArchive(string path, int blockSize)
         {
-            var psi = new ProcessStartInfo
+            const int ArchiveFilterZstd = 14;
+            IntPtr archive = IntPtr.Zero;
+            bool opened = false;
+            try
             {
-                FileName = exe,
-                Arguments = args,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = new UTF8Encoding(false, true)
+                archive = archive_read_new();
+                if (archive == IntPtr.Zero || archive_read_support_filter_zstd(archive) != 0 ||
+                    archive_read_support_format_raw(archive) != 0) return IntPtr.Zero;
+                IntPtr entry;
+                if (archive_read_open_filename_w(archive, path, (UIntPtr)blockSize) != 0 ||
+                    archive_read_next_header(archive, out entry) != 0 ||
+                    archive_filter_code(archive, 0) != ArchiveFilterZstd)
+                    throw new InvalidDataException("无法打开 Zstd 对话文件或压缩数据已损坏。");
+                opened = true;
+                return archive;
+            }
+            catch (DllNotFoundException) { return IntPtr.Zero; }
+            catch (EntryPointNotFoundException) { return IntPtr.Zero; }
+            catch (BadImageFormatException) { return IntPtr.Zero; }
+            finally { if (!opened && archive != IntPtr.Zero) archive_read_free(archive); }
+        }
+
+        internal static IEnumerable<ArraySegment<byte>> ReadTool(string exe, string args, byte[] buffer, Func<bool> cancelled)
+        {
+            var info = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true
             };
-            using (var p = Process.Start(psi))
+            Process child;
+            try { child = Process.Start(info); }
+            catch (System.ComponentModel.Win32Exception e)
             {
-                string txt = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(15000);
-                if (p.ExitCode != 0) return "";
-                return txt;
+                if (e.NativeErrorCode != 2 && e.NativeErrorCode != 3) throw;
+                yield break;
+            }
+            using (child)
+            using (var output = child.StandardOutput.BaseStream)
+            using (var error = child.StandardError.BaseStream)
+            {
+                try
+                {
+                    // Discard diagnostics in bounded blocks even if the tool emits no line breaks.
+                    var drained = error.CopyToAsync(Stream.Null, 4096);
+                    bool emitted = false;
+                    while (true)
+                    {
+                        var read = output.ReadAsync(buffer, 0, buffer.Length);
+                        var waiting = Stopwatch.StartNew();
+                        while (!read.Wait(150))
+                        {
+                            if (cancelled != null && cancelled()) throw new OperationCanceledException("已停止");
+                            if (waiting.ElapsedMilliseconds > 30000) throw new IOException("对话解压程序读取超时。");
+                        }
+                        int count = read.Result;
+                        if (count == 0) break;
+                        emitted = true;
+                        yield return new ArraySegment<byte>(buffer, 0, count);
+                    }
+                    if (!child.WaitForExit(15000) || !drained.Wait(5000))
+                        throw new IOException("对话解压程序未正常退出。");
+                    if (!emitted && exe == "node.exe" && child.ExitCode == 42) yield break;
+                    if (!emitted || child.ExitCode != 0) throw new InvalidDataException("对话压缩文件读取失败。");
+                }
+                finally
+                {
+                    // A cancelled foreach must also stop a decoder blocked on its stdout pipe.
+                    if (!child.HasExited)
+                    {
+                        try { child.Kill(); }
+                        catch (InvalidOperationException) { }
+                        child.WaitForExit(5000);
+                    }
+                }
             }
         }
     }
@@ -1099,10 +1157,171 @@ namespace EvaHubConnect
 
         // ==================== Full Transcript Parser ====================
 
-        public static ParsedChat ParseForSync(LocalChatItem item, bool requireComplete = false)
+        // Bound raw input by one JSONL record, not by the size of the entire rollout.
+        // Codex compacted records can contain several copies of image-heavy history.
+        private const int MaxRecordBytes = 64 * 1024 * 1024;
+        private static readonly SemaphoreSlim LargeTranscriptReader = new SemaphoreSlim(1, 1);
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+        private static void CheckCancelled(Func<bool> cancelled)
+        {
+            if (cancelled != null && cancelled()) throw new OperationCanceledException("已停止");
+        }
+
+        // Each segment is borrowed only until the next MoveNext. Keep a single reusable
+        // buffer for records split across chunks, including split UTF-8 sequences.
+        // A record above the limit ends a complete upload; a summary passes over it unbuffered.
+        private static IEnumerable<ArraySegment<byte>> Records(string path, bool requireComplete, Func<bool> cancelled)
+        {
+            using (var pending = new MemoryStream())
+            {
+                bool tooLarge = false;
+                foreach (var chunk in ZstdNative.ReadChunks(path, cancelled))
+                {
+                    CheckCancelled(cancelled);
+                    int start = chunk.Offset, end = start + chunk.Count;
+                    for (int i = start; i < end; i++)
+                    {
+                        if (chunk.Array[i] != '\n' && chunk.Array[i] != '\r') continue;
+                        int size = i - start;
+                        tooLarge |= pending.Length + size > MaxRecordBytes;
+                        if (tooLarge)
+                        {
+                            if (requireComplete) throw RecordTooLarge();
+                            pending.SetLength(0);
+                            tooLarge = false;
+                        }
+                        else if (pending.Length != 0)
+                        {
+                            pending.Write(chunk.Array, start, size);
+                            yield return new ArraySegment<byte>(pending.GetBuffer(), 0, (int)pending.Length);
+                            pending.SetLength(0);
+                        }
+                        else if (size != 0) yield return new ArraySegment<byte>(chunk.Array, start, size);
+                        start = i + 1;
+                    }
+                    tooLarge |= pending.Length + (end - start) > MaxRecordBytes;
+                    if (tooLarge && requireComplete) throw RecordTooLarge();
+                    if (tooLarge) pending.SetLength(0);
+                    else if (start < end) pending.Write(chunk.Array, start, end - start);
+                }
+                if (pending.Length != 0)
+                    yield return new ArraySegment<byte>(pending.GetBuffer(), 0, (int)pending.Length);
+            }
+        }
+
+        private static InvalidDataException RecordTooLarge()
+        {
+            return new InvalidDataException("本地对话单行超过 64 MiB，已保留云端原记录。");
+        }
+
+        // JsonReaderWriterFactory maps escaped JSON property names to item elements.
+        private static bool IsProperty(XmlDictionaryReader reader, string name)
+        {
+            return reader.IsStartElement(name) || (reader.LocalName == "item" && reader.GetAttribute("item") == name);
+        }
+
+        // Use the framework's forward-only JSON reader for large Codex events. Walk
+        // the entire record (including the closing braces) without materializing
+        // compacted history, tool results or reasoning as UTF-16 object graphs.
+        private static bool IsChatEvent(byte[] bytes, int offset, int count)
+        {
+            StrictUtf8.GetCharCount(bytes, offset, count);
+            var quotas = new XmlDictionaryReaderQuotas { MaxDepth = 128 };
+            using (var r = JsonReaderWriterFactory.CreateJsonReader(bytes, offset, count, quotas))
+            {
+                if (r.MoveToContent() != XmlNodeType.Element || r.GetAttribute("type") != "object")
+                    throw new XmlException();
+                string type = null, payload = null;
+                r.ReadStartElement();
+                while (r.IsStartElement())
+                {
+                    if (IsProperty(r, "type") && r.GetAttribute("type") == "string")
+                        type = r.ReadElementContentAsString();
+                    else if (IsProperty(r, "payload") && r.GetAttribute("type") == "object")
+                    {
+                        payload = null;
+                        r.ReadStartElement();
+                        while (r.IsStartElement())
+                        {
+                            if (IsProperty(r, "type") && r.GetAttribute("type") == "string")
+                                payload = r.ReadElementContentAsString();
+                            else r.Skip();
+                        }
+                        r.ReadEndElement();
+                    }
+                    else r.Skip();
+                }
+                r.ReadEndElement();
+                if (!r.EOF) throw new XmlException();
+                return type == null || type == "session_meta" ||
+                    (type == "response_item" && (payload == null || payload == "message"));
+            }
+        }
+
+        // U+FFFE and U+FFFF are valid JSON text, for example in the output of a tool, but the
+        // forward-only reader refuses them. Show it U+FFDE and U+FFDF while it walks the record.
+        private static bool IsLargeChatEvent(byte[] bytes, int offset, int count)
+        {
+            var shown = new List<int>();
+            for (int i = offset + 2; i < offset + count; i++)
+                if ((bytes[i] | 1) == 0xbf && bytes[i - 1] == 0xbf && bytes[i - 2] == 0xef) shown.Add(i);
+            foreach (int i in shown) bytes[i] ^= 0x20;
+            try { return IsChatEvent(bytes, offset, count); }
+            finally { foreach (int i in shown) bytes[i] ^= 0x20; }
+        }
+
+        public static ParsedChat ParseForSync(LocalChatItem item, bool requireComplete = false, Func<bool> isCancelled = null)
+        {
+            CheckCancelled(isCancelled);
+            bool large = item.FilePath.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)
+                || new FileInfo(item.FilePath).Length >= 16 * 1024 * 1024;
+            if (large)
+            {
+                while (!LargeTranscriptReader.Wait(100)) CheckCancelled(isCancelled);
+            }
+            try { return ParseTranscript(item, requireComplete, isCancelled); }
+            finally { if (large) LargeTranscriptReader.Release(); }
+        }
+
+        private static IEnumerable<Dictionary<string, object>> ReadEvents(LocalChatItem item, bool requireComplete,
+            Func<bool> isCancelled)
         {
             var ser = JsonUtil.NewSerializer();
-            string rawAll = ZstdNative.ReadTextMaybeZst(item.FilePath);
+            // Applies only to one local row. Network limits are unchanged.
+            ser.MaxJsonLength = MaxRecordBytes;
+            bool first = true;
+            foreach (var row in Records(item.FilePath, requireComplete, isCancelled))
+            {
+                CheckCancelled(isCancelled);
+                int offset = row.Offset, size = row.Count;
+                if (first && size >= 3 && row.Array[offset] == 0xef &&
+                    row.Array[offset + 1] == 0xbb && row.Array[offset + 2] == 0xbf)
+                {
+                    offset += 3;
+                    size -= 3;
+                }
+                first = false;
+                Dictionary<string, object> obj = null;
+                try
+                {
+                    if (item.Source == "codex" && size > 256 * 1024 && !IsLargeChatEvent(row.Array, offset, size))
+                        continue;
+                    string t = StrictUtf8.GetString(row.Array, offset, size).Trim();
+                    if (t.Length == 0) continue;
+                    if (t.StartsWith("{")) obj = ser.Deserialize<Dictionary<string, object>>(t);
+                }
+                catch (DecoderFallbackException) { throw; }
+                catch (XmlException) { }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                if (obj != null) yield return obj;
+                else if (requireComplete) throw new InvalidDataException("本地对话解析不完整，已保留云端原记录。");
+            }
+        }
+
+        private static ParsedChat ParseTranscript(LocalChatItem item, bool requireComplete, Func<bool> isCancelled)
+        {
             var parsed = new ParsedChat
             {
                 ChatId = item.ChatId,
@@ -1116,111 +1335,95 @@ namespace EvaHubConnect
             long lastTs = item.UpdatedAt;
             int seq = 0;
 
-            using (var reader = new StringReader(rawAll))
+            foreach (var obj in ReadEvents(item, requireComplete, isCancelled))
             {
-                string line;
-                while ((line = reader.ReadLine()) != null)
+                string role = "";
+                string content = "";
+                long ts = 0;
+
+                if (item.Source == "antigravity")
                 {
-                    string t = line.Trim();
-                    if (t.Length == 0) continue;
-                    Dictionary<string, object> obj = null;
-                    try { if (t.StartsWith("{")) obj = ser.Deserialize<Dictionary<string, object>>(t); }
-                    catch (ArgumentException) { }
-                    catch (InvalidOperationException) { }
-                    if (obj == null)
+                    string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
+                    if (tp == "USER_INPUT" && obj.ContainsKey("content"))
                     {
-                        if (requireComplete) throw new InvalidDataException("本地对话解析不完整，已保留云端原记录。");
+                        role = "user";
+                        content = CleanAntigravityUserText(Convert.ToString(obj["content"]));
+                        ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : null, 0);
+                    }
+                    else if (tp == "PLANNER_RESPONSE" && obj.ContainsKey("content"))
+                    {
+                        role = "assistant";
+                        content = Convert.ToString(obj["content"]).Trim();
+                        ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : null, 0);
+                    }
+                }
+                else if (item.Source == "codex")
+                {
+                    string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
+                    var payload = obj.ContainsKey("payload") ? obj["payload"] as Dictionary<string, object> : null;
+                    if (tp == "session_meta" && payload != null)
+                    {
+                        if (string.IsNullOrEmpty(parsed.Project)) parsed.Project = CodexProjects.Ungrouped;
                         continue;
                     }
-
-                    string role = "";
-                    string content = "";
-                    long ts = 0;
-
-                    if (item.Source == "antigravity")
+                    if (tp == "response_item" && payload != null &&
+                        Convert.ToString(payload.ContainsKey("type") ? payload["type"] : "") == "message")
                     {
-                        string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
-                        if (tp == "USER_INPUT" && obj.ContainsKey("content"))
+                        string r = Convert.ToString(payload.ContainsKey("role") ? payload["role"] : "").ToLowerInvariant();
+                        if (r == "user" || r == "assistant")
                         {
-                            role = "user";
-                            content = CleanAntigravityUserText(Convert.ToString(obj["content"]));
-                            ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : null, 0);
-                        }
-                        else if (tp == "PLANNER_RESPONSE" && obj.ContainsKey("content"))
-                        {
-                            role = "assistant";
-                            content = Convert.ToString(obj["content"]).Trim();
-                            ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : null, 0);
+                            string txt = ExtractJsonContentText(payload.ContainsKey("content") ? payload["content"] : null).Trim();
+                            if (r == "user" && IsCodexBoilerplateUserText(txt)) continue;
+                            role = r;
+                            content = txt;
+                            ts = ParseTimestamp(obj.ContainsKey("timestamp") ? obj["timestamp"] : null, 0);
                         }
                     }
-                    else if (item.Source == "codex")
-                    {
-                        string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
-                        var payload = obj.ContainsKey("payload") ? obj["payload"] as Dictionary<string, object> : null;
-                        if (tp == "session_meta" && payload != null)
-                        {
-                            if (string.IsNullOrEmpty(parsed.Project)) parsed.Project = CodexProjects.Ungrouped;
-                            continue;
-                        }
-                        if (tp == "response_item" && payload != null &&
-                            Convert.ToString(payload.ContainsKey("type") ? payload["type"] : "") == "message")
-                        {
-                            string r = Convert.ToString(payload.ContainsKey("role") ? payload["role"] : "").ToLowerInvariant();
-                            if (r == "user" || r == "assistant")
-                            {
-                                string txt = ExtractJsonContentText(payload.ContainsKey("content") ? payload["content"] : null).Trim();
-                                if (r == "user" && IsCodexBoilerplateUserText(txt)) continue;
-                                role = r;
-                                content = txt;
-                                ts = ParseTimestamp(obj.ContainsKey("timestamp") ? obj["timestamp"] : null, 0);
-                            }
-                        }
-                    }
-                    else // claude / generic
-                    {
-                        if (string.IsNullOrEmpty(parsed.Project) && obj.ContainsKey("cwd"))
-                            parsed.Project = ProjectFromCwd(Convert.ToString(obj["cwd"]));
-                        string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
-                        if ((tp == "user" || tp == "assistant") && obj.ContainsKey("message"))
-                        {
-                            var msg = obj["message"] as Dictionary<string, object>;
-                            if (msg != null && msg.ContainsKey("content"))
-                            {
-                                role = tp;
-                                content = ExtractJsonContentText(msg["content"]).Trim();
-                                ts = ParseTimestamp(obj.ContainsKey("timestamp") ? obj["timestamp"] : null, 0);
-                            }
-                        }
-                        else if (obj.ContainsKey("role") && obj["role"] is string)
-                        {
-                            string r = ((string)obj["role"]).ToLowerInvariant();
-                            if (r == "user" || r == "assistant")
-                            {
-                                role = r;
-                                content = ExtractJsonContentText(obj.ContainsKey("content") ? obj["content"] : null).Trim();
-                                ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : (obj.ContainsKey("timestamp") ? obj["timestamp"] : null), 0);
-                            }
-                        }
-                    }
-
-                    if (string.IsNullOrEmpty(role) || string.IsNullOrEmpty(content)) continue;
-                    seq++;
-                    if (ts > 0)
-                    {
-                        ts = ClampTimestamp(ts, item.UpdatedAt);
-                        if (firstTs == 0) firstTs = ts;
-                        if (ts > lastTs) lastTs = ts;
-                    }
-
-                    var m = new Dictionary<string, object>
-                    {
-                        { "seq", seq },
-                        { "role", role },
-                        { "content", content }
-                    };
-                    if (ts > 0) m["created_at"] = ts;
-                    parsed.Messages.Add(m);
                 }
+                else // claude / generic
+                {
+                    if (string.IsNullOrEmpty(parsed.Project) && obj.ContainsKey("cwd"))
+                        parsed.Project = ProjectFromCwd(Convert.ToString(obj["cwd"]));
+                    string tp = obj.ContainsKey("type") ? Convert.ToString(obj["type"]) : "";
+                    if ((tp == "user" || tp == "assistant") && obj.ContainsKey("message"))
+                    {
+                        var msg = obj["message"] as Dictionary<string, object>;
+                        if (msg != null && msg.ContainsKey("content"))
+                        {
+                            role = tp;
+                            content = ExtractJsonContentText(msg["content"]).Trim();
+                            ts = ParseTimestamp(obj.ContainsKey("timestamp") ? obj["timestamp"] : null, 0);
+                        }
+                    }
+                    else if (obj.ContainsKey("role") && obj["role"] is string)
+                    {
+                        string r = ((string)obj["role"]).ToLowerInvariant();
+                        if (r == "user" || r == "assistant")
+                        {
+                            role = r;
+                            content = ExtractJsonContentText(obj.ContainsKey("content") ? obj["content"] : null).Trim();
+                            ts = ParseTimestamp(obj.ContainsKey("created_at") ? obj["created_at"] : (obj.ContainsKey("timestamp") ? obj["timestamp"] : null), 0);
+                        }
+                    }
+                }
+
+                if (string.IsNullOrEmpty(role) || string.IsNullOrEmpty(content)) continue;
+                seq++;
+                if (ts > 0)
+                {
+                    ts = ClampTimestamp(ts, item.UpdatedAt);
+                    if (firstTs == 0) firstTs = ts;
+                    if (ts > lastTs) lastTs = ts;
+                }
+
+                var m = new Dictionary<string, object>
+                {
+                    { "seq", seq },
+                    { "role", role },
+                    { "content", content }
+                };
+                if (ts > 0) m["created_at"] = ts;
+                parsed.Messages.Add(m);
             }
 
             // Update title if item had placeholder title and we parsed a real user prompt
@@ -1335,7 +1538,7 @@ namespace EvaHubConnect
             if (cfg == null || string.IsNullOrEmpty(cfg.token))
                 throw new InvalidOperationException("本机尚未完成接入配置，请先在「设备接入」页配置并获批。");
 
-            var parsed = ParseForSync(item, mode == "full");
+            var parsed = ParseForSync(item, mode == "full", isCancelled);
             if (isCancelled != null && isCancelled()) throw new OperationCanceledException("已停止");
             string project = !string.IsNullOrEmpty(projectOverride) ? projectOverride.Trim() : parsed.Project;
             if (!string.IsNullOrEmpty(parsed.Project) && string.IsNullOrEmpty(item.Project))

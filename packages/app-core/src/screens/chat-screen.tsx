@@ -49,6 +49,7 @@ import { Button, HeaderFrame, IconButton, TopBar } from '../ui/components'
 import { QuotaMeter } from '../ui/quota-gauge'
 import { useEvaSyncDisplay } from '../state/eva-sync-quota'
 import { KeyboardInset } from '../ui/keyboard-inset'
+import type { ReferencedFile } from '../ui/local-files'
 import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, openSafeExternalUrl, parseMarkdownBlocks } from '../ui/markdown'
 import { NavigationFocusProvider, useNavigationFocused } from '../ui/mention-popover'
 import { OfficialMenuIcons } from '../ui/official-menu-icons'
@@ -136,6 +137,7 @@ import { PluginsModal } from './plugins-modal'
 import { ReferenceChatModal, ReferencedChatPills, type ReferenceChatCandidate } from './chat/reference-chat-modal'
 import { SessionToolsPanel, type SessionToolsMode } from './session-tools-panel'
 import { WorkspaceDownloadProvider, WorkspaceDownloadBar } from './workspace-download'
+import { MessageFiles } from './chat/message-files'
 import { FileViewerModal } from './workspace-file-viewer'
 
 import { browseKey, browseScope, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
@@ -1143,6 +1145,9 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setPreviewFilePath(path)
   }, [connected])
 
+  const fileSessionId = session?.sessionId ?? ''
+  const renderMessageFiles = useCallback((files: readonly ReferencedFile[]) => <MessageFiles sessionId={fileSessionId} files={files} />, [fileSessionId])
+
   useEffect(() => {
     openFileLinkRef.current = openWorkspaceFile
     return () => {
@@ -1975,7 +1980,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     <WorkspaceDownloadProvider sessionId={session.sessionId}>
     <ChatImageProvider value={imageLoader}>
       <TranscriptDisclosureProvider value={onTranscriptDisclosure}>
-      <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
+      <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected} renderFiles={renderMessageFiles}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
         {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
         <HeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>

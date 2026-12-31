@@ -63,7 +63,7 @@ export class WorkspaceBridge {
     if (endpoint.startsWith('terminal/')) {
       if (!this.terminalEnabled()) throw new RpcError('TERMINAL_DISABLED', 'Remote terminal is disabled on this Host.')
       const revision = this.state.revision
-      const cwd = await this.rootFor(session.sessionId, signal)
+      const { root: cwd } = await this.rootFor(session.sessionId, signal)
       if (revision !== this.state.revision) throw this.scopeError('TERMINAL_UNAVAILABLE', 'The terminal backend changed. Retry the request.')
       return this.terminal.call(endpoint, session.sessionId, cwd, args, signal)
     }
@@ -93,10 +93,10 @@ export class WorkspaceBridge {
   }
 
   private async fileCall(endpoint: string, sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<TypertRpcResult> {
-    const root = await this.rootFor(sessionId, signal)
+    const folder = await this.rootFor(sessionId, signal)
     const path = typeof args.path === 'string' ? args.path : '.'
     signal.throwIfAborted()
-    const target = await this.safePath(root, path, endpoint === 'workspaceFiles/list')
+    const target = await this.safePath(folder, path, endpoint === 'workspaceFiles/list')
     try {
       if (endpoint === 'workspaceFiles/list') {
         const entries = await readdir(target, { withFileTypes: true })
@@ -172,8 +172,8 @@ export class WorkspaceBridge {
   }
 
   private async watchChanges(sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
-    const root = await this.rootFor(sessionId, signal)
-    const target = await this.safePath(root, typeof args.path === 'string' ? args.path : '.', true)
+    const folder = await this.rootFor(sessionId, signal)
+    const target = await this.safePath(folder, typeof args.path === 'string' ? args.path : '.', true)
     const queue = new AsyncQueue<unknown>()
     signal.throwIfAborted()
     const watcher = watch(target, { recursive: false })
@@ -191,7 +191,8 @@ export class WorkspaceBridge {
     return new RpcError(`${this.scope.domain}_${code}`, message.replaceAll('CodeX', this.scope.domain === 'CODEX' ? 'CodeX' : this.scope.domain), details)
   }
 
-  private async rootFor(sessionId: string, signal: AbortSignal): Promise<string> {
+  /** The real workspace folder, and the path under which its session knows it. They differ behind a link or a mapped drive. */
+  private async rootFor(sessionId: string, signal: AbortSignal): Promise<{ root: string; cwd: string }> {
     const parsed = this.scope.parse(sessionId)
     if (!parsed) throw this.scopeError('SESSION_INVALID', 'The CodeX session identifier is invalid.')
     const cwd = await this.resolveCwd(parsed.nativeId, signal)
@@ -200,18 +201,21 @@ export class WorkspaceBridge {
       const root = await realpath(cwd)
       const info = await stat(root)
       if (!info.isDirectory()) throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace is unavailable.', { reason: 'root-invalid' })
-      return root
+      return { root, cwd: resolve(cwd) }
     } catch (error) {
       if (error instanceof RpcError) throw error
       throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace is unavailable.', { reason: 'authority-unavailable' })
     }
   }
 
-  private async safePath(root: string, path: string, directory: boolean): Promise<string> {
+  private async safePath({ root, cwd }: { root: string; cwd: string }, path: string, directory: boolean): Promise<string> {
     // Native clients may pass the displayed absolute workspace path (not only
     // a relative child). Accept it only when lexical and canonical containment
     // still prove that it belongs to this authenticated workspace root.
-    const candidate = isAbsolute(path) ? resolve(path) : resolve(root, path)
+    let candidate = isAbsolute(path) ? resolve(path) : resolve(root, path)
+    // An agent spells its files the way its session does. That path means the same place below the real root.
+    const inSession = relative(cwd, candidate)
+    if (isAbsolute(path) && !isPathOutside(inSession)) candidate = resolve(root, inSession)
     if (process.platform === 'win32') {
       const rootDrive = parse(root).root.toLowerCase()
       const candDrive = parse(candidate).root.toLowerCase()

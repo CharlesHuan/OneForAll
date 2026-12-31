@@ -97,6 +97,8 @@ export interface BackgroundJob {
 }
 
 export interface SessionTools {
+  /** Whether the Host may turn Office documents of this session into a PDF for the preview. */
+  officePreview(sessionId: string): boolean
   watchJobs?(sessionId: string, signal: AbortSignal): Promise<RemoteGatewayStream>
   followJob?(sessionId: string, jobId: string, signal: AbortSignal, from?: number): Promise<RemoteGatewayStream>
   killJob?(sessionId: string, jobId: string, signal?: AbortSignal): Promise<{ outcome: 'requested' | 'already-finished' }>
@@ -233,6 +235,9 @@ export class HarnessSessionTools implements SessionTools {
     }
   }
 
+  /** CodeX workspaces share this carrier, but only a native Harness has the converter. */
+  officePreview(sessionId: string): boolean { return !sessionId.startsWith('codex:') }
+
   officeGeneration(signal?: AbortSignal): Promise<string> {
     return this.callOffice('generation', { args: {} }, signal, { timeoutMs: OFFICE_PREVIEW_TIMEOUT_MS })
   }
@@ -312,6 +317,7 @@ export class AcpSessionTools implements SessionTools {
   readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal): Promise<WorkspaceFileBytes> {
     return this.call(sessionId, 'workspaceFiles/readBytes', { path, range: { offset, length } }, signal)
   }
+  officePreview(): boolean { return false }
   officeGeneration(): Promise<string> { return Promise.reject(Object.assign(new Error('Office preview is unavailable for ACP workspaces.'), { code: 'FEATURE_NOT_SUPPORTED' })) }
   renderOfficePdf(): Promise<WorkspaceOfficeRender> { return Promise.reject(Object.assign(new Error('Office preview is unavailable for ACP workspaces.'), { code: 'FEATURE_NOT_SUPPORTED' })) }
   terminalEnvironment(sessionId: string): Promise<{ maxInputBytes: number; maxCols: number; maxRows: number }> { return this.call(sessionId, 'terminal/environment', {}) }

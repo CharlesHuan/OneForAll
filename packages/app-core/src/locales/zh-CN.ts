@@ -694,6 +694,8 @@ const zhCN = {
     previewUnsupported: '此文件暂不支持预览。',
     previewTooLarge: '超过手机预览限制：PDF 16 MiB、图片 8 MiB、图片边长 8192 像素及 1600 万像素；Office 源文件最多 50 MiB。',
     fileOutsideWorkspace: '文件位于会话工作区之外。请将文件移入工作区，或在电脑端查看。',
+    fileMissing: '电脑上找不到这个文件，可能已被移动、改名或删除。',
+    fileOffline: '电脑未连接，连接后可保存。',
     accessDenied: 'Host 拒绝了此会话的访问，请检查电脑端的授权。',
     previewChanged: '文件在读取期间发生变化，请刷新后重试。',
     previewInvalid: 'Host 返回的文件数据无效，已停止预览。',
@@ -1224,6 +1226,7 @@ const zhCN = {
   },
   sessionActivity: {
     relatedFiles: "相关文件",
+    showMore: "显示更多",
     composeRunning: "生成中 · 可直接插话",
     todos: "待办",
     taskChecklist: "任务进度清单",

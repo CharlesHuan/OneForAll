@@ -1,3 +1,5 @@
+import { splitPlace, withoutDriveSlash, withoutLine, withoutScheme } from './local-files'
+
 export interface FileGlyphInfo {
   icon: string
   label: string
@@ -50,8 +52,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   }
 
   // 2. Separate '#' anchor from path
-  const hashIndex = e.indexOf('#')
-  const rawPath = hashIndex < 0 ? e : e.slice(0, hashIndex)
+  const [rawPath, anchor] = splitPlace(e)
 
   // 3. Decode URI components
   let decoded: string
@@ -61,15 +62,15 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
     return undefined
   }
 
-  // 4. Strip leading './' and '.\\' iteratively
-  let cleanPath = decoded
+  // 4. Strip the slash of '/C:/...', and leading './' and '.\\' iteratively
+  let cleanPath = withoutDriveSlash(decoded)
   while (/^\.[/\\]/.test(cleanPath)) {
     cleanPath = cleanPath.slice(2)
   }
 
   // 5. Strict safety constraints:
   // - Cannot be empty
-  // - Cannot start with '/' or '\\' (absolute POSIX/UNC paths forbidden, Windows drive letters C:/ are allowed)
+  // - Absolute paths are allowed: the Host of the session decides which of them can be read
   // - Cannot contain '?' (query parameters are strictly forbidden on local files, even if %3F encoded)
   // - Cannot contain control characters
   // - Cannot start with UNC path: // or \\
@@ -77,7 +78,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   // - Cannot start with URI scheme (except Windows drive letters e.g. C:/ or D:\)
   if (
     cleanPath.length === 0 ||
-    cleanPath.startsWith('/') ||
+    (cleanPath.startsWith('/') && !decoded.startsWith('/')) ||
     cleanPath.startsWith('\\') ||
     cleanPath.includes('?') ||
     /[\u0000-\u001f\u007f]/.test(cleanPath) ||
@@ -89,9 +90,8 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   }
 
   // 6. Anchor validation (#L<start> or #L<start>-L<end>)
-  if (hashIndex < 0) return { path: cleanPath }
+  if (anchor === undefined) return { path: cleanPath }
 
-  const anchor = e.slice(hashIndex + 1)
   const match = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/i.exec(anchor)
   if (match === null) return { path: cleanPath }
 
@@ -105,20 +105,16 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 }
 
 export function markdownFilePath(href: string): string | undefined {
-  const value = href?.trim() ?? ''
-  if (value.length === 0 || value.startsWith('#') || /^(?:https?|mailto|data|javascript|dsh-session):/iu.test(value)) return undefined
-  if (value.startsWith('file://')) {
-    try {
-      const url = new URL(value)
-      if (url.protocol !== 'file:') return undefined
-      const path = decodeURIComponent(url.pathname)
-      return path.length > 0 ? ( /^\/[A-Za-z]:\//u.test(path) ? path.slice(1) : path ) : undefined
-    } catch { return undefined }
-  }
+  const value = withoutLine(href?.trim() ?? '')
+  if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(value.slice('workspace:'.length))?.path
+  // Places on a page, and addresses that open in the browser.
+  if (/^(?:\/?#|www\.)/iu.test(value)) return undefined
   try {
-    let path = decodeURIComponent(value.split(/[?#]/u, 1)[0] ?? '')
-    if (path.startsWith('./')) path = path.slice(2)
-    return path.length > 0 && !path.startsWith('//') ? path : undefined
+    const [target] = splitPlace(withoutScheme(value).split('?', 1)[0]!)
+    const path = withoutDriveSlash(decodeURIComponent(target).replace(/^\.\//u, ''))
+    // Only a drive letter stands before a colon. `sandbox:`, https and every other scheme name something else than a
+    // file of the session, and a network share is not reachable through it.
+    return path.length === 0 || /^(?:[\\/]{2}|[a-z][a-z\d+.-]+:)/iu.test(path) ? undefined : path
   } catch { return undefined }
 }
 

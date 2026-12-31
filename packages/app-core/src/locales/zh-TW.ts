@@ -694,6 +694,8 @@ const zhTW = {
     previewUnsupported: '此檔案暫不支援預覽。',
     previewTooLarge: '超過手機預覽限制：PDF 16 MiB、圖片 8 MiB、圖片邊長 8192 畫素及 1600 萬畫素；Office 原始檔最多 50 MiB。',
     fileOutsideWorkspace: '檔案位於會話工作區之外。請將檔案移入工作區，或在電腦端查看。',
+    fileMissing: '電腦上找不到這個檔案，可能已被移動、重新命名或刪除。',
+    fileOffline: '電腦未連線，連線後可儲存。',
     accessDenied: 'Host 拒絕了此會話的訪問，請檢查電腦端的授權。',
     previewChanged: '檔案在讀取期間發生變化，請重新整理後重試。',
     previewInvalid: 'Host 返回的檔案資料無效，已停止預覽。',
@@ -1224,6 +1226,7 @@ const zhTW = {
   },
   sessionActivity: {
     relatedFiles: "相關檔案",
+    showMore: "顯示更多",
     composeRunning: "產生中 · 可直接插話",
     todos: "待辦",
     taskChecklist: "任務進度清單",
