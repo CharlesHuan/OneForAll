@@ -1,5 +1,5 @@
 import { randomChallenge } from '@dsh-remote/crypto'
-import { readHubProfile } from './route-file'
+import { readHubProfile, reviewRequired } from './route-file'
 import { backupUrls, expandsCredentialScope, type RouteSettings } from './server-route'
 
 /** Refresh via the already registered primary. No endpoint from the downloaded
@@ -13,7 +13,7 @@ export async function refreshSubscribedRoutes(
   if (next.baseUrl !== current.baseUrl ||
       [current.baseUrl, ...backupUrls(current)].some(url => expandsCredentialScope(current, next, url)) ||
       next.paths!.some(path => current.paths?.some(old => old.url === path.url && old.realm !== path.realm))) {
-    throw new Error('ROUTE_IMPORT_REQUIRED')
+    reviewRequired()
   }
   return JSON.stringify(next) === JSON.stringify(current) ? current : next
 }

@@ -6,10 +6,12 @@ import { strings } from '../src/locales/i18n'
 import { RemoteServerApi } from '../src/services/api'
 import { LoginFlow } from '../src/services/login/login-flow'
 import { pairedUpdate } from '../src/services/native-routes'
-import { encodeRouteFile, exportRouteFile, pairingRoutes, parseRouteFile, pickRouteFile } from '../src/services/route-file'
 import {
-  activateRoutes, backupUrls, currentBackup, EMPTY_ROUTES, normalizeRoutes, orderedPaths, serverRouteFor, withPaths,
-  ServerRoute, testRemoteUrl, type RouteSettings,
+  droppedRoutes, encodeRouteFile, exportRouteFile, pairingRoutes, parseRouteFile, pickRouteFile, RouteConflict,
+} from '../src/services/route-file'
+import {
+  activateRoutes, backupUrls, currentBackup, EMPTY_ROUTES, expandsCredentialScope, normalizeRoutes, orderedPaths, serverRouteFor, withPaths,
+  ServerRoute, testRemoteUrl, type RoutePath, type RouteSettings,
 } from '../src/services/server-route'
 import {
   clearLocalData, loadBackupCredentials, loadDeviceCredentials, loadRouteSettings, saveBackupCredentials,
@@ -149,6 +151,187 @@ describe('Hub mobile route subscription', () => {
     expect(reviewed.lanUrl).toBe(backup)
     expect(reviewed.baseUrl).toBe(primary)
   })
+
+  const path = (url: string, realm: string, anchor = true) => ({ url, realm, anchor, overlay: false, direct: false })
+  const own = 'https://own.example.invalid'
+
+  const following = (paths: RoutePath[], ...managed: string[]) =>
+    normalizeRoutes({ ...withPaths(EMPTY_ROUTES, paths), subscription: { ...imported().subscription!, managed } })
+  const hubSends = (rows: readonly typeof main[], key = issuer) => native.request.mockImplementation(async (url, init) =>
+    reply(String(url), profile([...rows], JSON.parse(String(init?.body)).nonce, key)))
+
+  /** Signed in to the main server and to these further ones. */
+  async function phone(saved: RouteSettings, ...servers: string[]) {
+    const app = store()
+    await app.get().bootstrap()
+    const { deviceId } = app.get().identity!
+    const grant = (serverUrl: string): DeviceCredentials => ({
+      account: 'test', deviceId, authorizationMethod: 'account', serverUrl, accessToken: 'primary-test',
+      refreshToken: 'test-renew', accessTokenExpiresAt: Date.now() + 100_000, refreshTokenExpiresAt: Date.now() + 200_000,
+    })
+    const signIn = async (serverUrl: string) => {
+      await saveDeviceCredentials(grant(serverUrl))
+      app.set({ config: { baseUrl: serverUrl, account: 'test' }, account: 'test', reauthRequired: false })
+    }
+    await saveRouteSettings(saved)
+    await signIn(saved.baseUrl)
+    for (const url of servers) await saveBackupCredentials(grant(url))
+    activateRoutes(saved)
+    app.set({ routes: saved, enrolledBackups: servers, backupEnrolled: servers.length > 0 })
+    /** Every address with a login that is still stored. */
+    const logins = async () => {
+      const urls = [saved, app.get().routes].flatMap(routes => orderedPaths(routes).map(row => row.url))
+      const found = await Promise.all([...new Set(urls)].map(async url =>
+        await loadDeviceCredentials(url, deviceId) || await loadBackupCredentials(url, deviceId) ? [url] : []))
+      return found.flat()
+    }
+    return { app, deviceId, signIn, logins }
+  }
+
+  it.each([
+    ['the Hub has the origin of a server', [path(primary, 'main'), path(backup + '/service', 'r1')], [main, node], [[backup + '/service', backup]]],
+    ['the Hub has the origin of its further address', [path(primary, 'main'), path(own, 'r1'), path(backup + '/service', 'r1', false)], [main, node],
+      [[backup + '/service', backup]]],
+    ['the Hub has the origin of an address of the main server', [path(primary, 'main'), path(lan + '/service', 'main', false)],
+      [main, { ...main, id: 'lan', kind: 'lan', endpoint: lan }], [[lan + '/service', lan]]],
+    ['there are 17 routes together', [path(primary, 'main'), path(own, 'r1'), path(lan, 'r2')],
+      [main, ...Array.from({ length: 14 }, (_, i) => ({
+        ...node, id: 'n' + i, realm_id: 'node-' + String(i).padStart(16, '0'), endpoint: `https://n${i}.example.invalid`,
+      }))], []],
+  ])('names the conflict and changes nothing when %s', async (_, paths, rows, pairs) => {
+    const saved = following(paths, primary)
+    const { app, logins } = await phone(saved, ...backupUrls(saved))
+    const before = await logins()
+    hubSends(rows)
+    await app.get().refreshRouteSubscription()
+    expect(app.get().routeSyncStatus).toBeInstanceOf(RouteConflict)
+    expect((app.get().routeSyncStatus as RouteConflict).pairs).toEqual(pairs)
+    const file = JSON.stringify(profile(rows))
+    expect(() => parseRouteFile(file, saved)).toThrow(new RouteConflict(pairs as [string, string][]))
+    expect(app.get()).toMatchObject({ routes: saved, reauthRequired: false, enrolledBackups: backupUrls(saved) })
+    expect(await loadRouteSettings()).toEqual(saved)
+    expect(await logins()).toEqual(before)
+    // The user decides for the route of the Hub. It does not get the login of the address that made way.
+    const last = saved.paths!.at(-1)!
+    expect(await app.get().saveRoutes(normalizeRoutes({ ...saved, ...withPaths(saved, saved.paths!.slice(0, -1)) }))).toBeDefined()
+    await app.get().refreshRouteSubscription()
+    if (last.realm === 'main') return expect(app.get().routeSyncStatus).toBe('review')
+    expect(app.get().routeSyncStatus).toBe('current')
+    expect(orderedPaths(app.get().routes).map(row => row.url)).toEqual(expect.arrayContaining(rows.map(row => row.endpoint)))
+    expect(await logins()).toEqual(before.filter(url => url !== last.url))
+  })
+
+  it('keeps servers entered on the phone when the Hub changes its main address, but no login', async () => {
+    const moved = 'https://moved.example.invalid'
+    const near = 'https://near.example.invalid'
+    const saved = following([path(backup, nodeRealm), path(primary, 'main'), path(lan, 'main', false), path(own, 'r1'), path(near, 'r1', false)],
+      backup, primary)
+    const rows = [{ ...main, kind: 'lan', endpoint: moved }, node]
+    const { app, logins, signIn } = await phone(saved, backup, own)
+    hubSends(rows)
+    await app.get().refreshRouteSubscription()
+    expect(app.get()).toMatchObject({ routeSyncStatus: 'review', routes: saved, reauthRequired: false })
+    expect(await logins()).toEqual([backup, primary, own])
+    const { routes: next } = parseRouteFile(JSON.stringify(profile(rows)), saved)
+    expect(next.paths).toEqual([path(backup, nodeRealm), path(moved, 'main'), path(own, 'r1'), path(near, 'r1', false)])
+    // The review names the address of the old main server. It is not an address of the new one.
+    expect(droppedRoutes(saved, next)).toEqual([lan])
+    const byHand = normalizeRoutes({ ...saved, subscription: undefined })
+    const first = parseRouteFile(JSON.stringify(profile(rows)), byHand).routes
+    expect(first).toEqual(next)
+    expect(droppedRoutes(byHand, first)).toEqual([primary, lan])
+    expect(await app.get().saveRoutes(next, 'file')).toEqual(next)
+    expect(app.get()).toMatchObject({ reauthRequired: true, enrolledBackups: [] })
+    expect(await logins()).toEqual([])
+    await signIn(moved)
+    await app.get().refreshRouteSubscription()
+    expect(app.get()).toMatchObject({ routeSyncStatus: 'current', routes: next })
+  })
+
+  it.each([
+    ['moves', [{ ...node, endpoint: 'https://moved.example.invalid' }]],
+    ['removes', []],
+    ['joins to the main server', [{ ...node, realm_id: 'main', kind: 'lan' }]],
+  ])('asks for a review when the Hub %s a node with an address that was entered on the phone', async (_, others) => {
+    const byHand = normalizeRoutes(withPaths(EMPTY_ROUTES, [path(primary, 'main'), path(backup, 'r1'), path(lan, 'r1', false)]))
+    // The Hub takes the node over. Its address from the phone keeps working with the same login.
+    const saved = parseRouteFile(JSON.stringify(profile([main, node])), byHand).routes
+    expect(saved.paths).toEqual([path(backup, nodeRealm), { ...path(primary, 'main'), overlay: true }, path(lan, nodeRealm, false)])
+    const { app, logins } = await phone(saved, backup)
+    const rows = [main, ...others]
+    hubSends(rows)
+    await app.get().refreshRouteSubscription()
+    expect(app.get()).toMatchObject({ routeSyncStatus: 'review', routes: saved, reauthRequired: false, enrolledBackups: [backup] })
+    expect(await logins()).toEqual([backup, primary])
+    const { routes: next } = parseRouteFile(JSON.stringify(profile(rows)), saved)
+    expect(orderedPaths(next).map(row => row.url).sort()).toEqual(rows.map(row => row.endpoint).sort())
+    expect(droppedRoutes(saved, next)).toEqual([lan])
+    expect(await app.get().saveRoutes(next, 'file')).toEqual(next)
+    // Neither the new address nor the main server got the login of the node.
+    expect(app.get().enrolledBackups).toEqual([])
+    expect(await logins()).toEqual(next.lanUrl ? [] : [primary])
+  })
+
+  it('follows the Hub again after nodes were edited on the phone, or moved on the Hub', async () => {
+    const other = { ...node, id: 'other', realm_id: 'node-fedcba9876543210', endpoint: 'https://other.example.invalid', priority: 2 }
+    const edited = 'https://edited.example.invalid'
+    const moved = { ...node, endpoint: 'https://moved.example.invalid' }
+    for (const [address, rows] of [[edited, [main, node, other]], [backup, [main, moved, other]]] as const) {
+      const stopped = normalizeRoutes(withPaths(EMPTY_ROUTES, [
+        path(address, nodeRealm), path(lan, nodeRealm, false), path(primary, 'main'), path(own, 'r1'),
+        path('https://other-edited.example.invalid', other.realm_id),
+      ]))
+      const again = parseRouteFile(JSON.stringify(profile([...rows])), stopped).routes
+      expect(again.subscription?.managed).toEqual([rows[1].endpoint, other.endpoint, primary])
+      // An edited node keeps its own login and does not get the one of the Hub's node.
+      expect(again.paths?.slice(3)).toEqual([path(address, 'r2'), path(lan, 'r2', false), path(own, 'r1'),
+        path('https://other-edited.example.invalid', 'r3')])
+      expect(await refreshSubscribedRoutes(again, async nonce => profile([...rows], nonce))).toBe(again)
+    }
+  })
+
+  it('keeps the network, the direct connection and the further addresses that were set on the phone', async () => {
+    const zerotier = 'http://10.147.17.5:18090'
+    const far = 'http://10.147.17.6:18090'
+    const rows = [{ ...main, kind: 'relay', endpoint: zerotier, allow_http: true }, { ...node, endpoint: far, allow_http: true }]
+    const before = normalizeRoutes(withPaths(EMPTY_ROUTES, [
+      { ...path(zerotier, 'main'), overlay: true }, path(lan, 'r1', false), { ...path(far, 'r1'), overlay: true, direct: true },
+    ]))
+    const { routes: after } = parseRouteFile(JSON.stringify(profile(rows)), before)
+    expect(after.paths).toEqual([
+      { ...path(far, nodeRealm), overlay: true, direct: true }, { ...path(zerotier, 'main'), overlay: true }, path(lan, nodeRealm, false),
+    ])
+    for (const url of [zerotier, far]) expect(expandsCredentialScope(before, after, url)).toBe(false)
+    expect(await refreshSubscribedRoutes(after, async nonce => profile(rows, nonce))).toBe(after)
+    // A network that the Hub names wins, and a name in place of an address never uses ZeroTier.
+    const named = parseRouteFile(JSON.stringify(profile([{ ...rows[0]!, kind: 'lan' }, rows[1]!])), before).routes
+    expect(named.paths?.find(row => row.url === zerotier)?.overlay).toBe(false)
+    const legacy = { ...EMPTY_ROUTES, baseUrl: primary }
+    expect(parseRouteFile(JSON.stringify(profile([{ ...main, kind: 'relay' }])), legacy).routes.paths).toEqual([path(primary, 'main')])
+  })
+
+  it.each([
+    ['the Hub pairs a node that was entered on the phone', [main, node], backup],
+    ['the Hub gets an address that was entered on the phone', [main, { ...main, id: 'lan', kind: 'lan', endpoint: lan }], backup],
+    ['the Hub has a new key', [main], backup],
+  ] as const)(
+    'says that a new file is needed when %s', async (reason, hub, server) => {
+      const rows = [...hub]
+      const key = reason.includes('key') ? generateKeyPairSync('ed25519') : issuer
+      const saved = following([path(primary, 'main'), path(server, 'r1'), path(lan, 'main', false)], primary)
+      const { app, deviceId } = await phone(saved, backup)
+      hubSends(rows, key)
+      await app.get().refreshRouteSubscription()
+      expect(app.get().routeSyncStatus).toBe('review')
+      expect(app.get().routes).toEqual(saved)
+      const file = JSON.stringify(profile(rows, '', key))
+      // The file applies, the node keeps its login, and following goes on.
+      expect(await app.get().saveRoutes(parseRouteFile(file, saved).routes, 'file')).toBeDefined()
+      expect(app.get()).toMatchObject({ reauthRequired: false, enrolledBackups: [backup] })
+      expect(await loadBackupCredentials(backup, deviceId)).toBeDefined()
+      await app.get().refreshRouteSubscription()
+      expect(app.get().routeSyncStatus).toBe('current')
+    })
 })
 
 describe('Remote endpoint settings', () => {

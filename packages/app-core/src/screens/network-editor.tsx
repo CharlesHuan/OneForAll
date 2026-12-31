@@ -4,7 +4,7 @@ import { Check, ChevronDown, ChevronUp, X } from '../ui/icons'
 import { getActiveLanguage, strings } from '../locales/i18n'
 import { useAppStore } from '../state/store'
 import { normalizeServerUrl } from '../lib/server-url'
-import { exportRouteFile, pickRouteFile } from '../services/route-file'
+import { droppedRoutes, exportRouteFile, pickRouteFile, RouteConflict } from '../services/route-file'
 import { EMPTY_ROUTES, MAX_ROUTES, normalizeRoutes, orderedPaths, realmUrl, withPaths, type RoutePath, type RouteSettings } from '../services/server-route'
 import type { ZeroTierStatus, ZeroTierModule } from '../services/zero-tier'
 import { Button, Field, GroupRow, IconButton } from '../ui/components'
@@ -43,7 +43,12 @@ export function networkText() {
     followHint: '登录和连接时同步子节点，失败时保留已有线路。新增独立节点需单独登录。要修改托管线路，请先停止跟随。',
     stop: '停止跟随，保留现有线路', resume: '恢复跟随请重新导入 Hub 导出的文件。',
     current: '已同步', offline: '上次同步失败，正在使用已保存的线路',
-    reviewRoutes: '登录地址或共享范围已变化，请从 Hub 重新导出，核对后导入。',
+    reviewRoutes: '有线路需要你核对后才能更新。请从 Hub 重新导出，核对后导入。',
+    conflict: 'Hub 的线路和手机上添加的地址主机、端口相同，只能保留一个。请移除或修改手机上的地址并保存，',
+    tooMany: '合并后超过 16 条线路。请移除手机上不需要的地址并保存，或在 Hub 停用线路，',
+    thenSync: '之后会自动重新同步。', thenImport: '再重新导入。', unchanged: '目前的线路和登录没有改变。',
+    onPhone: '手机', onHub: 'Hub',
+    dropped: '保存后会移除手机上添加的这些地址，它们不会转给其他服务器。仍需要时，请先在 Hub 添加为线路，再重新导出。',
     importHint: '在 Hub 后台的「远程管理」点「导出手机线路」。只导入来自自己 Hub 的文件。',
     fileNote: '手机导出的是静态线路，不含同步设置。文件为明文，请妥善保管。',
     invalidFile: '无法读取线路，请检查文件签名、地址和大小（最多 256 KB），合并后最多 16 条线路。',
@@ -77,7 +82,12 @@ export function networkText() {
     followHint: 'Sync nodes on sign-in and connection. Saved routes work offline. Sign in separately on new nodes. Stop following before editing managed routes.',
     stop: 'Stop following and keep routes', resume: 'Import the Hub file again to resume syncing.',
     current: 'Up to date', offline: 'Last sync failed. Using saved routes.',
-    reviewRoutes: 'Sign-in addresses or sharing scope changed. Export a new file from Hub and review it before importing.',
+    reviewRoutes: 'Some routes need your review before they can update. Export a new file from Hub and review it before importing.',
+    conflict: 'A Hub route and an address added on this phone use the same host and port. Only one can stay. Remove or change the address on the phone and save, ',
+    tooMany: 'Together there would be more than 16 routes. Remove addresses you do not need on the phone and save, or disable routes in the Hub, ',
+    thenSync: 'and the phone syncs again by itself. ', thenImport: 'then import the file again. ', unchanged: 'Your routes and sign-ins have not changed.',
+    onPhone: 'Phone', onHub: 'Hub',
+    dropped: 'Saving removes these addresses that were added on the phone. They are not passed on to another server. If you still need one, add it as a route in the Hub first, then export again.',
     importHint: 'In Remote management, choose Export mobile routes. Only import files from your own Hub.',
     fileNote: 'Phone exports are static and omit sync settings. Keep the plain-text file private.',
     invalidFile: 'Check the signature, URLs and file size (up to 256 KB). The combined list can contain up to 16 routes.',
@@ -134,13 +144,16 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
   const [imported, setImported] = useState<'hub' | 'mobile'>()
   const [advanced, setAdvanced] = useState(!!(saved.paths || saved.lanUrl || saved.backupUrl))
   const [error, setError] = useState('')
+  const [refused, setRefused] = useState<RouteConflict>()
   const [pending, setPending] = useState('')
   type Address = 'baseUrl' | 'lanUrl' | 'backupUrl'
   const [results, setResults] = useState<Partial<Record<string, boolean>>>({})
   const busy = !!pending
   const note = { color: colors.muted, fontSize: 13, lineHeight: 19 }
+  const conflict = refused ?? (!imported && syncStatus instanceof RouteConflict ? syncStatus : undefined)
   async function transfer(action: 'import' | 'export') {
     setError('')
+    setRefused(undefined)
     setPending(action)
     try {
       if (action === 'export') {
@@ -153,8 +166,9 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
         setResults({})
         setImported(picked.hub ? 'hub' : 'mobile')
       }
-    } catch {
-      setError(action === 'import' ? t.invalidFile : t.exportFailed)
+    } catch (error) {
+      if (error instanceof RouteConflict) setRefused(error)
+      else setError(action === 'import' ? t.invalidFile : t.exportFailed)
     } finally { setPending('') }
   }
 
@@ -167,6 +181,8 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
       : (['baseUrl', 'lanUrl', 'backupUrl'] as const).map(key => t[key] + '\n' + (draft[key] || '—'))
     if (draft.lanUrl || draft.paths?.some(row => !row.anchor)) rows.push(t.shared)
     if (draft.subscription) rows.unshift(t.follow + '\n' + t.followHint)
+    const dropped = imported === 'hub' ? droppedRoutes(saved, draft) : []
+    if (dropped.length) rows.unshift([t.dropped, ...dropped].join('\n'))
     Alert.alert(t.reviewTitle, rows.join('\n\n'), [
       { text: strings.common.cancel, style: 'cancel' },
       { text: t.save, onPress: () => void commit() },
@@ -279,7 +295,7 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
             placeholder="https://remote.example.org" onChangeText={url => edit(index, { url })} />
           <GroupRow first label={t.overlayRoute} accessory={<Toggle value={path.overlay} disabled={busy || managed}
             accessibilityLabel={title + ' · ' + t.overlayRoute} onValueChange={overlay => edit(index, { overlay })} />} />
-          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy || managed}
+          <GroupRow first label={t.direct} accessory={<Toggle value={path.direct} disabled={busy}
             accessibilityLabel={title + ' · ' + t.direct} onValueChange={direct => edit(index, { direct })} />} />
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.md }}>
             <Pressable accessibilityRole="button" disabled={busy || !path.url} style={{ minHeight: 40, justifyContent: 'center' }}
@@ -309,9 +325,13 @@ export function RouteEditor({ onClose, onSaved }: { onClose: () => void; onSaved
     <Button label={t.save} icon={Check} loading={pending === 'save'} disabled={busy} onPress={review} />
   </>}>
     <Button label={t.importFile} variant="secondary" disabled={busy} loading={pending === 'import'} onPress={() => void transfer('import')} />
+    {conflict && <Text accessibilityRole="alert" style={{ color: colors.danger, lineHeight: 20 }}>{[
+      (conflict.pairs.length ? t.conflict : t.tooMany) + (refused ? t.thenImport : t.thenSync) + t.unchanged,
+      ...conflict.pairs.map(([phone, hub]) => t.onPhone + ' ' + phone + '\n' + t.onHub + ' ' + hub),
+    ].join('\n')}</Text>}
     {draft.subscription ? <>
       <GroupRow first label={t.follow} detail={imported || !syncStatus ? draft.baseUrl :
-        syncStatus === 'review' ? t.reviewRoutes : syncStatus === 'offline' ? t.offline : t.current} />
+        syncStatus === 'review' ? t.reviewRoutes : syncStatus === 'current' ? t.current : t.offline} />
       <Text style={note}>{t.followHint}</Text>
       <Button label={t.stop} variant="quiet" disabled={busy}
         onPress={() => setDraft(prev => ({ ...prev, subscription: undefined }))} />

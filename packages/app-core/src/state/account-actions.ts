@@ -18,6 +18,7 @@ import {
 } from '../services/login'
 import { serverSession } from '../services/server-session'
 import type { AuthenticatedServer } from '../services/server-session-manager'
+import { RouteConflict } from '../services/route-file'
 import { refreshSubscribedRoutes } from '../services/route-subscription'
 import { authenticateBackup, enrollBackup, backupEnabled, hasBackupEnrollment, matchesPinnedHost, resetBackupSession } from '../services/backup-session'
 import { DEFAULT_CHAT_APPEARANCE } from '../ui/theme'
@@ -172,7 +173,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       })
     })().catch(error => {
       // A failed subscription must not invalidate the login or the last working routes.
-      if (current()) set({ routeSyncStatus: error instanceof Error && error.message === 'ROUTE_IMPORT_REQUIRED' ? 'review' : 'offline' })
+      if (current()) set({ routeSyncStatus: error instanceof RouteConflict ? error
+        : error instanceof Error && error.message === 'ROUTE_IMPORT_REQUIRED' ? 'review' : 'offline' })
     })
     const check = { generation: accountGeneration, task, until: Infinity }
     subscriptionCheck = check
