@@ -1210,7 +1210,7 @@ const enUS = {
     onlyOnComputer: 'This can only be allowed on the computer.',
     allowed: { once: 'Allowed once', turn: 'Allowed for this turn', conversation: 'Allowed for this conversation' }, deniedAndStopped: 'Denied, and Codex stopped its turn', over: 'Already handled or expired',
     question: 'Codex has a question', form: (name: string) => `${name} needs your input`, waits: 'Codex is waiting for your answer', waitsFor: (time: string) => `Codex is waiting for your answer and goes on in ${time}`,
-    goesOn: 'Codex keeps working. Answer whenever you like.', startsTurn: 'This turn is over. Your answer will start a new one.', answerAndStart: 'Answer and start a new turn', unanswered: 'Not answered, Codex went on',
+    goesOn: 'Codex keeps working. Answer whenever you like.', startsTurn: 'This turn is over. Your answer will start a new one.', answerAndStart: 'Answer and start a new turn', turnBegan: 'A new turn has just begun, so your answer was not sent. To answer in it, submit it again.', unanswered: 'Not answered, Codex went on',
     readOnly: 'View only. If the computer is still waiting for an answer, give it there.',
     several: 'You can choose several', optional: 'Optional', secret: 'What you type stays hidden', ownAnswer: 'Write your answer…', orOwnAnswer: 'Or write your own answer…',
     answer: 'Answer', unsent: 'You wrote this, but it was not sent', secretGiven: 'Filled in, not shown', skip: 'Skip without answering',

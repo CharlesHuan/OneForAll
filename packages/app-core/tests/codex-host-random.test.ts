@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest'
+import type { CodexAnswer } from '../src/state/codex-answers'
 import type { ChatItem } from '../src/types'
 import { image, text } from './helpers/codex-pc.mjs'
 import { app, picked, SESSION, settle, setUp, startApp, useTestPc, type Phone } from './helpers/codex-phone'
@@ -77,23 +78,30 @@ async function conversation(seed: number, log: string[]) {
   let questionIds = 0
   /** What the user has allowed or answered, by the number of the request. */
   const allowed = new Set<string>()
-  /** The messages with questions whose card has said that an answer begins a new turn. */
+  /** The answers whose button has said that they begin a new turn. */
   const agreed = new Set<string>()
+  /** Taps that arrive after something else has happened. The button is still the one that the user has seen. */
+  const late: Array<() => void> = []
   /** Prompts of the phone that CodeX has taken, over all restarts of the PC. */
   const taken: string[] = []
   const sent: Array<{ words: string; result?: string }> = []
   /** Requests for approval that CodeX waits for. */
   let waiting: number[] = []
+  /** Until when an answer can come although the request is over. It crosses the report, or there was none. CodeX does not listen to it. */
+  const over = new Map<number, number>()
   let answer: ReturnType<typeof app.pc.codex.answer> | undefined
   /** Whether CodeX has reported everything since the chat was opened. */
   let reported = true
+  /** What must never happen. An error that is thrown on the PC would only look like one of CodeX. */
+  const wrong: string[] = []
+  const never = (isWrong: boolean, what: string) => { if (isWrong) wrong.push(what) }
   const watch = () => {
     const server = app.pc.codex.app
     const { call } = server
     waiting = []
     server.call = async (method, params) => {
-      if (method === 'turn/start') for (const { questionItemId } of repliesIn((params.input as Array<{ text: string }>)[0]!.text)) {
-        expect(agreed.has(JSON.parse(questionItemId)[1]), 'no turn begins without the user').toBe(true)
+      if (method === 'turn/start') for (const { questionItemId, answer } of repliesIn((params.input as Array<{ text: string }>)[0]!.text)) {
+        never(!agreed.has(`${questionItemId} ${answer}`), `"${answer}" begins a turn without the user`)
       }
       // Another device can be faster by a moment.
       if (method === 'turn/start' && !running() && chance(0.15)) { app.pc.codex.begin(input()); answer = undefined }
@@ -102,8 +110,9 @@ async function conversation(seed: number, log: string[]) {
       return result
     }
     server.respond = async (id, result) => {
-      expect(waiting.includes(id) || !isAllowed(result), 'nothing is answered twice, or too late').toBe(true)
-      expect(allowed.has(String(id)) || !isAllowed(result), 'nothing is allowed without the user').toBe(true)
+      never(isAllowed(result) && !waiting.includes(id) && !(Date.now() <= over.get(id)!), `request ${id} is answered twice, or too late`)
+      over.delete(id)
+      never(isAllowed(result) && !allowed.has(String(id)), `request ${id} is allowed without the user`)
       if (!waiting.includes(id)) return
       waiting = waiting.filter(other => other !== id)
       app.pc.codex.emit('serverRequest/resolved', { requestId: id })
@@ -116,7 +125,10 @@ async function conversation(seed: number, log: string[]) {
   const finish = (status?: string) => {
     answer?.done()
     answer = undefined
-    for (const id of waiting.splice(0)) app.pc.codex.emit('serverRequest/resolved', { requestId: id })
+    for (const id of waiting.splice(0)) {
+      over.set(id, app.pc.codex.silent ? Infinity : Date.now())
+      app.pc.codex.emit('serverRequest/resolved', { requestId: id })
+    }
     if (chance(0.7)) app.pc.codex.emit('thread/status/changed', { status: { type: 'idle' } })
     app.pc.codex.finish(status)
   }
@@ -166,22 +178,28 @@ async function conversation(seed: number, log: string[]) {
     },
     decide() {
       const row = one(phone.rows().filter(row => handleOf(row) !== undefined))
+      const tap = (answer: CodexAnswer) => {
+        const arrives = () => void phone.get().answerCodex(SESSION, handleOf(row)!, answer)
+        if (chance(0.3)) late.push(arrives); else arrives()
+      }
       if (row?.kind === 'approval') {
         const { decisions, reason, message } = row.codex!
         const decision = one([...decisions])
         if (decision === 'accept') allowed.add((reason ?? message)!)
-        void phone.get().answerCodex(SESSION, row.approvalId, { decision })
+        tap({ decision })
       } else if (row?.kind === 'question') {
-        const { questions, answers = [], blocking, startsTurn, requestHandle } = row.asked!
-        if (startsTurn) agreed.add(row.id.slice(row.turn!.length + 1))
+        const { questions, answers = [], blocking, startsTurn } = row.asked!
         const open = questions.filter(({ id }) => !answers.some(answer => answer.id === id))
         const chosen = blocking ? open : open.filter((_question, index) => index === 0 || chance(0.5))
         const isSkipped = blocking && chance(0.3)
         if (blocking && !isSkipped) allowed.add(questions[0]!.header!)
-        void phone.get().answerCodex(SESSION, requestHandle!, isSkipped ? { decision: 'decline' }
-          : { answers: chosen.map(({ id, options }) => options.length > 0 && chance(0.5) ? { id, selected: ['One'] } : { id, selected: [], custom: `Own words ${texts += 1}` }) })
+        if (isSkipped) { tap({ decision: 'decline' }); return }
+        const given = chosen.map(({ id, options }) => options.length > 0 && chance(0.5) ? { id, selected: ['One'] } : { id, selected: [], custom: `Own words ${texts += 1}` })
+        if (startsTurn) for (const { id, selected, custom } of given) agreed.add(`${JSON.stringify(['request_user_input_async', row.id.slice(row.turn!.length + 1), Number(id)])} ${custom ?? selected[0]}`)
+        tap({ answers: given, ...(startsTurn ? { newTurn: startsTurn } : {}) })
       }
     },
+    late() { late.shift()?.() },
     async away() {
       if (!ready()) return
       void phone.open('thread-2')
@@ -202,6 +220,7 @@ async function conversation(seed: number, log: string[]) {
     async disconnect() { await app.pc.disconnect(); if (chance(0.7)) await reopen() },
     async app() {
       if (chance(0.5)) return
+      late.length = 0
       if (chance(0.5)) phone = await phone.startAgain()
       else {
         phone.kill()
@@ -225,11 +244,13 @@ async function conversation(seed: number, log: string[]) {
     await steps[name]!()
   }
   app.pc.loseAfter = undefined
+  for (const arrives of late) arrives()
   await settle(phone)
   if (running()) finish()
   await settle(phone)
   await vi.advanceTimersByTimeAsync(3_000)
   await settle(phone)
+  expect(wrong.join('; ')).toBe('')
   if (reported && ready()) {
     // What was reported is enough, without another look at the disk. Older pages may not be loaded.
     const shown = messages(phone)

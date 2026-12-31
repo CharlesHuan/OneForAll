@@ -174,7 +174,7 @@ describe('questions that CodeX does not wait for', () => {
     // What was answered already is not sent again.
     const rest = await fillIn(questions(phone)[0]!, { [first]: { write: 'Vega' }, [third]: { write: 'No' } })
     expect(rest).toEqual([{ id: first, selected: [], custom: 'Vega' }, { id: third, selected: [], custom: 'No' }])
-    await answer(phone, handle, { answers: rest! })
+    await answer(phone, handle, { answers: rest!, newTurn: true })
     expect(received()).toEqual({ method: 'turn/start', replies: [reply(0, 'Vega'), reply(2, 'No')] })
     expect(open(phone)).toEqual([])
     expect(questions(phone)).toMatchObject([{ outcome: 'answered', asked: { answers: [{ id: first, text: 'Vega' }, { id: second, text: 'Blue' }, { id: third, text: 'No' }] } }])
@@ -221,7 +221,10 @@ describe('questions that CodeX does not wait for', () => {
     // The card says now what would happen, and what the user has written is still there.
     expect(questions(phone)).toMatchObject([{ outcome: undefined, asked: { requestHandle: handle, startsTurn: true } }])
     expect((await drafts()).drafts[handle]).toEqual(ready)
-    expect(await answer(phone, handle, { answers: ready })).toBeUndefined()
+    // The button of before says nothing of a new turn, so it does not get as far as the PC any more.
+    expect(await answer(phone, handle, { answers: ready })).toBe(strings.errors.CODEX_TURN_ENDED)
+    expect(messages).toHaveLength(1)
+    expect(await answer(phone, handle, { answers: ready, newTurn: true })).toBeUndefined()
     expect(messages).toEqual([{ requestHandle: handle, threadId: 'thread-1', answers: ready }, { requestHandle: handle, threadId: 'thread-1', answers: ready, newTurn: true }])
     expect(received()).toMatchObject({ method: 'turn/start', replies: [{ answer: 'Vega' }] })
     expect(app.pc.codex.turns).toHaveLength(2)
@@ -259,7 +262,7 @@ describe('questions that CodeX does not wait for', () => {
     app.pc.codex.ask([LEAVES[0]!])
     app.pc.codex.finish()
     await settle(phone)
-    await answer(phone, open(phone)[0]!, { answers: [{ id: '0', selected: ['Orion'] }] })
+    await answer(phone, open(phone)[0]!, { answers: [{ id: '0', selected: ['Orion'] }], newTurn: true })
     const file = { name: 'plan.txt', path: '/project/plan.txt' }
     const adding = phone.get().sendMessage('More', [], undefined, [file as never])
     await settle(phone)
