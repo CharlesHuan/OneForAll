@@ -348,7 +348,7 @@ export class CodexRemoteDomain {
     return bridge
   }
 
-  async call(connectionId: string, input: unknown, promptId?: string): Promise<unknown> {
+  async call(connectionId: string, input: unknown, promptId?: string, beforeMutation?: () => void): Promise<unknown> {
     const envelope = parseCallEnvelope(input)
     const call = parseCodexCall(envelope.method, envelope.params, this.allowFullAccess)
     const assertCurrent = this.captureCallScope(connectionId)
@@ -356,7 +356,7 @@ export class CodexRemoteDomain {
     const threadId = threadIdFromParams(call.params)
     const action = async () => {
       try {
-        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId)
+        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId, beforeMutation)
         assertCurrent()
         return call.method === 'thread/resume' || call.method === 'thread/fork' ? withoutTurns(result) : result
       } catch (error) {
@@ -470,6 +470,7 @@ export class CodexRemoteDomain {
     assertCurrent: () => void,
     diagnosticScope: { authorized: boolean },
     promptId?: string,
+    beforeMutation?: () => void,
   ): Promise<unknown> {
     assertCurrent()
     const attached = this.peers.has(connectionId)
@@ -679,6 +680,8 @@ export class CodexRemoteDomain {
     let claim: symbol | undefined
     let previousOwner: ActiveTurnOwner | undefined
     if (isThreadMutation(call.method) && threadId !== undefined) {
+      // Reading the authorized thread can yield while a different answer arrives.
+      beforeMutation?.()
       if (call.method === 'turn/start' && this.hasPendingApprovalForThread(threadId)) {
         const currentOwner = this.turnOwners.get(threadId)
         const peerDeviceId = this.peerDeviceIds.get(connectionId) ?? connectionId
@@ -864,7 +867,7 @@ export class CodexRemoteDomain {
     }
     const { text, answered } = answerMessage(asked, response)
     const send = async (): Promise<{ resolved: true }> => {
-      const turnId = await this.sendAnswer(connectionId, asked, text, response.newTurn === true)
+      const turnId = await this.sendAnswer(connectionId, asked, text, response)
       this.rememberAnswer(answer)
       this.timelines.questions.accepted(asked, answered, turnId)
       this.timelines.get(asked.threadId).questionsChanged()
@@ -879,16 +882,31 @@ export class CodexRemoteDomain {
    * CodeX takes the answer to a question that has not stopped it like any other message of this phone, with the same
    * checks: in the running turn, or as the beginning of the next one if the user knows that. Returns the turn.
    */
-  private async sendAnswer(connectionId: string, { handle, threadId }: WaitingQuestions, text: string, mayStartTurn: boolean): Promise<string | undefined> {
+  private async sendAnswer(connectionId: string, { handle, threadId }: WaitingQuestions, text: string, response: InteractionResponse): Promise<string | undefined> {
     const input = [{ type: 'text', text }]
     const checkWaiting = () => {
-      if (this.timelines.waitingQuestions(handle) === undefined) throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The question is over.')
+      const pending = this.timelines.waitingQuestions(handle)
+      if (!pending || response.answers?.some(({ id }) => pending.sent.has(id))) {
+        throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The question is over.')
+      }
     }
     const runningTurnId = () => this.timelines.get(threadId).ownTurnId()
+    if (response.newTurn) {
+      // The user did not ask to steer a turn that somebody else has started in the meantime.
+      const checkStart = () => {
+        checkWaiting()
+        if (runningTurnId() !== undefined || this.turnOwners.has(threadId)) {
+          throw new RpcError('CODEX_TURN_BEGAN', 'Another turn has started. Check the question before answering again.')
+        }
+      }
+      checkStart()
+      await this.call(connectionId, { method: 'thread/resume', params: { threadId } })
+      return extractTurnId(await this.call(connectionId, { method: 'turn/start', params: { threadId, input } }, undefined, checkStart))
+    }
     const turnId = runningTurnId()
     if (turnId !== undefined) {
       try {
-        await this.call(connectionId, { method: 'turn/steer', params: { threadId, expectedTurnId: turnId, input } })
+        await this.call(connectionId, { method: 'turn/steer', params: { threadId, expectedTurnId: turnId, input } }, undefined, checkWaiting)
         return turnId
       } catch (error) {
         // The turn can end while the user answers. After a timeout CodeX may have the answer.
@@ -896,10 +914,7 @@ export class CodexRemoteDomain {
         checkWaiting()
       }
     }
-    if (!mayStartTurn) throw new RpcError('CODEX_TURN_ENDED', 'The turn has ended. The answer was not sent, because it would begin a new one.')
-    await this.call(connectionId, { method: 'thread/resume', params: { threadId } })
-    checkWaiting()
-    return extractTurnId(await this.call(connectionId, { method: 'turn/start', params: { threadId, input } }))
+    throw new RpcError('CODEX_TURN_ENDED', 'The turn has ended. The answer was not sent, because it would begin a new one.')
   }
 
   /** Without the answer itself: it can be a secret. The same answer can be sent again after its turn has ended. */

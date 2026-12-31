@@ -135,7 +135,7 @@ export function createCodexAnswerActions({ get, set, runtime }: SessionAccess): 
       // This only compares. What the user has not agreed to is never added here.
       const startsTurn = request.kind === 'question' && request.asked?.startsTurn === true
       if ('answers' in answer && (answer.newTurn === true) !== startsTurn) {
-        set({ error: startsTurn ? strings.errors.CODEX_TURN_ENDED : strings.codexAsks.turnBegan })
+        set({ error: startsTurn ? strings.errors.CODEX_TURN_ENDED : strings.errors.CODEX_TURN_BEGAN })
         return
       }
       const settle = (result: Pick<ApprovalActivity, 'outcome' | 'decision'>) => set(({ messages }) => {

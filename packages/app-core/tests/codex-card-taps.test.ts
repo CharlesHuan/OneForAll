@@ -128,7 +128,7 @@ describe('a button does what it says, not what the state has become', () => {
     expect(received()).toEqual(['turn/start'])
     old.press(answerAndStart)
     await settle(phone)
-    expect(phone.get().error).toBe(strings.codexAsks.turnBegan)
+    expect(phone.get().error).toBe(strings.errors.CODEX_TURN_BEGAN)
     expect([answers.length, received()]).toEqual([1, ['turn/start']])
     const now = await card(phone)
     expect(now.buttons).toEqual([[submitAnswer, false]])

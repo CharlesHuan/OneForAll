@@ -660,11 +660,14 @@ test('after the turn, the answer to a question begins the next one, but only if 
   await phone.take()
   assert.equal(sent(codex, 'turn/start').length, 2)
   assert.deepEqual(asked(phone)[1], { questions: SHOWN, requestHandle: second, startsTurn: true })
-  // The user has agreed, but CodeX works again for another answer: then this one goes there.
+  // The first answer starts a new turn. A second tap can arrive before the phone sees that.
   await respond(phone, second, { answers: [chosen('0', 'Production')], newTurn: true })
   await phone.take()
   assert.deepEqual(asked(phone)[1], { questions: SHOWN, requestHandle: second, answers: [{ id: '0', text: 'Production' }] })
-  await respond(phone, second, { answers: [written('1', 'Monday')], newTurn: true })
+  const steers = sent(codex, 'turn/steer').length
+  await assert.rejects(respond(phone, second, { answers: [written('1', 'Monday')], newTurn: true }), { code: 'CODEX_TURN_BEGAN' })
+  assert.equal(sent(codex, 'turn/steer').length, steers)
+  await respond(phone, second, { answers: [written('1', 'Monday')] })
   assert.ok(sent(codex, 'turn/steer').at(-1).includes('"answer":"Monday"'))
   assert.equal(sent(codex, 'turn/start').length, 3)
 })
@@ -714,8 +717,13 @@ test('a question that is over before CodeX gets the answer never begins a turn',
   for (const newTurn of [undefined, true]) {
     codex.ask(ASKED)
     await phone.take()
+    const handle = asked(phone).at(-1).requestHandle
+    if (newTurn) {
+      // A stale new-turn button cannot steer. The request is still open after the rejection.
+      await assert.rejects(respond(phone, handle, { answers, newTurn }), { code: 'CODEX_TURN_BEGAN' })
+    }
     before(codex, 'turn/steer', () => codex.finish('interrupted'))
-    await assert.rejects(respond(phone, asked(phone).at(-1).requestHandle, { answers, newTurn }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
+    await assert.rejects(respond(phone, handle, { answers }), { code: 'CODEX_APPROVAL_NOT_FOUND' })
     codex.begin([text('Once more')])
   }
   // The user has gone on with something else.
@@ -766,6 +774,20 @@ test('an answer never takes the place of the message that has begun the turn, or
   assert.deepEqual(prompts(), [['Which environment?\nProduction', undefined, false], ['And tell me', second, false]])
 })
 
+test('another turn can begin while a new-turn answer is resuming the thread', async t => {
+  const { codex, phone } = await working(t)
+  const itemId = codex.ask(ASKED)
+  codex.finish()
+  await phone.take()
+  const [{ requestHandle }] = asked(phone)
+  before(codex, 'thread/resume', () => codex.begin([text(envelope(itemId, [1, 'Friday']))]))
+  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true }), { code: 'CODEX_TURN_BEGAN' })
+  assert.deepEqual(sent(codex, 'turn/steer'), [])
+  assert.deepEqual(sent(codex, 'turn/start'), ['Deploy the site'])
+  await phone.take()
+  assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, answers: [{ id: '1', text: 'Friday' }] }])
+})
+
 test('an answer that CodeX did not take can be given again', async t => {
   const { codex, phone } = await working(t)
   codex.ask(ASKED)
@@ -801,7 +823,7 @@ test('an answer that may have arrived is not sent again by itself', async t => {
     codex.finish()
     throw new CodexAppServerError('CODEX_REQUEST_TIMEOUT', 'No answer.')
   }
-  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')], newTurn: true }), { code: 'CODEX_REQUEST_TIMEOUT' })
+  await assert.rejects(respond(phone, requestHandle, { answers: [chosen('0', 'Staging')] }), { code: 'CODEX_REQUEST_TIMEOUT' })
   assert.deepEqual(sent(codex, 'turn/start'), ['Deploy the site'])
   await phone.take()
   assert.deepEqual(asked(phone), [{ questions: SHOWN, requestHandle, startsTurn: true }])
