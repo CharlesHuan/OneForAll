@@ -32,14 +32,28 @@ class _LegacyNode(Exception):
     pass
 
 
+def _dial(address, timeout, source_address=None):
+    """A Hub without IPv6, as in a default Docker network, fails last at the AAAA record of a node.
+    Report why the address that it can reach refused or timed out."""
+    try:
+        return socket.create_connection(address, timeout, source_address, all_errors=True)
+    except ExceptionGroup as group:
+        errors = group.exceptions
+        raise next((e for e in errors if isinstance(e, (ConnectionRefusedError, TimeoutError))), errors[-1]) from None
+
+
 def _connection(url, ca):
+    # Always name the port. Otherwise http.client takes the last group of an IPv6 address for it.
     if url.scheme == "https":
         context = ssl.create_default_context(cadata=ca or None)
-        return http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=4)
+        conn = http.client.HTTPSConnection(url.hostname, url.port or 443, context=context, timeout=4)
     # Plain HTTP requires a validated private route. Never retry failed TLS in cleartext.
-    if url.scheme != "http" or ca:
+    elif url.scheme != "http" or ca:
         raise ValueError("节点地址或证书配置无效。")
-    return http.client.HTTPConnection(url.hostname, url.port, timeout=4)
+    else:
+        conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=4)
+    conn._create_connection = _dial
+    return conn
 
 
 def _health_error(conn):
