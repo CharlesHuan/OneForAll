@@ -1081,6 +1081,33 @@ test('questions on early pages survive more than 64 later requests', async t => 
   assert.deepEqual(all.map(({ items }) => items[1].id), turns.map(({ id }) => 'question-' + id))
 })
 
+test('a transient read failure does not lose a page of questions or cause retries on denied access', async t => {
+  const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
+  const index = new StoredQuestions()
+  index.locate(SAVED, path)
+  const probe = await open(path, 'r')
+  const proto = Object.getPrototypeOf(probe)
+  await probe.close()
+  const read = proto.read
+  const load = () => index.addTo(SAVED, [{ id: 'turn-1', items: [user('Review')] }])
+  let errors = ['EIO']
+  let calls = 0
+  t.mock.method(proto, 'read', async function (...args) {
+    calls++
+    if (errors.length) throw Object.assign(new Error('unable to read'), { code: errors.shift() })
+    return read.apply(this, args)
+  })
+  assert.equal((await load())[0].items[1]?.id, 'call_1')
+  assert.equal(calls, 2)
+  await appendFile(path, '\n')
+  errors = ['EAGAIN', 'EAGAIN']
+  assert.equal((await load())[0].items.length, 1)
+  assert.equal(calls, 4)
+  errors = ['EACCES']
+  assert.equal((await load())[0].items.length, 1)
+  assert.equal(calls, 5)
+})
+
 test('a refresh during a pending read sees newly appended questions without a third refresh', { timeout: 5000 }, async t => {
   const path = await sessionFile(t, [begun('turn-1'), asItem('turn-1')])
   const index = new StoredQuestions()

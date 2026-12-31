@@ -1,6 +1,7 @@
 import type { CodexAskedQuestions } from '@dsh-remote/protocol'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { askedIn, blockingQuestionsItem, hasPhoto, messageKey, repliesIn, withQuestions } from './asked-questions.js'
 import type { HistoryTurn } from './history-reader.js'
@@ -102,7 +103,14 @@ class ChatFile {
     const read = previous ? previous.then(() => {
       if (seen === this.scans || this.needsEarlier(turns)) return this.readOn(turns)
     }) : this.readOn(turns)
-    const done = read.catch(() => this.startAgain('')).finally(() => {
+    const done = read.catch(async error => {
+      this.startAgain('')
+      // Older pages might not be revisited. Retry transient I/O once, with fresh path and identity checks.
+      if (['EAGAIN', 'EINTR', 'EBUSY', 'EIO', 'ESTALE', 'ETIMEDOUT', 'EMFILE', 'ENFILE'].includes(error?.code)) {
+        await sleep(15)
+        await this.readOn(turns).catch(() => this.startAgain(''))
+      }
+    }).finally(() => {
       if (this.reading === done) this.reading = undefined
     })
     return this.reading = done
