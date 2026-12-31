@@ -1,5 +1,6 @@
 import type {
   CodexAppFrameData,
+  CodexAppRespondParams,
   CodexAppStreamClosedData,
   CodexAppTransferCommitResult,
   CodexAppTransferReadResult,
@@ -13,6 +14,7 @@ import {
   MAX_CODEX_APP_TRANSFER_BYTES,
   parseImageDataUrl,
 } from '@dsh-remote/protocol'
+import { readCodexApproval, type CodexApprovalRequest } from './codex-approval.js'
 import type { RemoteClientCore } from './index.js'
 import { createRemoteId, RemoteGatewayError } from './remote-gateway.js'
 
@@ -81,7 +83,7 @@ export interface CodexHistoryView {
 
 export interface CodexPendingApproval {
   requestHandle: string
-  kind: 'command' | 'file-change'
+  kind: CodexApprovalRequest['kind']
   command?: string
   reason?: string
 }
@@ -187,7 +189,12 @@ export class CodexRemoteClient {
   }
 
   async respond(requestHandle: string, decision: 'accept' | 'decline' | 'cancel', signal?: AbortSignal): Promise<void> {
-    await this.core.rpc('codex.app.respond', { requestHandle, decision }, signal)
+    await this.answer({ requestHandle, decision }, signal)
+  }
+
+  /** With the chat in which the user has seen the request, an answer whose confirmation was lost can be sent again. */
+  async answer(answer: CodexAppRespondParams, signal?: AbortSignal): Promise<void> {
+    await this.core.rpc('codex.app.respond', answer, signal)
   }
 
   async subscribe(
@@ -196,6 +203,7 @@ export class CodexRemoteClient {
     signal?: AbortSignal,
     onClose?: (reason: CodexAppStreamClosedData['reason']) => void,
     timeline?: CodexTimelineCursor | Record<string, never>,
+    interactions?: true,
   ): Promise<CodexStream> {
     const streamId = createRemoteId()
     let closed = false
@@ -239,7 +247,9 @@ export class CodexRemoteClient {
       : () => undefined
     let openResult: unknown
     try {
-      openResult = await this.core.rpc('codex.app.stream.open', { streamId, threadId, ...(timeline === undefined ? {} : { timeline }) }, signal)
+      openResult = await this.core.rpc('codex.app.stream.open', {
+        streamId, threadId, ...(timeline === undefined ? {} : { timeline }), ...(interactions === undefined ? {} : { interactions }),
+      }, signal)
       if (signal?.aborted) {
         markClosed()
         await this.core.rpc('codex.app.stream.close', { streamId }).catch(() => undefined)
@@ -684,15 +694,14 @@ function reduceCodexFrame(
     return next
   }
 
-  if ((frame.method === 'item/commandExecution/requestApproval'
-    || frame.method === 'item/fileChange/requestApproval')
-    && typeof params.requestHandle === 'string') {
-    const command = commandText(params.command)
+  const request = typeof params.requestHandle === 'string' ? readCodexApproval(frame.method, params) : undefined
+  if (request !== undefined && typeof params.requestHandle === 'string') {
+    const { kind, command, reason, host, message } = request
     const approval: CodexPendingApproval = {
       requestHandle: params.requestHandle,
-      kind: frame.method === 'item/commandExecution/requestApproval' ? 'command' : 'file-change',
+      kind,
       ...(command === undefined ? {} : { command }),
-      ...(typeof params.reason === 'string' ? { reason: params.reason } : {}),
+      ...(reason === undefined ? {} : { reason }),
     }
     const turnId = extractNotificationTurnId(params)
     const approvalItem: DisplayHistoryItem = {
@@ -700,7 +709,7 @@ function reduceCodexFrame(
       sessionId: state.session.id,
       backend: 'codex',
       kind: 'approval',
-      text: command ?? (approval.kind === 'file-change' ? 'File change approval' : 'Command approval'),
+      text: command ?? host ?? message ?? (kind === 'file-change' ? 'File change approval' : kind === 'permissions' ? 'Permission request' : 'Command approval'),
       status: 'running',
       nativeRef: {
         threadId: state.session.nativeId,
@@ -708,8 +717,9 @@ function reduceCodexFrame(
         requestHandle: params.requestHandle,
       },
       details: {
-        kind: approval.kind,
-        ...(approval.reason === undefined ? {} : { reason: approval.reason }),
+        kind,
+        ...(reason === undefined ? {} : { reason }),
+        request,
         ...(typeof params.itemId === 'string' ? { itemId: params.itemId } : {}),
       },
     }
@@ -931,12 +941,6 @@ function findActiveTurnId(value: unknown): string | undefined {
 function extractNotificationTurnId(params: Record<string, unknown>): string | undefined {
   if (typeof params.turnId === 'string') return params.turnId
   if (isRecord(params.turn) && typeof params.turn.id === 'string') return params.turn.id
-  return undefined
-}
-
-function commandText(value: unknown): string | undefined {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value) && value.every(part => typeof part === 'string')) return value.join(' ')
   return undefined
 }
 

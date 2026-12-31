@@ -164,6 +164,17 @@ describe('pickActiveLiveTask', () => {
     expect(task?.isWaitingInput).toBe(true)
   })
 
+  it.each([[true, true], [undefined, false]])('a question of CodeX makes its session wait only if CodeX waits (%s)', (blocking, isWaitingInput) => {
+    const task = pickActiveLiveTask({
+      selectedDevice: baseDevice,
+      connection: { phase: 'connected' },
+      sessions: [{ sessionId: 's1', backend: 'codex', title: 'Task', running: true, updatedAt: 5000 }],
+      messages: { s1: [{ id: 'q1', kind: 'question', outcome: undefined, asked: { questions: [], blocking, requestHandle: 'handle' } }] },
+    })
+    expect(task?.isWaitingInput).toBe(isWaitingInput)
+    expect(task?.statusText).toBe(isWaitingInput ? strings.comfort.liveTaskQuestion : strings.comfort.liveTaskRunning)
+  })
+
   it('prioritizes selected session when multiple sessions are running', () => {
     const task = pickActiveLiveTask({
       selectedDevice: baseDevice,

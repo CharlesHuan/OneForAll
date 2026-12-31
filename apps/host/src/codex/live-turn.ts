@@ -121,7 +121,7 @@ function continues(stored: LiveItem, item: JsonRecord, started: boolean, begun: 
 const callOf = ({ command, server, tool, arguments: values, query, path }: JsonRecord): string => JSON.stringify([command, server, tool, values, query, path])
 
 /** Replaces the item with this id at its place, or adds it. Every item keeps the time at which it began. */
-function withItem(items: readonly LiveItem[], incoming: JsonRecord, open: boolean, startedAt: number): LiveItem[] {
+export function withItem(items: readonly LiveItem[], incoming: JsonRecord, open: boolean, startedAt: number): LiveItem[] {
   const index = items.findIndex(item => item.id === incoming.id)
   const known = items[index]
   const item: LiveItem = { ...incoming, createdAt: incoming.createdAt ?? known?.createdAt ?? startedAt }

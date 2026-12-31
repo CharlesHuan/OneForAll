@@ -338,6 +338,21 @@ describe('reuseUnchangedChatItems', () => {
         next: baseApproval({ outcome: 'allowed-once' }),
       },
       {
+        name: 'approval decision changed',
+        prev: baseApproval({ outcome: 'allowed-once', decision: 'accept' }),
+        next: baseApproval({ outcome: 'allowed-once', decision: 'acceptForSession' }),
+      },
+      {
+        name: 'approval request changed',
+        prev: baseApproval({ codex: { kind: 'command', command: 'ls', decisions: ['accept'] } }),
+        next: baseApproval({ codex: { kind: 'command', command: 'ls', decisions: ['accept'], requested: [{ access: 'network' }] } }),
+      },
+      {
+        name: 'question answers changed',
+        prev: baseQuestion({ asked: { questions: [], requestHandle: 'handle' } }),
+        next: baseQuestion({ asked: { questions: [], requestHandle: 'handle', answers: [{ id: '0', text: 'Yes' }] } }),
+      },
+      {
         name: 'question outcome changed',
         prev: baseQuestion({ outcome: undefined }),
         next: baseQuestion({ outcome: 'answered' }),

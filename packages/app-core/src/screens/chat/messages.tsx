@@ -17,6 +17,7 @@ import { triggerLightHaptic } from '../../ui/haptics'
 import { parseHandoffMessage, type ParsedHandoffMessage } from '../../lib/handoff-context'
 import { strings as zhCN } from '../../locales/i18n'
 import { foldHistory, hasVisibleMessageText } from '../../state/event-reducer'
+import { isAsyncQuestion } from '../../state/message-helpers'
 import { hostPromptFeatures, readToolHistoryDetail, useAppStore } from '../../state/store'
 import { formatQuoteDraftSnippet } from '../../ui/quote-helpers'
 import { IconChecklistOutline, IconCheckOutline, IconCopyOutline, IconDatabaseOutline } from '../../ui/dsh-icons'
@@ -52,6 +53,7 @@ import { aggregateTurnUsage, partitionProcessActivities, processSummary, process
 import { MessageActions } from '../message-actions'
 import { IntelligentUiCard } from '../intelligent-ui-card'
 import { harnessDisplayName, handoffPresetLabel } from './handoff-modal'
+import { CodexApprovalCard, CodexQuestionCard } from './codex-cards'
 import { createStyles } from './styles'
 import type { MarkdownChunkSection } from './transcript-chunks'
 import { WholeText } from './whole-text'
@@ -628,6 +630,8 @@ export const ChatItemView = memo(function ChatItemView({ item, busyAction, compa
   onSendPrompt?: (text: string) => Promise<boolean>
   searchHighlight?: SearchHighlightState
 }) {
+  if (item.kind === 'approval' && item.codex !== undefined) return <CodexApprovalCard item={item} request={item.codex} />
+  if (item.kind === 'question' && item.asked !== undefined) return <CodexQuestionCard item={item} asked={item.asked} />
   if (item.kind === 'approval') {
     return (
       <ApprovalCard
@@ -1523,6 +1527,6 @@ export function isActiveChatItem(item: ChatItem): boolean {
   if (item.turnEnd !== undefined) return false
   if (item.kind === 'message') return item.streaming === true
   if (item.kind === 'tool') return item.state === 'running'
-  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined
+  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined && !isAsyncQuestion(item)
   return false
 }

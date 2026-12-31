@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { CodexTimelineRecord } from '@dsh-remote/protocol'
 import { atOnce, type Steps } from '../event-loop.js'
+import { askedIn, repliesIn } from './asked-questions.js'
 import { shortenTexts } from './frame-size.js'
 import { CONTENT_DETAIL_PREFIX, TOOL_DETAIL_BYTES, toolResultPreview } from './history-preview.js'
 import { OPEN, OUTPUT, TASK_LIST, type LiveItem } from './live-turn.js'
@@ -52,8 +53,14 @@ export function* timelineRecordSteps(source: TimelineTurn, context: TimelineReco
     const records = (item.type === TASK_LIST ? taskListEvents(item) : itemEvents(item, 0, 1, promptId, undefined, `codex:${context.threadId}`, images)).flatMap(projected => {
       if (open && projected.type === 'tool/result') return []
       const data = scopedData(record(projected.data), turnId)
-      if (projected.type === 'user/message') Object.assign(data, { codexTurnId: turnId, codexTurnOpener: opener })
-      if (projected.type === 'assistant/message') Object.assign(data, { codexTurnId: turnId, ...(open && source.running ? { streaming: true } : {}) })
+      if (projected.type === 'user/message') {
+        const replies = repliesIn(item)
+        Object.assign(data, { codexTurnId: turnId, codexTurnOpener: opener, ...(replies === undefined ? {} : { replies }) })
+      }
+      if (projected.type === 'assistant/message') {
+        const asked = askedIn(item)
+        Object.assign(data, { codexTurnId: turnId, ...(open && source.running ? { streaming: true } : {}), ...(asked === undefined ? {} : { asked }) })
+      }
       if (projected.type === 'tool/result' && Number.isInteger(item.exitCode)) data.exitCode = item.exitCode
       return [bounded(event(projected.type, time, data, viewWithOutput(projected, item)), context)]
     })
@@ -81,8 +88,8 @@ export function saidIn(records: readonly CodexTimelineRecord[]): Array<{ text: s
   return records.flatMap(({ event: { type, data }, view }) => {
     const message = record(data.message)
     const callId = string(data.callId) ?? string(record(message.source).callId)
-    // The task list is never stored.
-    if (type.startsWith('turn/') || callId?.endsWith(`:${TASK_LIST}`)) return []
+    // CodeX stores neither the task list nor the questions that stop it.
+    if (type.startsWith('turn/') || callId?.endsWith(`:${TASK_LIST}`) || record(data.asked).blocking === true) return []
     const content = array(message.content ?? data.content).map(block => ({ ...record(block), toolCallId: undefined }))
     const rest = string(record(data.complete ?? data.remoteDetail).detailId) ?? ''
     if (type === 'user/message') return [{ text: JSON.stringify([type, content, rest]), step: false }]

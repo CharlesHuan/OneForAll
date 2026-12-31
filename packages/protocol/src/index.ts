@@ -34,6 +34,7 @@ import {
 } from './attention.js'
 export * from './attention.js'
 import { WORKSPACE_GIT_METHODS } from './workspace-git.js'
+import type { CodexDecision, CodexQuestionAnswer } from './codex-interactions.js'
 import type { CodexTimelineCursor } from './codex-timeline.js'
 import { z } from 'zod'
 
@@ -948,16 +949,19 @@ export interface CodexAppCallParams {
   params: unknown
 }
 
-export interface CodexAppRespondParams {
+export type CodexAppRespondParams = {
   requestHandle: string
-  decision: 'accept' | 'decline' | 'cancel'
-}
+  /** Only for a Host with the interactions capability: the chat in which the user has seen the request. */
+  threadId?: string
+} & ({ decision: CodexDecision } | { answers: readonly CodexQuestionAnswer[] })
 
 export interface CodexAppStreamOpenParams {
   streamId: string
   threadId: string
   /** Asks a Host with the timeline capability for the ordered chat. A cursor continues what the phone has. */
   timeline?: CodexTimelineCursor | Record<string, never>
+  /** Only for a Host with the interactions capability: this phone can show everything that CodeX asks. */
+  interactions?: true
 }
 
 export interface CodexAppStreamCloseParams {
@@ -1718,4 +1722,5 @@ export * from './workspace-git.js'
 export * from './base64.js'
 export * from './ice-servers.js'
 export * from './codex-writer-status.js'
+export * from './codex-interactions.js'
 export * from './codex-timeline.js'

@@ -129,9 +129,14 @@ export function removeInboxQueueItem(inbox: unknown, itemId: string, rpcId?: str
   return { ...record, 'next-turn': filtered }
 }
 
+/** CodeX goes on without the answer to such a question. It holds up nothing, and can stay open for good. */
+export const isAsyncQuestion = (item: ChatItem): boolean =>
+  item.kind === 'question' && item.asked !== undefined && item.asked.blocking !== true
+
 /** True for an interactive approval/question row that still awaits resolution or delivery. */
 export function isPendingInteraction(item: ChatItem): boolean {
   if (item.kind === 'approval') return item.outcome === undefined
+  if (isAsyncQuestion(item)) return false
   if (item.kind === 'question') return item.outcome === undefined || item.outcome === 'queued'
   return false
 }
@@ -576,7 +581,8 @@ export function chatSections(items: ChatItem[], previous?: readonly ChatSection[
   // render still holds, which is exactly the corruption this cache must avoid.
   const drafts: ChatSection[] = []
   for (const item of items) {
-    const turn = item.kind === 'message' && item.role === 'user'
+    // What CodeX asks belongs to the conversation. It must not disappear when the work of the turn is folded up.
+    const turn = item.kind === 'message' && item.role === 'user' || item.kind === 'question' && item.asked !== undefined
       ? undefined
       : item.turn ?? (item.kind === 'message' ? item.replyGroup : undefined)
     const last = drafts.at(-1)
@@ -977,6 +983,8 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
         && a.reason === b.reason
         && a.frameRpcId === b.frameRpcId
         && a.outcome === b.outcome
+        && a.decision === b.decision
+        && sameUnknownValue(a.codex, b.codex)
     }
     case 'question': {
       if (b.kind !== 'question') return false
@@ -985,6 +993,7 @@ export function isSameChatItem(a: ChatItem, b: ChatItem): boolean {
         && a.deadline === b.deadline
         && a.frameRpcId === b.frameRpcId
         && a.outcome === b.outcome
+        && sameUnknownValue(a.asked, b.asked)
         && sameOptionalArray(a.questions, b.questions, sameQuestionItem)
     }
     default: {

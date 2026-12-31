@@ -1,9 +1,13 @@
 // A scripted Codex app server for the real Codex domain. As with the real one, an item has
 // another id while it is reported live than after it has been read back from the disk.
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { CodexRemoteDomain } from '../src/codex/domain.ts'
-import { createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES } from '../src/vendor/protocol/index.ts'
+import {
+  applyCodexTimelineUpdate, codexTimelineCursor, createCodexTimelineJoiner, createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES,
+  prependCodexTimelinePage,
+} from '../src/vendor/protocol/index.ts'
 
 export const THREAD = 'thread-1'
 const ROOT = '/project'
@@ -36,8 +40,9 @@ function pageOf(rows, { cursor, limit = 25 }, most = 100) {
  * Codex cannot read single items of an older chat (`legacy`). A page has at most `pageTurns` turns.
  * Without `directions` every page begins with the oldest turn. The ids of turns are numbers here, or as in Codex `uuids`.
  * The `others` are chats with the same turns. By their ids, `folders` gives chats real folders to work in.
+ * `attention` is told what waits for the user.
  */
-export async function codexFixture({ threadId = THREAD, others = [], paged = true, legacy = false, directions = true, uuids = false, pageTurns = 100, folders = {}, turns = [] } = {}) {
+export async function codexFixture({ threadId = THREAD, attention, others = [], paged = true, legacy = false, directions = true, uuids = false, pageTurns = 100, folders = {}, turns = [] } = {}) {
   const calls = []
   const logs = []
   let clock = Math.max(1_700_000_000_000, ...turns.map(turn => turn.completedAt ?? turn.startedAt))
@@ -46,6 +51,8 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
   const newTurnId = () => uuids ? randomUUID() : `turn-${++turnIds}`
   let loaded = true
   let read = Promise.resolve()
+  let requests = 0
+  const waiting = new Set()
   const now = () => (clock += 1000)
   const last = () => turns.at(-1)
   const running = () => last()?.status === 'inProgress'
@@ -59,14 +66,15 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     const before = turns.slice(0, turns.indexOf(turn)).reduce((count, { items }) => count + items.length, 0)
     return {
       id: turn.id, status: turn.status, ...time(turn), itemsView: 'full',
-      items: turn.items.map((item, index) => ({ id: `item-${before + index + 1}`, ...item.disk })),
+      items: turn.items.filter(({ disk }) => disk !== null).map((item, index) => ({ ...item.disk, id: item.disk.id ?? `item-${before + index + 1}` })),
     }
   }
   const summary = id => ({
-    id: others.includes(id) ? id : threadId, cwd: folders[others.includes(id) ? id : threadId] ?? ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
+    id: others.includes(id) ? id : threadId, path: fixture.path, cwd: folders[others.includes(id) ? id : threadId] ?? ROOT, projectId: 'project', name: 'Demo thread', preview: '', createdAt: 1_700_000_000, updatedAt: Math.floor(clock / 1000),
     status: !loaded ? { type: 'notLoaded' } : running() ? { type: 'active', activeFlags: [] } : { type: 'idle' },
   })
   const emit = (method, params) => { if (!fixture.silent) app.inbound({ kind: 'notification', method, params: structuredClone({ threadId, ...params }) }) }
+  const resolved = id => { if (waiting.delete(id) && fixture.confirms) emit('serverRequest/resolved', { requestId: id }) }
   const app = {
     ready: false,
     inbound: () => {},
@@ -76,8 +84,8 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     isReady() { return this.ready },
     onInbound(handler) { this.inbound = handler; return () => {} },
     onUnavailable(handler) { this.lost = handler; return () => {} },
-    async respond(id, result) { calls.push({ method: 'respond', params: { id, result } }) },
-    async respondError() {},
+    async respond(id, result) { calls.push({ method: 'respond', params: { id, result } }); resolved(id) },
+    async respondError(id, code) { calls.push({ method: 'respondError', params: { id, code } }); resolved(id) },
     async call(method, params = {}) {
       calls.push({ method, params })
       switch (method) {
@@ -122,7 +130,7 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     ? { type: 'image', url: `data:${part.mediaType};base64,${part.data}` } : part)
   const append = (live, disk) => {
     const turn = last()
-    const item = { live: { id: `live-${++liveIds}`, ...live }, disk: { ...live, ...disk } }
+    const item = { live: { id: `live-${++liveIds}`, ...live }, disk: disk === null ? null : { ...live, ...disk } }
     turn.items.push(item)
     return item
   }
@@ -132,8 +140,12 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
     turns, calls, logs, app, last,
     /** The workspace that phones may see. Another one takes the chat away from them. */
     root: ROOT,
+    /** The file in which Codex says it keeps the chat. */
+    path: null,
     /** Codex goes on, but its notifications are lost. */
     silent: false,
+    /** Codex says when it no longer waits for an answer. */
+    confirms: true,
     /** For so many rounds of the event loop an answer from the disk is on its way. */
     lag: 0,
     /** A user starts a turn: turn/started and the message with everything it contains. */
@@ -176,7 +188,23 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
       report({ live: { ...item.live, status: 'inProgress' } }, 'item/started')
       report(item)
     },
+    /** Questions that do not stop Codex. An older chat gives them back under a number, or not at all (`null`). */
+    ask(questions, disk) {
+      const text = questions.map(({ title, options }) => [title, ...(options ?? []).map(option => `- ${option}`)].join('\n')).join('\n\n')
+      const item = append({ id: `call_${++liveIds}`, type: 'agentMessage', text, phase: 'final_answer', delivery: 'async', questions }, disk)
+      report(item, 'item/started')
+      report(item)
+      return item.live.id
+    },
+    /** Codex stops until it has an answer. It says when it no longer waits, also if the turn ends without one. */
+    request(method, params) {
+      const id = ++requests
+      waiting.add(id)
+      app.inbound({ kind: 'request', id, method, params: structuredClone({ threadId, turnId: last()?.id, itemId: `call-${id}`, ...params }) })
+      return { id, get answers() { return calls.flatMap(({ method, params }) => method.startsWith('respond') && params.id === id ? [params.code ?? params.result] : []) } }
+    },
     finish(status = 'completed', error) {
+      for (const id of waiting) resolved(id)
       Object.assign(last(), { status, completedAt: now(), ...(error === undefined ? {} : { error }) })
       emit('turn/completed', { turn: { id: last().id, status, ...time(last()), items: last().items.map(item => item.live) } })
     },
@@ -225,8 +253,65 @@ export async function codexFixture({ threadId = THREAD, others = [], paged = tru
   const log = level => (message, detail) => { logs.push({ level, message, detail }) }
   const domain = new CodexRemoteDomain({ enabled: true, binary: 'test-codex' },
     { info: log('info'), warn: log('warn'), debug() {}, error: log('error') }, () => app, [0], 0, 0, 300,
-    undefined, undefined, async () => ({ state: 'not_detected', processes: [] }))
+    attention, undefined, async () => ({ state: 'not_detected', processes: [] }))
   fixture.domain = domain
   await domain.start()
   return fixture
+}
+
+/** A phone that keeps exactly what the PC sends, as the app does. A newer one also says that it shows what CodeX asks (`more`). */
+export function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'phone', more = {}) {
+  const { peer, events, frames } = codex.connect(connectionId, peerDeviceId)
+  let join = createCodexTimelineJoiner()
+  let taken = 0
+  let streams = 0
+  const phone = {
+    peer, events, view: undefined, updates: [], other: [],
+    /** Takes what has arrived. An update that does not continue the view would need another snapshot. */
+    async take() {
+      await codex.settled()
+      const arrived = frames().slice(taken)
+      taken += arrived.length
+      for (const frame of arrived) {
+        if (frame.method !== 'dsh/timeline') { phone.other.push(frame); continue }
+        const update = join(frame.params)
+        if (update === undefined) continue
+        phone.updates.push(update)
+        phone.view = applyCodexTimelineUpdate(phone.view, update)
+        assert.ok(phone.view, `update does not fit: ${JSON.stringify(update).slice(0, 400)}`)
+      }
+      return phone.view
+    },
+    /** What had not been taken from the last stream is lost with it. */
+    async open(cursor = phone.view && codexTimelineCursor(phone.view)) {
+      taken = frames().length
+      join = createCodexTimelineJoiner()
+      const opened = await peer.openStream({ streamId: `stream-${++streams}`, threadId: THREAD, timeline: cursor ?? {}, ...more })
+      assert.equal(opened.timeline, true)
+      return phone.take()
+    },
+    close: () => peer.closeStream({ streamId: `stream-${streams}` }),
+    async older() {
+      const { epoch, turnId, at } = codexTimelineCursor(phone.view)
+      let page
+      try {
+        page = await peer.call({ method: 'dsh/timeline', params: { threadId: THREAD, before: { epoch, turnId, at } } })
+      } catch (error) {
+        // The order has changed. The new one arrives through the stream.
+        if (error.code !== 'REQUEST_CONFLICT') throw error
+        await phone.take()
+        assert.notEqual(phone.view.epoch, epoch)
+        return
+      }
+      assert.ok(JSON.stringify(page).length < 600 * 1024)
+      phone.view = prependCodexTimelinePage(phone.view, page)
+      assert.ok(phone.view)
+    },
+    async all() {
+      while (phone.view.hasMore) await phone.older()
+      return phone.view
+    },
+    call: (method, params) => peer.call({ method, params: { threadId: THREAD, ...params } }),
+  }
+  return phone
 }

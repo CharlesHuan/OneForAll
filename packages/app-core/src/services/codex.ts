@@ -1,6 +1,7 @@
 import {
   deriveCodexCwdWorkspaces,
   projectCodexThread,
+  type CodexApprovalRequest,
   type CodexRemoteClient,
   type DisplayHistoryItem,
   type DisplaySession,
@@ -430,6 +431,7 @@ export function codexItemsToChat(items: DisplayHistoryItem[]): ChatItem[] {
       return
     }
     if (item.kind === 'approval' && item.nativeRef.requestHandle !== undefined) {
+      const request = item.details?.request as CodexApprovalRequest | undefined
       output.push({
         kind: 'approval',
         id: item.id,
@@ -439,7 +441,8 @@ export function codexItemsToChat(items: DisplayHistoryItem[]): ChatItem[] {
         ...(item.nativeRef.turnId === undefined ? {} : { turn: item.nativeRef.turnId }),
         ...(item.nativeRef.turnId === undefined || typeof item.details?.itemId !== 'string' ? {}
           : { callId: `${item.nativeRef.turnId}:${item.details.itemId}` }),
-        ...(typeof item.details?.reason === 'string' ? { reason: item.details.reason } : {}),
+        ...(request?.reason === undefined ? {} : { reason: request.reason }),
+        ...(request === undefined ? {} : { codex: request }),
         ...(item.status === 'running' ? {} : { outcome: 'unavailable' as const }),
         createdAt,
         ...nativeTime,
@@ -614,7 +617,7 @@ function preserveLocalOutcome(current: ChatItem, incoming: ChatItem): ChatItem {
   // An answer given here stays. A card that was only closed opens again when the Host offers its approval again.
   if (current.kind === 'approval' && incoming.kind === 'approval'
     && current.outcome !== undefined && current.outcome !== 'unavailable') {
-    return { ...incoming, outcome: current.outcome }
+    return { ...incoming, outcome: current.outcome, ...(current.decision === undefined ? {} : { decision: current.decision }) }
   }
   if (
     current.kind === 'message'

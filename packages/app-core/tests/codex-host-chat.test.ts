@@ -984,8 +984,8 @@ describe('approvals', () => {
     await app.pc.disconnect()
     await phone.show()
     expect(phone.seen()).toEqual(waiting)
-    const request = phone.rows().find(row => row.kind === 'approval')!
-    const answered = phone.get().respondApproval(request.id, 'allowed-once', SESSION)
+    const [request] = phone.rows().flatMap(row => row.kind === 'approval' ? [row.approvalId] : [])
+    const answered = phone.get().answerCodex(SESSION, request!, { decision: 'accept' })
     await settle(phone)
     await answered
     expect(answers()).toEqual([{ id: 1, result: { decision: 'accept' } }])

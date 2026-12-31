@@ -1,10 +1,12 @@
 import { codexTestExitCode } from '@dsh-remote/client-core'
 import {
   applyCodexTimelineUpdate,
+  CODEX_INTERACTIONS_CAPABILITY,
   CODEX_TIMELINE_CAPABILITY,
   codexTimelineCursor,
   createCodexTimelineJoiner,
   prependCodexTimelinePage,
+  type CodexAskedQuestions,
   type CodexTimelineCursor,
   type CodexTimelinePage,
   type CodexTimelineRecord,
@@ -14,7 +16,7 @@ import {
 } from '@dsh-remote/protocol'
 import type { PendingPrompt } from '../lib/pending-prompts'
 import { capText } from '../services/browse-memory'
-import type { ChatItem, ChatMessage, HistoryEntry } from '../types'
+import type { ChatItem, ChatMessage, HistoryEntry, QuestionActivity } from '../types'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { isSettledEphemeralInteraction, reuseUnchangedChatItems } from './message-helpers'
 import { record, stringValue } from './session-state'
@@ -35,9 +37,13 @@ export interface CodexChatStep {
 export const supportsCodexTimeline = (connection: { capabilities?(): readonly string[] }): boolean =>
   connection.capabilities?.().includes(CODEX_TIMELINE_CAPABILITY) === true
 
+/** The Host passes on everything that CodeX asks, and takes the answers. */
+export const supportsCodexInteractions = (connection: { capabilities?(): readonly string[] }): boolean =>
+  connection.capabilities?.().includes(CODEX_INTERACTIONS_CAPABILITY) === true
+
 /**
  * One CodeX chat in the order of the PC. The phone adds only what the PC cannot know: prompts that are on their
- * way or have failed, and requests that wait for an answer here.
+ * way or have failed, and confirmations that CodeX waits for.
  */
 export class CodexChat {
   private view?: CodexTimelineView
@@ -210,7 +216,7 @@ export class CodexChat {
     const lastOf = (turn: string | undefined) => turn === undefined ? -1 : stored.findLastIndex(item => turnOf(item) === turn)
     const last = lastOf(turnOf(row))
     const opens = row.kind === 'message' && row.codexTurnOpener !== false
-    const call = row.kind === 'approval' || row.kind === 'question' ? stored.findIndex(({ id }) => id === row.callId) : -1
+    const call = row.kind === 'approval' ? stored.findIndex(({ id }) => id === row.callId) : -1
     if (call >= 0) return call
     // The beginning of the turn that a prompt has opened may not be loaded.
     if (last >= 0) return opens ? stored.findIndex(item => turnOf(item) === turnOf(row)) - 1 : last
@@ -271,7 +277,7 @@ export class CodexChat {
   }
 }
 
-const isOwn = (item: ChatItem): boolean => item.kind === 'approval' || item.kind === 'question' || item.id.startsWith('local:')
+const isOwn = (item: ChatItem): boolean => item.kind === 'approval' || item.id.startsWith('local:')
 const isPrompt = (item: ChatItem): item is ChatMessage => item.kind === 'message' && item.role === 'user'
 /** The PC said that it has the prompt when it was asked later. It does not know the turn then. */
 const isAdopted = (row: ChatMessage): boolean => row.sendState === undefined && row.codexTurnId === undefined && row.queuedAdopted === true
@@ -362,11 +368,27 @@ function rowsOfTurn(turn: CodexTimelineTurn, sessionId: string, active: boolean)
 function rowsOfRecord(first: CodexTimelineRecord, result: CodexTimelineRecord | undefined, seq: number, sessionId: string): ChatItem[] {
   const rows = foldHistory([entryOf(first, seq), ...(result === undefined ? [] : [entryOf(result, seq + 1)])], sessionId, true)
   const testExitCode = result && codexTestExitCode(stringValue(record(record(first.view).view).title), result.event.data.exitCode)
+  const asked = first.event.data.asked as CodexAskedQuestions | undefined
   return rows.map(row => {
     if (row.kind === 'tool' && testExitCode !== undefined) return { ...row, testExitCode }
+    if (row.kind === 'message' && asked !== undefined) return questionRow(row, asked)
     if (row.kind !== 'message' || first.event.data.streaming !== true) return row
     return { ...row, streaming: true, ...(row.text === '' && row.reasoning !== undefined ? { streamingPhase: 'reasoning' as const } : {}) }
   })
+}
+
+/** The text of such a message is only for an app that cannot show the questions. */
+function questionRow({ id, sessionId, createdAt, nativeTime, nativeSeq, nativeOrderSeq, nativeRevisionSeq, turn }: ChatMessage, asked: CodexAskedQuestions): QuestionActivity {
+  const { requestHandle, answers } = asked
+  return {
+    kind: 'question', id, sessionId, createdAt, nativeTime, nativeSeq, nativeOrderSeq, nativeRevisionSeq, turn,
+    // The end of a turn does not decide about it. The PC says how it stands.
+    callId: id,
+    frameRpcId: requestHandle,
+    questions: asked.questions.map(({ id, header, question, options, multiple }) => ({ id, header, question, options: [...options], multiSelect: multiple })),
+    asked,
+    outcome: requestHandle !== undefined ? undefined : answers === undefined ? 'unavailable' : answers.length === 0 ? 'cancelled' : 'answered',
+  }
 }
 
 const entryOf = ({ event, view }: CodexTimelineRecord, seq: number): HistoryEntry =>

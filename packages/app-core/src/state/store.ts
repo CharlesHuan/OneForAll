@@ -18,6 +18,7 @@ import { createAccountActions } from './account-actions'
 import { reconcileCodexSessionIfNeeded } from './codex-reconcile'
 import { createConnectionActions } from './connection-actions'
 import { createPreferenceActions } from './preference-actions'
+import { createCodexAnswerActions } from './codex-answers'
 import { createPromptActions } from './prompt-actions'
 import { createScheduleActions } from './schedule-actions'
 import { ACP_PAGE_SIZE, acpClientForBackend, createSessionActions, hasAcpBackendFor } from './session-actions'
@@ -55,6 +56,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   ...createConnectionActions({ set, get, runtime }),
   ...createSessionActions({ set, get, runtime }),
   ...createPromptActions({ set, get, runtime }),
+  ...createCodexAnswerActions({ set, get, runtime }),
   ...createSessionEventActions({ set, get, runtime }),
   ...createAccountActions({ set, get }),
   ...createPreferenceActions({ set, get, runtime }),

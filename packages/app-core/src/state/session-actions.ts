@@ -41,7 +41,7 @@ import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../ty
 import { checkUnansweredPrompts, loadOlderCodexPage, loadWholeCodexMessage, saveCodexRows } from './codex-chat-actions'
 import { replacePlaceholders, syncActiveCodexTurn } from './codex-reconcile'
 import { loadSavedCodexPermissions, withBestCodexPermission, withCodexPermissionState } from './codex-session-state'
-import { supportsCodexTimeline } from './codex-timeline'
+import { supportsCodexInteractions, supportsCodexTimeline } from './codex-timeline'
 import { foldHistory, settleTurnItems } from './event-reducer'
 import { inboxRpcIds, isPendingInteraction, isSettledEphemeralInteraction, mapApprovalOutcome, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
@@ -857,7 +857,8 @@ export function createSessionActions(access: SessionAccess): Pick<AppState,
                   scheduleCodexRecovery(0)
                 }
               },
-              ...(chat === undefined ? [] as const : [chat.open()] as const),
+              chat?.open(),
+              chat !== undefined && supportsCodexInteractions(runtime.connection) ? true : undefined,
             )
             // It can be refused before the chat has been read. The error is thrown below, when both are done.
             subscription.catch(() => undefined)
