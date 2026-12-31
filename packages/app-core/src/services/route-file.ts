@@ -19,6 +19,14 @@ export function reviewRequired(): never {
   throw new Error('ROUTE_IMPORT_REQUIRED')
 }
 
+/** The routes of the Hub are genuine, but do not fit next to those that were entered on the phone. Only the user
+ * can remove one. Lists the [phone, Hub] addresses on the same origin, or nothing if there are just too many. */
+export class RouteConflict extends Error {
+  constructor(readonly pairs: readonly (readonly [phone: string, hub: string])[]) {
+    super('ROUTE_CONFLICT')
+  }
+}
+
 function fields(value: unknown, allowed: Set<string>): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some(key => !allowed.has(key))) invalid()
@@ -109,37 +117,47 @@ export function readHubProfile(value: unknown, current: RouteSettings, nonce = '
   }
   const downloaded = hubRoutes(body.routes, current, true)
   const managed = downloaded.paths!.map(path => path.url)
-  const paths = [...downloaded.paths!]
-  if (current.baseUrl === downloaded.baseUrl) {
-    // A Hub never owns routes entered locally. On a deliberate import,
-    // matching addresses become managed only after the review screen.
-    const saved = orderedPaths(current)
-    const local = saved.filter(path => !current.subscription?.managed.includes(path.url))
-    if (nonce && local.some(path => managed.includes(path.url))) reviewRequired()
-    const theirs = new Set(downloaded.paths!.map(path => path.realm))
-    const taken = new Set([...theirs, ...saved.map(path => path.realm)])
-    const realms = new Map<string, string>()
-    for (const { url, realm } of saved.filter(path => path.anchor)) {
-      const adopted = downloaded.paths!.find(path => path.url === url)
-      // An alias entered here stays with its login, also when the Hub now manages that login.
-      if (adopted) realms.set(realm, adopted.realm)
-      else if (current.subscription?.managed.includes(url)) continue
-      else if (!theirs.has(realm)) realms.set(realm, realm)
-      else {
-        // A node of the Hub that was edited after following was stopped is a server of its own.
-        let i = 1
-        while (taken.has('r' + i)) ++i
-        taken.add('r' + i)
-        realms.set(realm, 'r' + i)
-      }
+  // A Hub never owns routes entered locally. On a deliberate import,
+  // matching addresses become managed only after the review screen.
+  const saved = orderedPaths(current)
+  const local = saved.filter(path => !current.subscription?.managed.includes(path.url))
+  const theirs = new Set(downloaded.paths!.map(path => path.realm))
+  const taken = new Set([...theirs, ...saved.map(path => path.realm)])
+  const realms = new Map<string, string>()
+  for (const path of saved.filter(path => path.anchor)) {
+    const adopted = downloaded.paths!.find(row => row.url === path.url)
+    // An alias entered here stays with its login, also when the Hub now manages that login.
+    if (adopted?.anchor) realms.set(path.realm, adopted.realm)
+    // This login is gone: the Hub moved, removed or merged it, or has another main address.
+    // Its aliases must not get the login of the address that follows.
+    else if (adopted || path.realm === 'main' || !local.includes(path)) continue
+    else if (!theirs.has(path.realm)) realms.set(path.realm, path.realm)
+    else {
+      // A node of the Hub that was edited after following was stopped is a server of its own.
+      let i = 1
+      while (taken.has('r' + i)) ++i
+      taken.add('r' + i)
+      realms.set(path.realm, 'r' + i)
     }
-    for (const path of local) {
-      const realm = realms.get(path.realm)
-      if (realm && !managed.includes(path.url)) paths.push({ ...path, realm })
-    }
-    if (nonce && paths.length > MAX_ROUTES) reviewRequired()
   }
-  return normalizeRoutes({ ...withPaths(current, paths), subscription: { publicKey, managed } })
+  const kept = local.flatMap(path => {
+    const realm = realms.get(path.realm)
+    return realm && !managed.includes(path.url) ? [{ ...path, realm }] : []
+  })
+  // Without the review screen, nothing that was entered here may go or change hands.
+  if (nonce && kept.length < local.length) reviewRequired()
+  // normalizeRoutes allows an origin only once. The user has to know which address stands in the way.
+  const pairs = kept.flatMap(({ url }) => managed
+    .filter(hub => new URL(hub).origin === new URL(url).origin).map(hub => [url, hub] as const))
+  if (pairs.length || managed.length + kept.length > MAX_ROUTES) throw new RouteConflict(pairs)
+  return normalizeRoutes({ ...withPaths(current, [...downloaded.paths!, ...kept]), subscription: { publicKey, managed } })
+}
+
+/** Addresses entered on the phone that saving an imported file would remove. The review screen names them. */
+export function droppedRoutes(before: RouteSettings, after: RouteSettings): string[] {
+  const kept = new Set(orderedPaths(after).map(path => path.url))
+  return orderedPaths(before).map(path => path.url)
+    .filter(url => !kept.has(url) && !before.subscription?.managed.includes(url))
 }
 
 /** Compact QR input goes through the same realm and URL checks as a route file. */
@@ -187,7 +205,8 @@ export function parseRouteFile(text: string, current: RouteSettings) {
       || typeof data.baseUrl !== 'string' || !data.baseUrl.trim()) invalid()
     const routes = normalizeRoutes({ ...EMPTY_ROUTES, ...data })
     return { routes, hub: false }
-  } catch {
+  } catch (error) {
+    if (error instanceof RouteConflict) throw error
     // Avoid reflecting invalid JSON, paths or addresses in a dialog or a log.
     invalid()
   }

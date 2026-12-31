@@ -1,4 +1,5 @@
 import { EMPTY_ROUTES, type RouteSettings } from '../services/server-route'
+import type { RouteConflict } from '../services/route-file'
 import type { AgentAcpFrameData } from '@dsh-remote/protocol'
 import type { HandoffPacket } from '../lib/handoff-context'
 import type { AppLanguage, LanguagePreference } from '../locales/i18n'
@@ -80,7 +81,7 @@ export interface AppState {
   identity?: DeviceIdentity
   account?: string
   routes: RouteSettings
-  routeSyncStatus?: 'current' | 'offline' | 'review'
+  routeSyncStatus?: 'current' | 'offline' | 'review' | RouteConflict
   backupEnrolled?: boolean
   enrolledBackups?: string[]
   activeRouteUrl?: string
