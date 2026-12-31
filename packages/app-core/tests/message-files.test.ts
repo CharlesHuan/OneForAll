@@ -19,7 +19,7 @@ vi.mock('../src/ui/theme-context', () => ({}))
 import { chooseFileCards, fileProblem } from '../src/screens/chat/message-file-cards'
 import type { StatLookupOutcome } from '../src/services/file-stat-cache'
 import { classifyMarkdownLink, createMarkdownParser, markdownFilePath, parseDshFileLink } from '../src/ui/link-helpers'
-import { fileHref, isFullPath, localFilePath, mentionedFile } from '../src/ui/local-files'
+import { fileHref, fileKey, isFullPath, localFilePath, mentionedFile } from '../src/ui/local-files'
 import { extractReferencedFiles, parseMarkdownBlocks } from '../src/ui/markdown'
 
 const parser = createMarkdownParser()
@@ -72,6 +72,69 @@ describe('files named by an assistant', () => {
     ['names in the order of the text', '一 `一.pdf`、[二](二.docx)、**`三.csv`** 与“四.zip”，out/五.png\n六.mp4：[七](/tmp/七.txt)', ['一.pdf', '二.docx', '三.csv', '四.zip', 'out/五.png', '六.mp4', '/tmp/七.txt']],
   ])('%s', (_name, text, expected) => { expect(filesIn(text)).toEqual(expected) })
 
+  // Web addresses put a slash before the drive, and agents copy that.
+  it.each([
+    '[下载 Excel](/C:/Projects/表格结果/季度 统计.xlsx)', '[下载 Excel](/C:/Projects/表格结果/季度%20统计.xlsx)', '[下载 Excel](</C:/Projects/表格结果/季度 统计.xlsx>)',
+    '[下载 Excel](file:/C:/Projects/表格结果/季度 统计.xlsx)', '[下载 Excel](file:/C:/Projects/表格结果/季度%20统计.xlsx)',
+    '[下载 Excel](file://C:/Projects/表格结果/季度 统计.xlsx)', '[下载 Excel](file:///C%3A/Projects/表格结果/季度%20统计.xlsx)',
+    '`/C:/Projects/表格结果/季度 统计.xlsx`', '- /C:/Projects/表格结果/季度 统计.xlsx', '已保存到 /C:/Projects/表格结果/季度 统计.xlsx。',
+    '已保存到/C:/Projects/表格结果/季度 统计.xlsx里', '见 file:/C:/Projects/表格结果/季度 统计.xlsx', '```\n/C:/Projects/表格结果/季度 统计.xlsx\n```',
+  ])('finds the drive in %s', text => { expect(filesIn(text)).toEqual(['C:/Projects/表格结果/季度 统计.xlsx']) })
+
+  describe('with a hyphen behind a blank', () => {
+    it.each([
+      'C:\\工作区\\月报 -final.xlsx', 'C:/工作区/月报 -final.xlsx', '/Users/me/工作区/月报 -final.xlsx', 'C:\\工作区\\月报 -v2 最终.xlsx', 'C:\\Work\\Report -final (1).xlsx',
+      'C:\\Work\\Report -final - Copy.xlsx', 'C:\\Work\\Sales Report -final v2.xlsx', 'C:\\Work\\Report --draft.docx', 'C:\\My Work -old\\Report 1.xlsx', 'C:\\work\\report -final (1).xlsx', 'report -final - copy.xlsx',
+      '月报 -final.xlsx', '表格/月报 -final.xlsx', '月报 -final - 副本.xlsx', '月报  -final.xlsx', 'Report -final v2.xlsx', 'Report -v2.pdf',
+    ])('%s is the name of a file', path => {
+      const wanted = { path: fileKey(path) }
+      for (const text of [`\`${path}\``, `- ${path}`, `[下载](${path})`, `[下载](<${path}>)`, `[下载](${path.replaceAll(' ', '%20')})`, `文件：“${path}”`]) {
+        expect(filesIn(text).map(found => ({ path: fileKey(found) })), text).toEqual([wanted])
+      }
+      if (isFullPath(path)) expect(filesIn(`已保存到 ${path}，请查收。`)).toEqual([path])
+    })
+
+    it.each([
+      'python make.py -o out.xlsx', 'C:\\Python\\python.exe make.py out.xlsx', 'C:\\Tools\\export.exe -final.xlsx', 'C:\\工具\\make.bat -final.xlsx', './导出.sh -final.xlsx',
+      'pandoc in.md -o 报告.docx', 'pandoc 说明.md -o 报告.docx', 'C:\\Tools\\pandoc 说明.md -o 报告.docx', 'C:\\Python\\python.exe 生成.py 报告.xlsx',
+      'tar -czf 备份.tar.gz', '7z a -tzip 结果.zip', 'soffice --headless --convert-to pdf 报告.docx', 'magick 图.svg -density 300 图.png', 'ffmpeg -i 输入.mp4 输出.mp3',
+      'Compress-Archive -Path out -DestinationPath 结果.zip', 'tool --output=报告.xlsx', 'copy a.xlsx b.xlsx', 'cmd /c copy a.xlsx b.xlsx', 'node build.js out.zip', 'npx tsx make.ts out.xlsx',
+    ])('%s runs something', command => {
+      for (const text of [`\`${command}\``, `- ${command}`, `\`\`\`\n${command}\n\`\`\``]) expect(filesIn(text), text).toEqual([])
+    })
+
+    it('tells a command between other words from the files it is about', () => {
+      for (const text of ['运行 C:\\Tools\\pandoc in.md -o out.docx 即可', '运行 C:\\Python\\python.exe make.py out.xlsx 即可', '[运行](python make.py -o out.xlsx)',
+        '[运行](C:\\Python\\python.exe make.py out.xlsx)', '`/usr/bin/pandoc in.md -o /tmp/报告.docx`', '执行 C:\\dist\\setup.exe /S', '执行 C:\\dist\\setup.exe --silent']) expect(filesIn(text), text).toEqual([])
+      expect(filesIn('运行 C:\\Python\\python.exe make.py -o C:\\out\\月报 -final.xlsx')).toEqual(['C:\\out\\月报 -final.xlsx'])
+      expect(filesIn('已生成 C:\\dist\\setup.exe 和 C:\\dist\\说明.pdf，运行 C:\\dist\\setup.exe 即可安装 v1.2')).toEqual(['C:\\dist\\setup.exe', 'C:\\dist\\说明.pdf'])
+      expect(filesIn('C:\\app\\make.py - 主程序\n\nC:\\app\\a.py C:\\app\\b.py')).toEqual(['C:\\app\\make.py', 'C:\\app\\a.py', 'C:\\app\\b.py'])
+      expect(filesIn('`Node.js 入门.pdf` [入门](C:\\docs\\Node.js 入门.pdf)')).toEqual(['Node.js 入门.pdf', 'C:\\docs\\Node.js 入门.pdf'])
+      // Nobody links to a full path to say how something is run.
+      expect(filesIn('[下载](C:\\work\\sales report -final v2.xlsx)')).toEqual(['C:\\work\\sales report -final v2.xlsx'])
+    })
+  })
+
+  // `#` starts a place in a file only behind its complete name, and `%23` never does.
+  it.each([
+    ['[下载](C:/Projects/财务/预算#2.xlsx)', 'C:/Projects/财务/预算#2.xlsx'],
+    ['[下载](C:/Projects/财务/预算%232.xlsx)', 'C:/Projects/财务/预算#2.xlsx'],
+    ['[下载](C:/Projects/财务/预算 #2.xlsx)', 'C:/Projects/财务/预算 #2.xlsx'],
+    ['[下载](C:/Projects/财务/预算%20%232.xlsx)', 'C:/Projects/财务/预算 #2.xlsx'],
+    ['[下载](C:\\Projects\\财务\\预算#2.xlsx)', 'C:\\Projects\\财务\\预算#2.xlsx'],
+    ['[下载](/C:/Projects/财务/预算 #2.xlsx)', 'C:/Projects/财务/预算 #2.xlsx'],
+    ['[下载](file:///C:/Projects/财务/预算%232.xlsx)', 'C:/Projects/财务/预算#2.xlsx'],
+    ['`C:\\Projects\\财务\\预算#2.xlsx`', 'C:\\Projects\\财务\\预算#2.xlsx'],
+    ['已保存到 C:\\Projects\\财务\\预算#2.xlsx。', 'C:\\Projects\\财务\\预算#2.xlsx'],
+    ['[下载](预算#2.xlsx)', '预算#2.xlsx'], ['[下载](./#2.xlsx)', '#2.xlsx'], ['`预算 #2.xlsx`', '预算 #2.xlsx'],
+    ['[下载](v1.2#3.xlsx)', 'v1.2#3.xlsx'], ['[下载](C:/a/report.final#2.xlsx)', 'C:/a/report.final#2.xlsx'],
+    ['[笔记](C#笔记.md)', 'C#笔记.md'], ['[笔记](笔记 #2.txt#L3)', '笔记 #2.txt'], ['[代码](C:/code/C#/Program.cs)', 'C:/code/C#/Program.cs'], ['[代码](C:/code/C#/Program.cs#L12)', 'C:/code/C#/Program.cs'], ['[代码](C:/my code/C#/Program.cs:12)', 'C:/my code/C#/Program.cs'],
+    ['[表](C:/Projects/财务/预算.xlsx#Sheet1)', 'C:/Projects/财务/预算.xlsx'], ['[表](C:/a b/预算.xlsx#Sheet1!A1)', 'C:/a b/预算.xlsx'], ['[表](C:/a/预算#2.xlsx#Sheet1)', 'C:/a/预算#2.xlsx'],
+    ['[第三行](C:/a/预算#2.csv#L3)', 'C:/a/预算#2.csv'], ['[第三行](C:/a b/预算#2.csv#L3-L5)', 'C:/a b/预算#2.csv'], ['[第三行](C:/a/预算#2.csv:12)', 'C:/a/预算#2.csv'],
+    ['[a.ts](/home/me/app/a.ts#L12)', '/home/me/app/a.ts'], ['[a.ts](src/a.ts#L12-L20)', 'src/a.ts'], ['[说明](README.md#安装)', 'README.md'],
+    ['[说明](docs/a.md#section-1.2)', 'docs/a.md'], ['[说明](使用 说明.md#第 1 节)', '使用 说明.md'], ['[构建](Makefile#L3)', 'Makefile'], ['[表](workspace:财务/预算%232.xlsx#L3)', '财务/预算#2.xlsx'],
+  ])('%s leads to %s', (text, path) => { expect(filesIn(text)).toEqual([path]) })
+
   it('names every file once, whatever the slashes', () => {
     expect(filesIn(`${report}\n\n\`${report}\` 与 \`c${report.slice(1).replaceAll('\\', '/')}\``)).toEqual([report])
   })
@@ -102,7 +165,14 @@ describe('files named by an assistant', () => {
     ['a program', '```python\ndf.to_excel(r"C:\\Projects\\月度 报告.xlsx")\n```'],
     ['source files mentioned by name', '改了 `src/app.ts` 和 `README.md`，接口 `/api/list.json`'],
     ['versions and numbers', 'v1.2.3、3.14、12:30 与 `C:\\工具\\v1.2`'],
+    ['addresses without scheme', '[月报](www.example.com/月报.xlsx) [月报](www.example.com/季度 月报.xlsx) `www.example.com/月报.xlsx`'],
+    ['the path inside an address', 'https://example.com/表格/Users/me/报告.xlsx 与 oss://桶/Users/me/报告.xlsx 与 https://example.com/?f=/C:/a/报告.xlsx'],
+    ['a place on this page', '[跳转](#报告.xlsx) [跳转](/#/docs/报告.xlsx)'],
   ])('leaves %s alone', (_name, text) => { expect(filesIn(text)).toEqual([]) })
+
+  it('finds a file behind an address', () => {
+    for (const address of ['https://example.com/C:/x.xlsx', 'oss://桶/Users/me/x.xlsx']) expect(filesIn(`见 ${address} 与 ${address} ，文件在 ${report} 里`)).toEqual([report])
+  })
 
   it('keeps a relative path in one piece', () => {
     expect(filesIn('数据/data/报告.xlsx')).toEqual(['数据/data/报告.xlsx'])
@@ -111,7 +181,9 @@ describe('files named by an assistant', () => {
   it('stays quick with hostile text', () => {
     const started = Date.now()
     for (const text of ['/Users/'.repeat(9_000), 'C:\\'.repeat(20_000), 'a/'.repeat(30_000), `报告.xlsx${' '.repeat(30_000)}.xlsx`,
-      '[a]('.repeat(8_000), `${'“'.repeat(30_000)}.xlsx`, `${'a.xlsx '.repeat(9_000)}`]) filesIn(text)
+      '[a]('.repeat(8_000), `${'“'.repeat(30_000)}.xlsx`, `${'a.xlsx '.repeat(9_000)}`, 'https://a/Users/a.xlsx '.repeat(3_000), `://${'/C:/'.repeat(15_000)}`,
+      `[a](C:/${'#'.repeat(900)})`.repeat(60), `[a](C:/a b${'.md#'.repeat(200)})`.repeat(60), `\`a${' -a'.repeat(300)}.xlsx\` `.repeat(60), `\`a${' '.repeat(900)}-a.xlsx\` `.repeat(60),
+      `\`${'A.b '.repeat(200)}-c d.xlsx\` `.repeat(60)]) filesIn(text)
     expect(Date.now() - started).toBeLessThan(4_000)
   })
 })
@@ -155,9 +227,22 @@ describe('local paths in the text', () => {
       expect(classifyMarkdownLink(href, 'a').isBlocked).toBe(true)
     }
     expect(markdownFilePath('workspace:docs/a%20b.xlsx')).toBe('docs/a b.xlsx')
-    expect(markdownFilePath('workspace:/etc/passwd')).toBeUndefined()
+    for (const href of ['workspace:/etc/passwd', 'workspace:/C:/a.xlsx', 'workspace:C:/a.xlsx']) expect(markdownFilePath(href)).toBeUndefined()
     expect(markdownFilePath('/C:/a/b.xlsx')).toBe('C:/a/b.xlsx')
     expect(markdownFilePath('file://server/share/a.xlsx')).toBeUndefined()
+  })
+
+  it('opens the same file that the card below the message saves', () => {
+    for (const [href, path, place] of <[string, string, number?][]>[
+      ['C:/Projects/财务/预算#2.xlsx', 'C:/Projects/财务/预算#2.xlsx'], ['C:/Projects/财务/预算%232.xlsx', 'C:/Projects/财务/预算#2.xlsx'], ['/C:/Projects/季度%20统计.xlsx', 'C:/Projects/季度 统计.xlsx'],
+      ['C:/a/预算#2.csv#L3', 'C:/a/预算#2.csv', 3], ['C:/code/C#/Program.cs#L12', 'C:/code/C#/Program.cs', 12], ['README.md#安装', 'README.md'],
+    ]) {
+      const link = classifyMarkdownLink(href, '下载')
+      expect(link).toMatchObject({ kind: 'workspace', isBlocked: false, filePath: path })
+      // What a tap hands on.
+      expect(markdownFilePath(link.safeHref!)).toBe(path)
+      expect(parseDshFileLink(href)).toEqual({ path, ...(place && { line: place }) })
+    }
   })
 
   it('tells full paths from mere names', () => {
@@ -184,14 +269,66 @@ describe('files offered below a message', () => {
 
   it('shows two spellings of one file once', () => {
     const files = named(`${report}\n\n\`表格结果/月度 报告.xlsx\``)
-    expect(chooseFileCards(files, { [report]: ok(report), '表格结果/月度 报告.xlsx': ok(report) }, true)).toEqual({ cards: [report], rest: [] })
+    expect(chooseFileCards(files, { [report]: ok(report), '表格结果/月度 报告.xlsx': ok(report) }, true)).toMatchObject({ cards: [report], rest: [] })
   })
 
   it('keeps source files and everything after six cards in the quiet list', () => {
     const files = named('[代码](src/app.ts) ' + Array.from({ length: 8 }, (_, index) => `[${index}](out/${index}.xlsx)`).join(' '))
-    expect(chooseFileCards(files, {}, true)).toEqual({
-      cards: [0, 1, 2, 3, 4, 5].map(index => `out/${index}.xlsx`), rest: ['out/6.xlsx', 'out/7.xlsx', 'src/app.ts'],
+    const cards = [0, 1, 2, 3, 4, 5].map(index => `out/${index}.xlsx`)
+    const rest = ['out/6.xlsx', 'out/7.xlsx', 'src/app.ts']
+    expect(chooseFileCards(files, {}, true)).toEqual({ cards, rest, wanted: cards })
+    // In the open list documents show their size as well. Nobody needs that of source files.
+    expect(chooseFileCards(files, {}, true, 20)).toEqual({ cards, rest, wanted: [...cards, 'out/6.xlsx', 'out/7.xlsx'] })
+  })
+
+  // Every file stands in a paragraph of its own, so a limit for one paragraph does not help.
+  describe.each([
+    ['full paths', (index: number) => `C:\\Projects\\表格结果\\报告 ${index}.xlsx`, true],
+    ['links', (index: number) => `[报告 ${index}](out/报告%20${index}.xlsx)`, true],
+    ['mere names', (index: number) => `报告 ${index}.xlsx`, false],
+    ['relative paths', (index: number) => `见 out/报告${index}.xlsx 。`, false],
+  ])('in 300 paragraphs with %s', (_kind, words, certain) => {
+    const files = named(Array.from({ length: 300 }, (_, index) => words(index)).join('\n\n'))
+    /** What is looked up until nothing is left to know. */
+    const lookUp = (answer: (path: string) => StatLookupOutcome, listed = 0) => {
+      const states: Record<string, StatLookupOutcome> = {}
+      for (;;) {
+        const chosen = chooseFileCards(files, states, true, listed)
+        const next = chosen.wanted.filter(path => states[path] === undefined)
+        if (next.length === 0) return { ...chosen, asked: Object.keys(states) }
+        for (const path of next) states[path] = answer(path)
+      }
+    }
+
+    it('asks for the six cards and nothing else', () => {
+      expect(files).toHaveLength(300)
+      const { cards, rest, asked } = lookUp(ok)
+      expect(cards).toEqual(files.slice(0, 6).map(file => file.path))
+      expect(asked).toEqual(cards)
+      expect([...cards, ...rest].sort()).toEqual(files.map(file => file.path).sort())
     })
+
+    it('stops asking when nothing is there', () => {
+      const { cards, rest, asked } = lookUp(() => missing('not-found'))
+      expect(asked).toEqual(files.slice(0, certain ? 6 : 12).map(file => file.path))
+      expect(cards).toEqual(certain ? asked : [])
+      expect(rest).toEqual(files.slice(asked.length).map(file => file.path))
+    })
+
+    it('asks for more only as far as the list is open', () => {
+      const { asked, rest } = lookUp(ok, 20)
+      expect(asked).toEqual(files.slice(0, 26).map(file => file.path))
+      expect(rest).toHaveLength(294)
+      expect(lookUp(ok, 40).asked).toHaveLength(46)
+    })
+  })
+
+  it('gives the first places to full paths, wherever they stand', () => {
+    const names = Array.from({ length: 40 }, (_, index) => `\`报告 ${index}.xlsx\``).join('\n\n')
+    const { cards, wanted } = chooseFileCards(named(`${names}\n\n${report}\n\n[明细](明细.csv)`), {}, true)
+    expect(cards).toEqual([report, '明细.csv'])
+    expect(wanted).toEqual([report, '明细.csv', ...[0, 1, 2, 3].map(index => `报告 ${index}.xlsx`)].sort((a, b) => wanted.indexOf(a) - wanted.indexOf(b)))
+    expect(wanted).toHaveLength(6)
   })
 
   it('tells a missing file from one that is not allowed', () => {

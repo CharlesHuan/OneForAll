@@ -1217,6 +1217,7 @@ const esES = {
   },
   sessionActivity: {
     relatedFiles: "Archivos relacionados",
+    showMore: "Mostrar más",
     composeRunning: "Generando · Añade un mensaje",
     todos: "Tareas",
     taskChecklist: "Lista de progreso de tareas",

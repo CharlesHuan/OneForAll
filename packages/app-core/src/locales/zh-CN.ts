@@ -1226,6 +1226,7 @@ const zhCN = {
   },
   sessionActivity: {
     relatedFiles: "相关文件",
+    showMore: "显示更多",
     composeRunning: "生成中 · 可直接插话",
     todos: "待办",
     taskChecklist: "任务进度清单",

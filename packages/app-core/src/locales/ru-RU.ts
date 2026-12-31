@@ -1236,6 +1236,7 @@ const ruRU = {
   },
   sessionActivity: {
     relatedFiles: "Связанные файлы",
+    showMore: "Показать ещё",
     composeRunning: "Генерация · Добавьте сообщение",
     todos: "Задачи",
     taskChecklist: "Чек-лист выполнения задачи",

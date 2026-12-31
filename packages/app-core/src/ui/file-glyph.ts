@@ -1,4 +1,4 @@
-import { withoutLine } from './local-files'
+import { splitPlace, withoutDriveSlash, withoutLine, withoutScheme } from './local-files'
 
 export interface FileGlyphInfo {
   icon: string
@@ -52,8 +52,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   }
 
   // 2. Separate '#' anchor from path
-  const hashIndex = e.indexOf('#')
-  const rawPath = hashIndex < 0 ? e : e.slice(0, hashIndex)
+  const [rawPath, anchor] = splitPlace(e)
 
   // 3. Decode URI components
   let decoded: string
@@ -63,8 +62,8 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
     return undefined
   }
 
-  // 4. Strip leading './' and '.\\' iteratively
-  let cleanPath = decoded
+  // 4. Strip the slash of '/C:/...', and leading './' and '.\\' iteratively
+  let cleanPath = withoutDriveSlash(decoded)
   while (/^\.[/\\]/.test(cleanPath)) {
     cleanPath = cleanPath.slice(2)
   }
@@ -91,9 +90,8 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
   }
 
   // 6. Anchor validation (#L<start> or #L<start>-L<end>)
-  if (hashIndex < 0) return { path: cleanPath }
+  if (anchor === undefined) return { path: cleanPath }
 
-  const anchor = e.slice(hashIndex + 1)
   const match = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/i.exec(anchor)
   if (match === null) return { path: cleanPath }
 
@@ -109,10 +107,11 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 export function markdownFilePath(href: string): string | undefined {
   const value = withoutLine(href?.trim() ?? '')
   if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(value.slice('workspace:'.length))?.path
-  if (value.startsWith('#')) return undefined
+  // Places on a page, and addresses that open in the browser.
+  if (/^(?:\/?#|www\.)/iu.test(value)) return undefined
   try {
-    const local = value.replace(/^file:\/\/(?=\/)/iu, '')
-    const path = decodeURIComponent(local.split(/[?#]/u, 1)[0] ?? '').replace(/^\.\//u, '').replace(/^\/(?=[a-z]:[\\/])/iu, '')
+    const [target] = splitPlace(withoutScheme(value).split('?', 1)[0]!)
+    const path = withoutDriveSlash(decodeURIComponent(target).replace(/^\.\//u, ''))
     // Only a drive letter stands before a colon. `sandbox:`, https and every other scheme name something else than a
     // file of the session, and a network share is not reachable through it.
     return path.length === 0 || /^(?:[\\/]{2}|[a-z][a-z\d+.-]+:)/iu.test(path) ? undefined : path

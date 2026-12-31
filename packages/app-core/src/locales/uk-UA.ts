@@ -1239,6 +1239,7 @@ const ukUA = {
   },
   sessionActivity: {
     relatedFiles: "Повʼязані файли",
+    showMore: "Показати більше",
     composeRunning: "Генерація · Додайте повідомлення",
     todos: "Справи",
     taskChecklist: "Список прогресу завдання",

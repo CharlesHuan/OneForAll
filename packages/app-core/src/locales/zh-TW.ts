@@ -1226,6 +1226,7 @@ const zhTW = {
   },
   sessionActivity: {
     relatedFiles: "相關檔案",
+    showMore: "顯示更多",
     composeRunning: "產生中 · 可直接插話",
     todos: "待辦",
     taskChecklist: "任務進度清單",

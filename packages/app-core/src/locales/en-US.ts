@@ -1228,6 +1228,7 @@ const enUS = {
   },
   sessionActivity: {
     relatedFiles: "Related files",
+    showMore: "Show more",
     composeRunning: "Generating · Add a message",
     todos: "To-dos",
     taskChecklist: "Task Progress Checklist",

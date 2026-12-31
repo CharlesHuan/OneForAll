@@ -1217,6 +1217,7 @@ const deDE = {
   },
   sessionActivity: {
     relatedFiles: "Zugehörige Dateien",
+    showMore: "Mehr anzeigen",
     composeRunning: "Wird generiert · Nachricht hinzufügen",
     todos: "Aufgaben",
     taskChecklist: "Aufgabenfortschritts-Checkliste",

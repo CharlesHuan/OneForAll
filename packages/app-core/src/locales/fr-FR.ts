@@ -1217,6 +1217,7 @@ const frFR = {
   },
   sessionActivity: {
     relatedFiles: "Fichiers associés",
+    showMore: "Afficher plus",
     composeRunning: "Génération · Ajouter un message",
     todos: "À faire",
     taskChecklist: "Liste de progression des tâches",

@@ -8,6 +8,12 @@ const DOCUMENT = new RegExp(`\\.(?:${DOCUMENT_TYPES})$`, 'iu')
 /** `报告.xlsx.bak`, `报告.xlsx-old` and `报告.xlsx/` are other files, not `报告.xlsx`. */
 const DOCUMENT_END = new RegExp(`\\.(?:${DOCUMENT_TYPES})(?![\\w-]|\\.\\w|[\\\\/])`, 'giu')
 const DOCUMENT_HINT = new RegExp(`\\.(?:${DOCUMENT_TYPES})(?!\\w)`, 'iu')
+/** `copy a.xlsx b.xlsx` names two files, `报告.xlsx (1).xlsx` is one. */
+const NEXT_WORD = new RegExp(`\\.(?:${DOCUMENT_TYPES})\\s+(?![-–—([（【\\s])`, 'iu')
+const EXTENSION = /\.(?=\d*[a-z])[a-z\d]{1,10}$/iu
+const PROGRAM = /\.(?:exe|cmd|bat|com|ps1|py|sh)$/iu
+/** What a program is given: an option, something in quotes, a script or a file of its folder. */
+const ARGUMENT = /^\s+(?:["']|--?[a-z]|\/[a-z?](?:\s|$)|(?![a-z]:)(?:[!-~]*\.(?=\d*[a-z])[a-z\d]{1,10}(?![\w.])|[^\s，。；、：！？]*\.(?:py|ps1|bat|cmd|sh|[cm]?[jt]s)(?!\w)))/iu
 const DRIVE = /^[a-z]:[\\/]/iu
 /** In running text only these folders start a path: `/api/list.json` is a web address. */
 const HOME = /^\/(?:Users|home|root|tmp|var|private|opt|mnt|media|srv|data|Volumes|workspaces?)\//u
@@ -33,8 +39,42 @@ export const withoutLine = (path: string): string => /\.[a-z\d]{1,10}(?::\d+(?:[
 /** A link target that decodes to exactly this path. */
 export const fileHref = (path: string): string => path.replace(/[%#?]/gu, char => encodeURIComponent(char))
 
+/**
+ * `README.md#安装` and `Makefile#L3` lead to a place in a file, while `预算#2.xlsx` and `C#/Program.cs` are names: a place stands
+ * behind a complete name, and is no document. `%23` always belongs to the name, so this looks at a target before it is decoded.
+ */
+export function splitPlace(target: string): [path: string, place?: string] {
+  const cut = (at: number): [string, string] => [target.slice(0, at), target.slice(at + 1)]
+  if (DOCUMENT.test(target)) return [target]
+  for (let at = target.indexOf('#'); at >= 0; at = target.indexOf('#', at + 1)) {
+    if (EXTENSION.test(target.slice(Math.max(0, at - 12), at))) return cut(at)
+  }
+  const last = target.lastIndexOf('#')
+  return last < 0 || EXTENSION.test(target) || /[\\/]/u.test(target.slice(last)) ? [target] : cut(last)
+}
+
+/** `file:///C:/a.xlsx`, `file:/home/me/a.xlsx` and `/C:/a.xlsx` are the paths in them. `file://server/a.xlsx` is on another computer. */
+export const withoutScheme = (target: string): string =>
+  target.replace(/^file:(?:\/\/(?=\/(?!\/))|\/{0,3}(?=[a-z]:[\\/])|(?=\/(?!\/)))/iu, '')
+export const withoutDriveSlash = (path: string): string => path.replace(/^\/(?=[a-z]:[\\/])/iu, '')
+
 function decoded(text: string): string {
   try { return decodeURIComponent(text) } catch { return text }
+}
+
+/**
+ * `C:\tools\python.exe make.py out.xlsx` and `pandoc in.md -o out.docx` run something. `月报 -final.xlsx`, `Report -v2 final.xlsx` and
+ * `Node.js 入门.pdf` are names: an option applies to the word behind it, and it belongs to a program, which is written in small letters.
+ */
+function isCommand(path: string, linked: boolean): boolean {
+  const runs = /\.(?:exe|cmd|bat|com|ps1|py|sh)\s/iu.test(path)
+  const full = isFullPath(path)
+  // Nobody links to a full path to say how something is run.
+  if (runs || (linked && full)) return runs
+  const name = full ? path.replace(/^.*[\\/]/u, '') : path
+  if (NEXT_WORD.test(name) || /\s\S*\.[cm]?[jt]s\s/iu.test(name) || /\s--?[a-z][\w-]*=/iu.test(path)) return true
+  const option = /[!-~]\s+--?[a-z][\w-]*\s+(?![-([（【\s])/iu.exec(path)
+  return option !== null && !/(?:^|[\\/])[A-Z][A-Za-z\d]+(?:\s[^\\/]*)?$/u.test(path.slice(0, option.index + 1))
 }
 
 /**
@@ -42,18 +82,16 @@ function decoded(text: string): string {
  * Web addresses, `sandbox:` and every other scheme, network shares, `..`, `~`, patterns and commands are not:
  * a path that cannot be reached must never turn into a file of the workspace that happens to have the same name.
  */
-export function localFilePath(text: string): string | undefined {
+export function localFilePath(text: string, linked = false): string | undefined {
   if (text.length > MAX_PATH) return undefined
   let path = text.trim()
   path = /^(?:"(.+)"|'(.+)'|<(.+)>)$/u.exec(path)?.slice(1).find(Boolean) ?? path
-  if (/^file:\/\/\//iu.test(path)) path = decoded(path.slice(7)).replace(/^\/(?=[a-z]:)/iu, '')
-  path = withoutLine(path).replace(/^(?:\.[\\/])+/u, '')
+  if (/^file:/iu.test(path)) path = decoded(withoutScheme(path))
+  path = withoutLine(withoutDriveSlash(path)).replace(/^(?:\.[\\/])+/u, '')
   const rest = DRIVE.test(path) ? path.slice(2) : path
   if (/[\u0000-\u001f\u007f*?"<>|:]/u.test(rest) || /^(?:\\|\/\/|~)/u.test(DRIVE.test(path) ? '' : rest) || /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(rest)) return undefined
-  if (!/[^\s.\\/][^\\/]*\.(?=\d*[a-z])[a-z\d]{1,10}$/iu.test(rest)) return undefined
-  // `C:\tools\python.exe make.py out.xlsx` runs a program.
-  if (/\.(?:exe|cmd|bat|com|ps1|py|sh|js)["']?\s|\s--?[a-z]/iu.test(path)) return undefined
-  return path
+  if (/^www\./iu.test(path) || !/[^\s.\\/][^\\/]*\.(?=\d*[a-z])[a-z\d]{1,10}$/iu.test(rest)) return undefined
+  return isCommand(path, linked) ? undefined : path
 }
 
 /** A path that stands on its own: inline code, a quotation, a table cell, a line of its own. */
@@ -77,17 +115,24 @@ function pathLength(text: string): number {
 /** Absolute paths inside running text, with their position in it. */
 export function findLocalFiles(text: string): { start: number; end: number; path: string }[] {
   const found: { start: number; end: number; path: string }[] = []
-  const starts = /(?:file:\/{2,3})?(?:[a-z]:[\\/](?![\\/])|\/(?=(?:Users|home|root|tmp|var|private|opt|mnt|media|srv|data|Volumes|workspaces?)\/))/giu
+  // `https://host/Users/me/a.xlsx` is an address as a whole.
+  const addresses = [...text.matchAll(/(file)?:\/\/[^\s"'<>（）【】“”‘’「」『』《》：，。；、！？]*/giu)].filter(match => match[1] === undefined)
+  let address = 0
+  const starts = /(?:file:\/{0,3})?(?:\/?[a-z]:[\\/](?![\\/])|\/(?=(?:Users|home|root|tmp|var|private|opt|mnt|media|srv|data|Volumes|workspaces?)\/))/giu
   for (let match = starts.exec(text); match !== null; match = starts.exec(text)) {
-    // `sandbox:/mnt/data/a.xlsx` and `https://host/C:/a.xlsx` name something else, `数据/data/a.xlsx` is one relative path.
+    while (address < addresses.length && addresses[address]!.index + addresses[address]![0].length <= match.index) address += 1
+    if (address < addresses.length && addresses[address]!.index < match.index) continue
+    // `sandbox:/mnt/data/a.xlsx` and `host/C:/a.xlsx` name something else, `数据/data/a.xlsx` is one relative path.
     const before = text[match.index - 1] ?? ' '
-    if (/[\w.\\/:~%@-]/u.test(before) || (/^\/(?!Users|home|Volumes)/u.test(match[0] + text.slice(match.index + 1, match.index + 9))
+    if (/[\w.\\/:~%@-]/u.test(before) || (/^\/(?!Users|home|Volumes|[a-z]:)/iu.test(match[0] + text.slice(match.index + 1, match.index + 9))
       && !/[\s([{"'<（【“‘「『《：，。；、！？]/u.test(before))) continue
     const body = match.index + match[0].length
     const length = pathLength(text.slice(body, body + MAX_PATH))
     const path = length === 0 ? undefined : localFilePath(text.slice(match.index, body + length))
     if (path === undefined || !isFullPath(path)) continue
     const end = body + length
+    // `C:\Python\python.exe make.py` is about what it does. A full path behind it is a file of its own.
+    if (PROGRAM.test(path) && ARGUMENT.test(text.slice(end, end + 200))) continue
     const line = /^:\d+(?:[:-]\d+)*/u.exec(text.slice(end, end + 24))?.[0].length ?? 0
     found.push({ start: match.index, end: end + line, path })
     starts.lastIndex = end + line
@@ -109,11 +154,11 @@ function mentionsInLine(line: string): Mention[] {
     add(quoted.index, quoted.slice(1).find(Boolean) ?? '')
   }
   for (const { index, 0: part } of line.matchAll(/(?:[^，。；！？：:,;]|[:,;](?!\s))+/gu)) {
-    if (part.length <= MAX_PATH && (add(index, part) || add(index, part.replace(/\s*（.*$|\s+[-–—(].*$/u, '')))) continue
+    if (part.length <= MAX_PATH && (add(index, part) || add(index, part.replace(/\s*（.*$|\s+(?:[–—(]|-+(?![a-z-])).*$/iu, '')))) continue
     // A blank may belong to a name, so a word on its own is no file: `月度 报告.xlsx` is not `报告.xlsx`.
     for (const match of part.matchAll(/[^\s"'“”‘’「」『』《》<>|?*`()（）[\]【】{}、]+/gu)) {
       const word = match[0].replace(/[.,]+$/u, '')
-      if (/[^\\/][\\/]/u.test(word) && !word.includes('://') && DOCUMENT.test(word)) add(index + match.index, word)
+      if (/[^\\/][\\/]/u.test(word) && !word.includes('://') && !isFullPath(word) && DOCUMENT.test(word)) add(index + match.index, word)
     }
   }
   return found
@@ -186,10 +231,11 @@ export function installLocalFiles(parser: MarkdownIt): void {
       depth += line[close] === '(' ? 1 : line[close] === ')' ? -1 : 0
     }
     if (close === line.length) return false
-    const target = line.slice(0, close).trim().replace(/\s+(?:"[^"]*"|'[^']*')$/u, '')
+    const target = line.slice(0, close).trim().replace(/\s+(?:"[^"]*"|'[^']*')$/u, '').replace(/^<(.*)>$/u, '$1')
     // Everything else is a regular link.
-    if (!/[\s\\]|^<?file:/iu.test(target)) return false
-    const path = localFilePath(/^<?file:/iu.test(target) ? target : decoded(target))
+    if (!/[\s\\]|^file:/iu.test(target)) return false
+    const [file] = splitPlace(target)
+    const path = localFilePath(/^file:/iu.test(file) ? file : decoded(file), true)
     if (path === undefined) return false
     if (!silent) {
       const { posMax } = state

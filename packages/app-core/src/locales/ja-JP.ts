@@ -1217,6 +1217,7 @@ const jaJP = {
   },
   sessionActivity: {
     relatedFiles: "関連ファイル",
+    showMore: "もっと見る",
     composeRunning: "生成中 · メッセージを追加",
     todos: "やること",
     taskChecklist: "タスク進捗チェックリスト",
