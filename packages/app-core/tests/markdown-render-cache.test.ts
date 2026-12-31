@@ -589,7 +589,11 @@ describe('Codex confirmations above the composer', () => {
         const cards = collectElements(view, el => el.props?.paused !== undefined)
         expect(cards).toHaveLength(1)
         const { item, paused } = cards[0]!.props!
-        return { item, paused, click(label: string) {
+        return { item, paused, reopen() {
+          const [dock] = collectElements(view, el => el.props?.accessibilityRole === 'button')
+          const press = dock!.props!.onPress as () => void
+          press()
+        }, click(label: string) {
           const [button] = collectElements(view, el => el.props?.label === label)
           const press = button!.props!.onPress as () => void
           press()
@@ -613,12 +617,19 @@ describe('Codex confirmations above the composer', () => {
       vi.advanceTimersByTime(500)
       expect(frame([other, review]).paused).toBe(false)
       expect(frame([other])).toMatchObject({ item: other, paused: true })
+      // The previous press could still be held after the guard has expired.
+      vi.advanceTimersByTime(1500)
+      const next = frame([other])
+      expect(next.paused).toBe(true)
+      next.reopen()
+      expect(frame([other]).paused).toBe(true)
       vi.advanceTimersByTime(500)
       expect(frame([other]).paused).toBe(false)
       expect(frame([other], false).paused).toBe(true)
       expect(frame([other]).paused).toBe(true)
       // A reply which will now start another turn must also be intentional.
       const newTurn: QuestionActivity = { ...ask, asked: { ...ask.asked!, startsTurn: true } }
+      frame([ask]).reopen()
       frame([ask])
       vi.advanceTimersByTime(500)
       expect(frame([ask]).paused).toBe(false)

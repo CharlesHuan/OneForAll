@@ -85,6 +85,7 @@ export function messageKey(text: unknown): string {
 export const hasPhoto = (content: unknown): boolean => array(content).some(part => {
   const { type } = record(part)
   return type === 'image' || type === 'inputImage' || type === 'input_image' || type === 'Image'
+    || type === 'localImage' || type === 'local_image' || type === 'LocalImage'
 })
 
 /** CodeX numbers messages again when it reads them. */

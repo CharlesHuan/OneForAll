@@ -52,6 +52,8 @@ export interface TimelineHistory {
 /** A turn as it was read. What takes time has been done, so that it can be taken over in one step. */
 interface StoredTurn extends TimelineTurn {
   digest: string
+  /** Keep the last complete rendering until its optional historical questions have arrived. */
+  pendingFingerprint?: string
   source: PayloadSource
   /** If it was running then: the turn that is continued. */
   live?: LiveTurn
@@ -550,6 +552,11 @@ export class CodexTimeline {
       if (isRunning(turn) && !running) turn.status = 'interrupted'
       const stored: StoredTurn = { id, turn, items, running, digest: hash.digest('base64'), source: { turnId: id, place } }
       const known = this.turns.findLast(other => other.id === id)
+      if (lateQuestions && !running && !known?.live && known?.fingerprint && this.createdAt === createdAt
+        && known.records.some(({ event }) => event.data.asked !== undefined)) {
+        // The server omits historical questions. Do not briefly remove them on each slow refresh.
+        stored.pendingFingerprint = known.fingerprint
+      }
       if (known?.fingerprint !== this.fingerprint(stored, running, createdAt)) {
         if (running && (known?.live === undefined || known.live === known.adopted)) stored.live = storedLiveTurn(id, turn, items)
         yield* timelineRecordSteps(stored.live ?? stored, this.contextOf(id, stored.source, createdAt))
@@ -560,7 +567,7 @@ export class CodexTimeline {
       // Let this page finish installing before applying its questions. Re-reading the end would miss older
       // pages and can loop indefinitely on a slow drive. A late page must never bring changed turns back.
       void Promise.all([lateQuestions, this.reading, this.readingOlder]).then(async ([restored]) => {
-        const changed = restored.filter((turn, index) => turn !== turns[index])
+        const changed = restored.filter((turn, index) => turn !== turns[index] || prepared[index]?.pendingFingerprint !== undefined)
         if (changed.length === 0 || this.createdAt !== createdAt) return
         const latest = newest && changed.at(-1) === restored.at(-1)
         const enriched = await inSlices(this.prepare({ turns: changed, place }, createdAt, latest))
@@ -581,8 +588,8 @@ export class CodexTimeline {
     return prepared
   }
 
-  private fingerprint({ id, digest }: StoredTurn, running: boolean, createdAt: number): string {
-    return JSON.stringify([digest, running, createdAt, this.owner.promptIds(this.threadId, id)])
+  private fingerprint({ id, digest, pendingFingerprint }: StoredTurn, running: boolean, createdAt: number): string {
+    return pendingFingerprint ?? JSON.stringify([digest, running, createdAt, this.owner.promptIds(this.threadId, id)])
   }
 
   /** Takes over the end of the chat as it was read. `before` is where the reading stopped. */

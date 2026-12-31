@@ -1226,10 +1226,12 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string>()
   const shown = useRef(new Set<string>())
-  const index = Math.max(0, pending.findIndex(item => requestKey(item) === selected))
+  const position = pending.findIndex(item => requestKey(item) === selected)
+  const replaced = selected !== undefined && position < 0
+  const index = Math.max(0, position)
   const current = pending[index]
   const id = current && requestKey(current)
-  const visible = open && focused && !suspended && ready
+  const visible = open && !replaced && focused && !suspended && ready
   // A tap aimed at the composer (or a request settled on the PC) must not approve the next request.
   // Compare with this render's identity before accepting input, even before effect cleanup and on A → B → A.
   const action = current?.kind === 'question' ? current.asked?.startsTurn : current?.codex?.decisions.join(',')
@@ -1248,13 +1250,20 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       shown.current.clear()
       return
     }
-    if (!ready || !focused || suspended) return
     const waiting = new Set(pending.map(requestKey))
+    if (replaced) {
+      // A finger can still be down on the old decision, even past the guard interval.
+      // Leave the next request in the dock until the user explicitly opens it.
+      shown.current = waiting
+      setOpen(false)
+      return
+    }
+    if (!ready || !focused || suspended) return
     const arrived = [...waiting].some(key => !shown.current.has(key))
     shown.current = waiting
     // Do not steal focus while someone is typing their regular message.
     if (arrived && !Keyboard.isVisible?.()) setOpen(true)
-  }, [pending, ready, focused, suspended])
+  }, [pending, ready, focused, suspended, replaced])
   if (!current || !focused || suspended) return null
   const approval = current.kind === 'approval'
   const Icon = approval ? ShieldAlert : HelpCircle
@@ -1280,7 +1289,7 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       </View>
       <ChevronUp size={18} color={colors.muted} />
     </Pressable>
-    <SheetModal visible={open} onClose={close} avoidKeyboard>
+    <SheetModal visible={open && !replaced} onClose={close} avoidKeyboard>
       <View style={styles.permissionHeader}>
         <Text numberOfLines={1} style={[styles.permissionTitle, { flex: 1 }]}>Codex · {zhCN.sessionActivity.pending}</Text>
         {multiple && <>
@@ -1292,7 +1301,7 @@ export const CodexRequestDock = memo(function CodexRequestDock({ pending, ready,
       </View>
       {!ready ? <Text accessibilityRole="alert" style={{ color: colors.warning }}>{zhCN.codexAsks.checking}</Text>
         : !!error && <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text>}
-      <ScrollView key={id} pointerEvents={ready && paused ? 'none' : 'auto'} keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
+      <ScrollView key={id} keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
         <ChatItemView item={current} compact={false} paused={paused}
           onApproval={onApproval} onQuestion={onQuestion} />
       </ScrollView>

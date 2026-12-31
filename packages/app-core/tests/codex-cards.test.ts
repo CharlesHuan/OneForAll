@@ -30,7 +30,7 @@ vi.mock('../src/ui/theme-context', () => ({ useTheme: () => ({ colors: {} }) }))
 vi.mock('../src/ui/transcript-disclosure', () => ({ useTranscriptDisclosure: () => () => {} }))
 vi.mock('../src/ui/use-themed-styles', () => ({ useThemedStyles: () => ({}) }))
 vi.mock('../src/screens/chat/styles', () => ({ createStyles: () => ({}) }))
-vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex, selectedDevice: { deviceId: states.device }, codexReadySessionId: states.ready }) }))
+vi.mock('../src/state/store', () => ({ useAppStore: (select: (state: object) => unknown) => select({ answerCodex, connection: { phase: 'connected' }, selectedDevice: { deviceId: states.device }, codexReadySessionId: states.ready }) }))
 
 const labels = strings.codexAsks
 const SESSION = 'codex:thread-1'
@@ -219,6 +219,22 @@ describe('questions', () => {
     const resumed = show(false)
     expect(resumed.inputs[0]!.value).toBe('Recover me')
     expect(resumed.button(submit).disabled).toBe(false)
+  })
+
+  it('allows uninterrupted masked typing during the tap guard but stops on disconnect', () => {
+    const asked = { requestHandle: 'ask-masked', questions: [token], blocking: true as const }
+    const item = { kind: 'question' as const, sessionId: SESSION, id: 'masked', createdAt: 0, questions: [] }
+    const show = (paused: boolean) => screen(CodexQuestionCard({ item, asked, paused }))
+    for (let n = 1; n <= 11; n++) {
+      const card = show(n > 3 && n < 10)
+      expect(card.inputs[0]).toMatchObject({ secureTextEntry: true, editable: true })
+      card.inputs[0]!.onChangeText('x'.repeat(n))
+      if (n > 3 && n < 10) expect(card.button(strings.chat.submitAnswer).disabled).toBe(true)
+    }
+    expect(show(false).inputs[0]!.value).toBe('x'.repeat(11))
+    states.ready = undefined
+    expect(show(true).inputs[0]!.editable).toBe(false)
+    expect(answerCodex).not.toHaveBeenCalled()
   })
 
   it('that CodeX waits for are filled in and sent together, or skipped', () => {

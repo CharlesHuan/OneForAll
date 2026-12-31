@@ -264,7 +264,7 @@ class ChatFile {
       case 'user_message':
       case 'agent_message': return this.add(this.said(), {
         type: kind === 'user_message' ? 'userMessage' : 'agentMessage', text: payload.message, delivery: payload.delivery, questions: payload.questions,
-        photo: kind === 'user_message' && array(payload.images).length > 0,
+        photo: kind === 'user_message' && (array(payload.images).length > 0 || array(payload.local_images).length > 0),
       })
       case 'item_completed': return this.takeItem(this.said(string(payload.turn_id)), record(payload.item))
       case 'function_call': return this.takeCall(payload)

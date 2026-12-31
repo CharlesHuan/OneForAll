@@ -1049,6 +1049,24 @@ for (const typed of ['text', 'image', 'item']) {
   })
 }
 
+for (const field of ['local_images','item']) {
+  test('a question after a captionless local photo stays after the photo (' + field + ')', async t => {
+    const image = { type: 'localImage', path: '/example/frame.png' }
+    const middle = field === 'local_images'
+      ? event({ type: 'user_message', message: '', images: [], local_images: [image.path] })
+      : event({ type: 'item_completed', thread_id: THREAD, turn_id: 'turn-1', item: {
+          type: 'UserMessage', id: 'photo', content: [{ ...image, type: 'LocalImage' }],
+        } })
+    const path = await sessionFile(t, [begun('turn-1'), FORMS.events.user('Start'), FORMS.events.said('Reviewing'), middle, asItem('turn-1')])
+    const index = new StoredQuestions()
+    index.locate(SAVED, path)
+    const photo = { type: 'userMessage', content: [image] }
+    const [turn] = await index.addTo(SAVED, [{ id: 'turn-1', items: [user('Start'), answer('Reviewing'), photo, answer('Done')] }])
+    assert.strictEqual(turn.items[2], photo)
+    assert.equal(turn.items[3].id, 'call_1')
+  })
+}
+
 test('questions on early pages survive more than 64 later requests', async t => {
   const turns = Array.from({ length: 100 }, (_, n) => ({ id: 'turn-' + n, items: [user('Task ' + n), answer('Done')] }))
   const path = await sessionFile(t, turns.flatMap(({ id }) => [begun(id), asItem(id).replace('call_1', 'question-' + id)]))
@@ -1212,6 +1230,33 @@ for (const older of [false, true]) {
     assert.equal(reads, 1)
   })
 }
+
+test('refreshing on a slow drive keeps known questions in place while new turns arrive', { timeout: 8400 }, async t => {
+  const { phone, codex, path } = await readBack(t, [[user('Start'), answer('Done')]], [begun('turn-1'), asItem('turn-1')])
+  assert.equal(asked(phone).length, 1)
+  const probe = await open(path, 'r')
+  const proto = Object.getPrototypeOf(probe)
+  await probe.close()
+  const gate = Promise.withResolvers()
+  const stat = proto.stat
+  t.mock.method(proto, 'stat', async function (...args) {
+    await gate.promise
+    return stat.apply(this, args)
+  })
+  codex.turns.push({ id: 'turn-2', status: 'completed', startedAt: 1_700_000_010_000, completedAt: 1_700_000_010_500,
+    items: [user('Second'), answer('Done')].map(disk => ({ live: {}, disk })) })
+  try {
+    await phone.call('dsh/timeline', {})
+    await phone.take()
+    assert.equal(phone.view.turns.length, 2)
+    assert.equal(asked(phone).length, 1)
+  } finally {
+    gate.resolve()
+  }
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await phone.take()
+  assert.equal(asked(phone).length, 1)
+})
 
 test('tool activity in a long turn cannot evict its earlier questions', async t => {
   const path = await sessionFile(t, [
@@ -1385,7 +1430,7 @@ for (const form of ['events', 'items']) {
       ...form === 'items' ? [step('tool-1', { aggregated_output: 'x'.repeat(5_000) })] : [],
       call('call_1', { questions: [{ ...QUESTIONS[0], isOther: undefined }, QUESTIONS[1]] }),
       output('call_other', { answers: { place: { answers: ['Production'] } } }),
-      output('call_1', { answers: { place: { answers: ['Staging', 'user_note: the small one'] }, key: { answers: ['user_note: abc'] } } }),
+      output('call_1', { answers: { place: { answers: ['Staging', 'user_note: the small one'] }, key: { answers: ['user_note: test-only-hidden-text'] } } }),
       ...form === 'items' ? [step('tool-2')] : [], said('Same words.', 'turn-1', 'message-3'),
       begun('turn-2'), asks('Go on', 'turn-2', 'message-4'),
       call('call_2', { questions: [QUESTIONS[0]] }), output('call_2', { answers: { place: { answers: ['None of the above', 'user_note: nowhere'] } } }),
@@ -1401,7 +1446,7 @@ for (const form of ['events', 'items']) {
       // Nobody knows whether the other program still waits for this one.
       { questions: [place], blocking: true },
     ])
-    assert.ok(!JSON.stringify(phone.view).includes('abc'))
+    assert.ok(!JSON.stringify(phone.view).includes('test-only-hidden-text'))
     const order = phone.view.turns[0].records.map(({ event: { type, data } }) => data.asked ? 'question' : type).filter(type => !type.startsWith('turn/') && type !== 'tool/result')
     assert.deepEqual(order, form === 'items'
       ? ['user/message', 'assistant/message', 'tool/call', 'question', 'tool/call', 'assistant/message']

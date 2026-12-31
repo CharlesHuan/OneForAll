@@ -60,7 +60,7 @@ export function CodexApprovalCard({ item, request, paused }: { item: ApprovalAct
 }
 
 /** An answer can only be sent when the PC has said what waits in this chat. */
-const useIsReady = (sessionId: string): boolean => useAppStore(state => state.codexReadySessionId === sessionId)
+const useIsReady = (sessionId: string): boolean => useAppStore(state => state.connection?.phase === 'connected' && state.codexReadySessionId === sessionId)
 
 function titleOf({ kind, grantRoot, tool, server = '' }: CodexApprovalRequest): string {
   const { title } = strings.codexAsks
@@ -124,7 +124,9 @@ export function CodexQuestionCard({ item, asked, paused }: { item: QuestionActiv
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const answerCodex = useAppStore(state => state.answerCodex)
-  const isReady = useIsReady(item.sessionId) && !paused
+  // A moving button pauses submission, but typing only stops when the connection itself is not ready.
+  const connected = useIsReady(item.sessionId)
+  const isReady = connected && !paused
   const { requestHandle, questions, blocking, startsTurn, server, message } = asked
   // Only a live handle can prefill a form. After the sheet unmounts, recover plain unsent text for display only.
   const scope = useAppStore(browseScope)
@@ -149,7 +151,7 @@ export function CodexQuestionCard({ item, asked, paused }: { item: QuestionActiv
           {question.header !== undefined && <Text style={styles.permissionScope}>{question.header}</Text>}
           <Text selectable style={styles.questionText}>{question.question}</Text>
           {requestHandle !== undefined && answer === undefined
-            ? <Answer question={question} row={row} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined || (!!question.secret && !isReady)} />
+            ? <Answer question={question} row={row} requestHandle={requestHandle} given={draftFor(draft, question.id)} disabled={sending !== undefined || (!!question.secret && !connected)} />
             : <Answered question={question} answer={answer} unsent={answer === undefined && !question.secret
               ? draft?.find(entry => entry.id === question.id && !entry.secret)?.custom : undefined} />}
         </View>
