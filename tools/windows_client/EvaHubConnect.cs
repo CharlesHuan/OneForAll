@@ -17,6 +17,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -53,6 +54,7 @@ namespace EvaHubConnect
         public string Body;
         public string Error;
         public WebException Failure; // Only without an answer, when the status is 0.
+        public string RefusedPin = ""; // The certificate that this very request was shown and did not accept.
     }
 
     // Why no address of the Hub works, one reason per address.
@@ -68,8 +70,8 @@ namespace EvaHubConnect
             string address = new Uri(origin).Authority, reason = address + " " + HubCore.FailureReason(reply);
             if (!_reasons.Contains(reason)) _reasons.Add(reason);
             _forbidden |= reply.Status == 403;
-            if (OtherPin != "" || reply.Failure == null || reply.Failure.Status != WebExceptionStatus.TrustFailure) return;
-            OtherPin = HubCore.ObservedCertSha256;
+            if (OtherPin != "" || reply.RefusedPin == "") return;
+            OtherPin = reply.RefusedPin;
             OtherFrom = address;
         }
 
@@ -213,6 +215,9 @@ namespace EvaHubConnect
         public static volatile string ObservedCertSha256 = "";
         public static volatile bool AllowTofuCert = false;
         public static volatile bool ObservedSystemTrust = false;
+        // What each request was shown. They run side by side, so the latest certificate can belong to another address.
+        // A callback of its own would do as well, but .NET Framework then opens a new connection for every request.
+        private static readonly ConditionalWeakTable<HttpWebRequest, string> ShownCert = new ConditionalWeakTable<HttpWebRequest, string>();
 
         public static string HomeDir
         {
@@ -261,10 +266,11 @@ namespace EvaHubConnect
             if (cert == null) return false;
             string observed = Sha256BytesUpper(cert.GetRawCertData());
             ObservedCertSha256 = observed;
+            var request = sender as HttpWebRequest;
+            if (request != null) { ShownCert.Remove(request); ShownCert.Add(request, observed); }
             string pin = ExpectedCertSha256;
             if (!string.IsNullOrEmpty(pin)) return string.Equals(observed, pin, StringComparison.OrdinalIgnoreCase);
             ObservedSystemTrust = errors == SslPolicyErrors.None;
-            var request = sender as HttpWebRequest;
             // Only probe an unauthenticated landing page before the operator
             // verifies a self-signed certificate. All writes require a pin.
             return ObservedSystemTrust || (AllowTofuCert && request != null && request.Method == "GET"
@@ -447,7 +453,7 @@ namespace EvaHubConnect
             }
             switch (reply.Failure == null ? WebExceptionStatus.UnknownError : reply.Failure.Status)
             {
-                case WebExceptionStatus.TrustFailure: return "的证书与本机保存的不一致";
+                case WebExceptionStatus.TrustFailure: return reply.RefusedPin == "" ? "的证书无法核对" : "的证书与本机保存的不一致";
                 case WebExceptionStatus.Timeout: return "连接超时";
                 case WebExceptionStatus.NameResolutionFailure: return "找不到主机名";
                 case WebExceptionStatus.SecureChannelFailure: return "无法建立加密连接";
@@ -528,9 +534,10 @@ namespace EvaHubConnect
 
         public static HttpReply HttpCall(string url, string method, string bodyJson, Dictionary<string, string> headers, int timeoutMs)
         {
+            HttpWebRequest req = null;
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create(url);
+                req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = method;
                 if (req.RequestUri.Scheme != Uri.UriSchemeHttps || req.RequestUri.UserInfo != "")
                     throw new InvalidOperationException("Invalid Hub endpoint.");
@@ -576,7 +583,9 @@ namespace EvaHubConnect
                         return new HttpReply { Ok = false, Status = (int)hr.StatusCode, Body = sr.ReadToEnd(), Error = ex.Message };
                     }
                 }
-                return new HttpReply { Ok = false, Status = 0, Body = "", Error = ex.Message, Failure = ex };
+                string refused = null;
+                if (ex.Status == WebExceptionStatus.TrustFailure) ShownCert.TryGetValue(req, out refused);
+                return new HttpReply { Ok = false, Status = 0, Body = "", Error = ex.Message, Failure = ex, RefusedPin = refused ?? "" };
             }
             catch (Exception ex)
             {
@@ -1082,7 +1091,7 @@ namespace EvaHubConnect
         private string _activeHub = "";
         private bool _retryOnActivate;
         private bool _probeAsked;
-        private bool _pollingStatus;
+        private object _poll; // The status request that may still change something. Every other operation ends it.
         private int _cloudReads;
         private DeviceConfig _cfg;
         private DeviceConfig _addresses;
@@ -3350,6 +3359,7 @@ namespace EvaHubConnect
         {
             if (InvokeRequired) { BeginInvoke((Action)(() => SetBusy(busy))); return; }
             _busy = busy;
+            if (busy) _poll = null;
             _btnAll.Enabled = !busy;
             _btnTest.Enabled = !busy;
             foreach (var b in _clientButtons.Values) b.Enabled = !busy;
@@ -3800,13 +3810,15 @@ namespace EvaHubConnect
 
         private async void PollStatusAsync()
         {
-            if (_busy || _pollingStatus || _cfg == null || String.IsNullOrEmpty(_activeHub)) return;
+            if (_busy || _poll != null || _cfg == null || String.IsNullOrEmpty(_activeHub)) return;
             string hub = _activeHub, id = _cfg.id;
-            _pollingStatus = true;
+            object poll = _poll = new object();
             try
             {
                 string state = await Task.Run(() => HubCore.ReadDeviceStatus(hub, id));
-                if (IsDisposed || _busy || hub != _activeHub || id != _cfg.id || !_pollTimer.Enabled) return;
+                // Connecting again, accepting another certificate or applying again may have come first, even at the
+                // same address with the same number. Then this answer is outdated, and there may be no record at all.
+                if (IsDisposed || poll != _poll || !_pollTimer.Enabled) return;
                 if (state == "")
                 {
                     // Lost the pending route. Check both pairs once before reporting a disconnect.
@@ -3818,7 +3830,7 @@ namespace EvaHubConnect
                 try { await ApplyDeviceStatusAsync(state); }
                 finally { if (!IsDisposed) SetBusy(false); }
             }
-            finally { _pollingStatus = false; }
+            finally { if (poll == _poll) _poll = null; }
         }
 
         private void RunSelfTestAsync()

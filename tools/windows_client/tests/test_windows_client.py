@@ -159,14 +159,64 @@ else if (args.includes('--json')) console.log(%s)
         with socket.socket() as unused:
             unused.bind(("127.0.0.1", 0))
             closed_port = unused.getsockname()[1]
-        for mode in ("open", "forbidden", "closed", "device"):
+        page = hub.web_server.RequestHandlerClass.do_GET
+
+        def get(request):  # An accepted certificate and then no answer is not a certificate problem.
+            return request.connection.shutdown(socket.SHUT_RDWR) if mode == "broken" else page(request)
+
+        for mode in ("open", "forbidden", "closed", "device", "broken"):
             cfg = dict(web=f"https://127.0.0.1:{closed_port if mode == 'closed' else web_port}",
                        endpoints=[f"https://127.0.0.1:{closed_port if mode == 'device' else port}/mcp"],
                        cert_sha256=_cert_sha256(config.effective_cert_path))
-            with self.subTest(mode=mode), patch.object(HubConfig, "ip_allowed", lambda *_: mode != "forbidden"):
+            with self.subTest(mode=mode), patch.object(HubConfig, "ip_allowed", lambda *_: mode != "forbidden"), \
+                    patch.object(hub.web_server.RequestHandlerClass, "do_GET", get):
                 result = subprocess.run([exe, mode], input=json.dumps(cfg).encode(), capture_output=True,
                                         cwd=self.root, timeout=30)
                 self.assertEqual(result.returncode, 0, "Connection check failed at the indicated stage")
+        other = HubConfig(data_dir=self.root / "other", bind_host="127.0.0.1", web_port=0, mcp_port=0, use_tls=True)
+        second = EvaHubServer(other)
+        _, other_port = second.start()
+        self.addCleanup(second.stop)
+        cfg.update(web=f"https://127.0.0.1:{web_port}")
+        result = subprocess.run([exe, "other", f"https://127.0.0.1:{other_port}", _cert_sha256(other.effective_cert_path)],
+                                input=json.dumps(cfg).encode(), capture_output=True, cwd=self.root, timeout=30)
+        self.assertEqual(result.returncode, 0, "A failed address was given the certificate of another one")
+
+    def test_outdated_status_answers_change_nothing(self):
+        exe = self.root / "WindowsStatusPoll.exe"
+        build_windows_tests(exe, main="WindowsStatusPoll")
+        config = HubConfig(data_dir=self.root / "hub", bind_host="127.0.0.1", web_port=0, mcp_port=0, use_tls=True)
+        hub = EvaHubServer(config)
+        port, web_port = hub.start()
+        self.addCleanup(hub.stop)
+        cfg = dict(id="0123456789abcdef", web=f"https://127.0.0.1:{web_port}", endpoints=[f"https://127.0.0.1:{port}/mcp"],
+                   cert_sha256=_cert_sha256(config.effective_cert_path))
+        page = hub.web_server.RequestHandlerClass.do_GET
+
+        def get(request):
+            if request.path == "/api/releases/source":  # Nothing for the window to save.
+                return request._send_json(503, {})
+            if request.path == "/api/bootstrap/state?answer":
+                connected_again.set()
+            return page(request)
+
+        def status(request):
+            request._read_json(2048)
+            asked.append(request.path)
+            if len(asked) != 3:
+                return request._send_json(200, {"id": cfg["id"], "status": "pending"})
+            connected_again.wait(20)
+            return request._send_json(500 if mode == "lost" else 200, {"id": cfg["id"], "status": "denied"})
+
+        # The window connects, asks twice and connects again before the answer to the third request arrives.
+        for mode, count in (("certificate", 3), ("denied", 4), ("lost", 4)):
+            asked, connected_again = [], threading.Event()
+            with self.subTest(mode=mode), patch.object(hub.web_server.RequestHandlerClass, "do_GET", get), \
+                    patch.object(hub.mcp_server.RequestHandlerClass, "do_POST", status):
+                result = subprocess.run([exe, mode], input=json.dumps(cfg).encode(), capture_output=True,
+                                        cwd=self.root, timeout=30)
+                self.assertEqual(result.returncode, 0, "An outdated answer was used at the indicated stage")
+                self.assertEqual(asked, ["/api/device/status"] * count)
 
     def test_git_releases(self):
         exe = self.root / "WindowsReleaseHttps.exe"
