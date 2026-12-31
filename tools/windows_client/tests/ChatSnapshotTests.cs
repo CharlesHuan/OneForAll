@@ -203,6 +203,72 @@ static class ChatSnapshotTests
         }) == 4);
     }
 
+    static void LargeCodexRecords()
+    {
+        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString("N") + ".jsonl");
+        var item = new LocalChatItem { Source = "codex", ChatId = "large", FilePath = path };
+        string start = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"";
+        string small = start + "首条\"}}";
+        string end = start + "最后一条\"}}";
+        try
+        {
+            using (var writer = new StreamWriter(path, false, new UTF8Encoding(true)))
+            {
+                writer.Write(small + "\r\n");
+                writer.Write("{\"replacement_history\":[{\"type\":\"response_item\",\"text\":\"");
+                string block = new string('a', 65536);
+                for (int i = 0; i < 275; i++) writer.Write(block);
+                writer.Write("\"}],\"type\":\"compacted\"}\r");
+                writer.Write("{\"payload\":{\"type\":\"function_call_output\",\"output\":\"" + new string('x', 300000)
+                    + "\"},\"type\":\"response_item\"}\n");
+                writer.Write("{\"pay\\u006coad\":{\"role\":\"assistant\",\"content\":[{\"type\":\"input_image\",\"image_url\":\""
+                    + new string('x', 400000) + "\"},{\"text\":\"图片后的回复\"}],\"\\u0074ype\":\"message\"},\"\\u0074ype\":\"response_item\"}\n");
+                writer.Write(end);
+            }
+            int checks = 0;
+            Reject<OperationCanceledException>(() => ChatSyncEngine.ParseForSync(item, true, () => ++checks > 8));
+            var parsed = ChatSyncEngine.ParseForSync(item, true);
+            Check(parsed.Messages.Count == 3 && (string)parsed.Messages[0]["content"] == "首条" &&
+                (string)parsed.Messages[1]["content"] == "图片后的回复" &&
+                (string)parsed.Messages[2]["content"] == "最后一条" && (int)parsed.Messages[2]["seq"] == 3);
+            // Invalid input cannot be skipped merely because it looks like a tool or compacted record.
+            File.WriteAllText(path, small + "\n{\"type\":\"compacted\",\"text\":\"" + new string('a', 300000));
+            Reject<InvalidDataException>(() => ChatSyncEngine.ParseForSync(item, true));
+            File.WriteAllText(path, start + new string('x', 65535 - start.Length) + "中🌐\"}}\n",
+                new UTF8Encoding(false));
+            var split = ChatSyncEngine.ParseForSync(item, true);
+            Check(split.Messages.Count == 1 && ((string)split.Messages[0]["content"]).EndsWith("中🌐"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    static void CompressedRecords()
+    {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        string fixture = Path.Combine(root, "frame.zst");
+        if (!File.Exists(fixture)) return;
+        var frame = File.ReadAllBytes(fixture);
+        string file = Path.Combine(root, Guid.NewGuid().ToString("N") + ".jsonl.zst");
+        var item = new LocalChatItem { Source = "codex", ChatId = "compressed", FilePath = fixture };
+        Func<int> nodeBytes = () => ZstdNative.ReadTool("node.exe", ZstdNative.NodeDecoder + "\"" + item.FilePath + "\"",
+            new byte[65536], null).Sum(chunk => chunk.Count);
+        Check(nodeBytes() > 65536);
+        Check(ChatSyncEngine.ParseForSync(item, true).Messages.Count == 8000);
+        item.FilePath = file;
+        try
+        {
+            File.WriteAllBytes(file, frame.Take(frame.Length - 1).ToArray());
+            Reject<InvalidDataException>(() => nodeBytes());
+            Reject<InvalidDataException>(() => ChatSyncEngine.ParseForSync(item, true));
+            File.WriteAllBytes(file, frame.Concat(frame).ToArray());
+            Reject<InvalidDataException>(() => nodeBytes());
+            // Native and CLI decoders read both frames. Node-only systems must reject a partial transcript.
+            try { Check(ChatSyncEngine.ParseForSync(item, true).Messages.Count == 16000); }
+            catch (InvalidDataException) { Check(!File.Exists(Path.Combine(Environment.SystemDirectory, "archiveint.dll"))); }
+        }
+        finally { File.Delete(file); }
+    }
+
     static void ParseErrors()
     {
         var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString("N") + ".jsonl");
@@ -561,6 +627,8 @@ static class ChatSnapshotTests
         InvalidReceipts();
         Limits();
         ParseErrors();
+        LargeCodexRecords();
+        CompressedRecords();
         SkipRules();
         Handoff();
         Console.WriteLine("PASS Windows snapshots: digest, cancellation, resume, lost ACK, invalid receipts, byte limits, skip rules");

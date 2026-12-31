@@ -182,6 +182,7 @@ try {
         "/resource:$bc,BouncyCastle.Cryptography.dll", "/resource:$notice,BouncyCastle-LICENSE.md",
         '/reference:System.dll','/reference:System.Core.dll','/reference:System.ServiceProcess.dll',
         '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll',
+        '/reference:System.Runtime.Serialization.dll','/reference:System.Xml.dll',
         '/reference:System.IO.Compression.FileSystem.dll')
     $src = Get-ChildItem -LiteralPath $serviceDir -File -Filter '*.cs' | Sort-Object Name
     & $compiler @refs /target:exe "/out:$service" $src.FullName
