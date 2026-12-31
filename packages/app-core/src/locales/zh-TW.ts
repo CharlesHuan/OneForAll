@@ -1208,7 +1208,7 @@ const zhTW = {
     onlyOnComputer: '這個請求只能在電腦上允許。',
     allowed: { once: '已允許這一次', turn: '已允許，到本輪結束', conversation: '已允許，到對話結束' }, deniedAndStopped: '已拒絕，Codex 已停下這一輪', over: '已處理或已失效',
     question: 'Codex 想問你', form: (name: string) => `${name} 需要你填寫`, waits: '等你回答後才會繼續', waitsFor: (time: string) => `等你回答，${time} 後自動繼續`,
-    goesOn: 'Codex 在繼續工作，可以隨時回答', startsTurn: '這一輪已經結束，送出回答會開始新的一輪', answerAndStart: '回答並開始新一輪', unanswered: '沒有回答，Codex 已繼續',
+    goesOn: 'Codex 在繼續工作，可以隨時回答', startsTurn: '這一輪已經結束，送出回答會開始新的一輪', answerAndStart: '回答並開始新一輪', turnBegan: 'Codex 剛剛開始了新的一輪，回答沒有送出。要在這一輪裡回答，請再次提交。', unanswered: '沒有回答，Codex 已繼續',
     readOnly: '僅供查看。如果電腦上還在等回答，請到電腦上回答。',
     several: '可多選', optional: '可不填', secret: '輸入的內容不會顯示', ownAnswer: '寫下你的回答…', orOwnAnswer: '或者寫下你的回答…',
     answer: '回答', unsent: '你寫的內容沒有送出', secretGiven: '已填寫，內容不顯示', skip: '跳過，不回答',

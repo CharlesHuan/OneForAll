@@ -250,7 +250,7 @@ describe('questions', () => {
     card.inputs[0]!.onChangeText('Nowhere')
     card = draw(asked)
     card.tap(labels.answerAndStart)
-    expect(answerCodex.mock.calls).toEqual([[SESSION, 'handle', { answers: [{ id: 'where', selected: [], custom: 'Nowhere' }] }]])
+    expect(answerCodex.mock.calls).toEqual([[SESSION, 'handle', { answers: [{ id: 'where', selected: [], custom: 'Nowhere' }], newTurn: true }]])
     // CodeX was stopped instead. What was written is still there to be copied.
     card = draw({ questions: [where] }, 'unavailable')
     expect(card.lines).toEqual([labels.question, labels.readOnly, 'Target', 'Where to?', 'Staging', 'A copy', 'Production', labels.unsent, 'Nowhere'])

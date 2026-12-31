@@ -10,7 +10,11 @@ import type { AppState } from './store-state'
 
 const MAX_DRAFTS = 32
 
-export type CodexAnswer = { decision: CodexDecision } | { answers: readonly CodexQuestionAnswer[] }
+export type CodexAnswer = { decision: CodexDecision } | {
+  answers: readonly CodexQuestionAnswer[]
+  /** The button that the user has tapped says that this begins a new turn. Only the button can know that. */
+  newTurn?: true
+}
 
 interface Draft extends CodexQuestionAnswer {
   secret?: true
@@ -110,8 +114,10 @@ export const isAllowed = (decision: CodexDecision): boolean => decision === 'acc
 
 /**
  * Answers the request that the user sees. A button can still be tapped while another chat opens, or before the PC has
- * said again what waits: then nothing is sent, and the card can be answered when the user is back. The chat is sent
- * along, and the PC takes the answer only if the request belongs there. If it could not be sent, the card and the draft stay.
+ * said again what waits: then nothing is sent, and the card can be answered when the user is back. The same is true if
+ * the turn has ended, or another one has begun, since the button was drawn: the answer would do something else than the
+ * button says. The chat is sent along, and the PC takes the answer only if the request belongs there. If it could not be
+ * sent, the card and the draft stay.
  */
 export function createCodexAnswerActions({ get, set, runtime }: SessionAccess): Pick<AppState, 'answerCodex'> {
   return {
@@ -126,6 +132,12 @@ export function createCodexAnswerActions({ get, set, runtime }: SessionAccess): 
       }
       const request = waiting()
       if (request === undefined) { set({ error: strings.errors.CODEX_APPROVAL_NOT_FOUND }); return }
+      // This only compares. What the user has not agreed to is never added here.
+      const startsTurn = request.kind === 'question' && request.asked?.startsTurn === true
+      if ('answers' in answer && (answer.newTurn === true) !== startsTurn) {
+        set({ error: startsTurn ? strings.errors.CODEX_TURN_ENDED : strings.codexAsks.turnBegan })
+        return
+      }
       const settle = (result: Pick<ApprovalActivity, 'outcome' | 'decision'>) => set(({ messages }) => {
         const rows = messages[sessionId]
         return rows === undefined ? {} : {
@@ -135,10 +147,9 @@ export function createCodexAnswerActions({ get, set, runtime }: SessionAccess): 
       set({ error: undefined })
       useCodexAnswers.setState(({ sending }) => ({ sending: { ...sending, [requestHandle]: 'decision' in answer ? answer.decision : 'answers' } }))
       try {
+        // If the turn ends only now, the PC does not take the answer, and the user can decide again.
         await runtime.connection.requireCodex().answer({
           requestHandle, ...answer, ...(supportsCodexInteractions(runtime.connection) ? { threadId: sessionId.slice('codex:'.length) } : {}),
-          // The card says so. If the turn ends only now, the PC does not take the answer, and the user can decide again.
-          ...(request.kind === 'question' && request.asked?.startsTurn ? { newTurn: true } : {}),
         })
         const isRefused = 'decision' in answer && !isAllowed(answer.decision)
         // The PC may have said before that the request is over, but not who has answered it.

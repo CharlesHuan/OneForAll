@@ -155,7 +155,7 @@ export function CodexQuestionCard({ item, asked }: { item: QuestionActivity; ask
         </View>
       })}
       {requestHandle !== undefined && <View style={styles.permissionActions}>
-        <Button label={startsTurn ? labels.answerAndStart : strings.chat.submitAnswer} variant="inverse" onPress={() => { if (ready !== undefined) send({ answers: ready }) }}
+        <Button label={startsTurn ? labels.answerAndStart : strings.chat.submitAnswer} variant="inverse" onPress={() => { if (ready !== undefined) send({ answers: ready, ...(startsTurn ? { newTurn: startsTurn } : {}) }) }}
           loading={sending === 'answers'} disabled={ready === undefined || sending !== undefined || !isReady} />
         {blocking && <Button label={labels.skip} variant="secondary" onPress={() => send({ decision: 'decline' })}
           loading={sending === 'decline'} disabled={sending !== undefined || !isReady} />}

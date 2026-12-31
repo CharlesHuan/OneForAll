@@ -1208,7 +1208,7 @@ const zhCN = {
     onlyOnComputer: '这个请求只能在电脑上允许。',
     allowed: { once: '已允许这一次', turn: '已允许，到本轮结束', conversation: '已允许，到对话结束' }, deniedAndStopped: '已拒绝，Codex 已停下这一轮', over: '已处理或已失效',
     question: 'Codex 想问你', form: (name: string) => `${name} 需要你填写`, waits: '等你回答后才会继续', waitsFor: (time: string) => `等你回答，${time} 后自动继续`,
-    goesOn: 'Codex 在继续工作，可以随时回答', startsTurn: '这一轮已经结束，发送回答会开始新的一轮', answerAndStart: '回答并开始新一轮', unanswered: '没有回答，Codex 已继续',
+    goesOn: 'Codex 在继续工作，可以随时回答', startsTurn: '这一轮已经结束，发送回答会开始新的一轮', answerAndStart: '回答并开始新一轮', turnBegan: 'Codex 刚刚开始了新的一轮，回答没有发出。要在这一轮里回答，请再次提交。', unanswered: '没有回答，Codex 已继续',
     readOnly: '仅供查看。如果电脑上还在等回答，请到电脑上回答。',
     several: '可多选', optional: '可不填', secret: '输入的内容不会显示', ownAnswer: '写下你的回答…', orOwnAnswer: '或者写下你的回答…',
     answer: '回答', unsent: '你写的内容没有发出', secretGiven: '已填写，内容不显示', skip: '跳过，不回答',

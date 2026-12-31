@@ -1200,7 +1200,7 @@ const frFR = {
     onlyOnComputer: 'Cette demande ne peut être autorisée que sur l’ordinateur.',
     allowed: { once: 'Autorisé une fois', turn: 'Autorisé pour ce tour', conversation: 'Autorisé pour cette conversation' }, deniedAndStopped: 'Refusé, Codex a arrêté son tour', over: 'Déjà traité ou expiré',
     question: 'Codex a une question', form: (name: string) => `${name} attend votre saisie`, waits: 'Codex attend votre réponse', waitsFor: (time: string) => `Codex attend votre réponse et continuera seul dans ${time}`,
-    goesOn: 'Codex continue à travailler. Répondez quand vous voulez.', startsTurn: 'Ce tour est terminé. Votre réponse en lancera un nouveau.', answerAndStart: 'Répondre et lancer un nouveau tour', unanswered: 'Sans réponse, Codex a continué',
+    goesOn: 'Codex continue à travailler. Répondez quand vous voulez.', startsTurn: 'Ce tour est terminé. Votre réponse en lancera un nouveau.', answerAndStart: 'Répondre et lancer un nouveau tour', turnBegan: 'Un nouveau tour vient de commencer et votre réponse n’a pas été envoyée. Pour répondre dans ce tour, envoyez-la de nouveau.', unanswered: 'Sans réponse, Codex a continué',
     readOnly: 'Lecture seule. Si l’ordinateur attend encore une réponse, donnez-la là-bas.',
     several: 'Plusieurs choix possibles', optional: 'Facultatif', secret: 'Votre saisie reste masquée', ownAnswer: 'Écrivez votre réponse…', orOwnAnswer: 'Ou écrivez votre propre réponse…',
     answer: 'Réponse', unsent: 'Ce que vous avez écrit n’a pas été envoyé', secretGiven: 'Renseigné, non affiché', skip: 'Passer sans répondre',

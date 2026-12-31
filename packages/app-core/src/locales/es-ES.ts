@@ -1200,7 +1200,7 @@ const esES = {
     onlyOnComputer: 'Esto solo se puede permitir en la computadora.',
     allowed: { once: 'Permitido una vez', turn: 'Permitido en este turno', conversation: 'Permitido en esta conversación' }, deniedAndStopped: 'Denegado, Codex detuvo su turno', over: 'Ya tramitado o caducado',
     question: 'Codex tiene una pregunta', form: (name: string) => `${name} necesita tus datos`, waits: 'Codex espera tu respuesta', waitsFor: (time: string) => `Codex espera tu respuesta y seguirá solo en ${time}`,
-    goesOn: 'Codex sigue trabajando. Responde cuando quieras.', startsTurn: 'Este turno ha terminado. Tu respuesta iniciará uno nuevo.', answerAndStart: 'Responder e iniciar un turno nuevo', unanswered: 'Sin respuesta, Codex continuó',
+    goesOn: 'Codex sigue trabajando. Responde cuando quieras.', startsTurn: 'Este turno ha terminado. Tu respuesta iniciará uno nuevo.', answerAndStart: 'Responder e iniciar un turno nuevo', turnBegan: 'Acaba de empezar un turno nuevo y tu respuesta no se envió. Para responder en él, envíala otra vez.', unanswered: 'Sin respuesta, Codex continuó',
     readOnly: 'Solo lectura. Si la computadora aún espera una respuesta, respóndela allí.',
     several: 'Puedes elegir varias', optional: 'Opcional', secret: 'Lo que escribas no se muestra', ownAnswer: 'Escribe tu respuesta…', orOwnAnswer: 'O escribe tu propia respuesta…',
     answer: 'Respuesta', unsent: 'Lo que escribiste no se envió', secretGiven: 'Rellenado, no se muestra', skip: 'Omitir sin responder',

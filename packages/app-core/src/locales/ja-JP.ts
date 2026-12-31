@@ -1200,7 +1200,7 @@ const jaJP = {
     onlyOnComputer: 'この要求はパソコンでのみ許可できます。',
     allowed: { once: '今回だけ許可しました', turn: 'このターンの間許可しました', conversation: 'この会話の間許可しました' }, deniedAndStopped: '拒否し、Codex はターンを止めました', over: '処理済みか期限切れです',
     question: 'Codex からの質問', form: (name: string) => `${name} が入力を求めています`, waits: 'Codex は回答を待っています', waitsFor: (time: string) => `Codex は回答を待っています。${time} 後に自動で続行します`,
-    goesOn: 'Codex は作業を続けています。いつでも回答できます。', startsTurn: 'このターンは終了しました。回答すると新しいターンが始まります。', answerAndStart: '回答して新しいターンを開始', unanswered: '回答せずに Codex は続行しました',
+    goesOn: 'Codex は作業を続けています。いつでも回答できます。', startsTurn: 'このターンは終了しました。回答すると新しいターンが始まります。', answerAndStart: '回答して新しいターンを開始', turnBegan: '新しいターンが始まったため、回答は送信されませんでした。このターンで回答するには、もう一度送信してください。', unanswered: '回答せずに Codex は続行しました',
     readOnly: '閲覧のみです。パソコンがまだ回答を待っている場合は、パソコンで回答してください。',
     several: '複数選択できます', optional: '任意', secret: '入力内容は表示されません', ownAnswer: '回答を入力…', orOwnAnswer: 'または自分の回答を入力…',
     answer: '回答', unsent: '入力した内容は送信されていません', secretGiven: '入力済み（表示されません）', skip: '回答せずにスキップ',

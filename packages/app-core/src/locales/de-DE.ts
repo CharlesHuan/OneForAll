@@ -1200,7 +1200,7 @@ const deDE = {
     onlyOnComputer: 'Das kann nur am Computer erlaubt werden.',
     allowed: { once: 'Einmal erlaubt', turn: 'Für diesen Durchgang erlaubt', conversation: 'Für diese Unterhaltung erlaubt' }, deniedAndStopped: 'Abgelehnt, Codex hat den Durchgang beendet', over: 'Bereits bearbeitet oder abgelaufen',
     question: 'Codex hat eine Frage', form: (name: string) => `${name} braucht deine Eingabe`, waits: 'Codex wartet auf deine Antwort', waitsFor: (time: string) => `Codex wartet auf deine Antwort und macht in ${time} von selbst weiter`,
-    goesOn: 'Codex arbeitet weiter. Du kannst jederzeit antworten.', startsTurn: 'Diese Runde ist beendet. Deine Antwort startet eine neue.', answerAndStart: 'Antworten und neue Runde starten', unanswered: 'Nicht beantwortet, Codex hat weitergemacht',
+    goesOn: 'Codex arbeitet weiter. Du kannst jederzeit antworten.', startsTurn: 'Diese Runde ist beendet. Deine Antwort startet eine neue.', answerAndStart: 'Antworten und neue Runde starten', turnBegan: 'Gerade hat eine neue Runde begonnen, deine Antwort wurde nicht gesendet. Schick sie noch einmal ab, um in dieser Runde zu antworten.', unanswered: 'Nicht beantwortet, Codex hat weitergemacht',
     readOnly: 'Nur zum Ansehen. Falls der Computer noch auf eine Antwort wartet, antworte dort.',
     several: 'Mehrere möglich', optional: 'Freiwillig', secret: 'Deine Eingabe bleibt verborgen', ownAnswer: 'Schreib deine Antwort…', orOwnAnswer: 'Oder schreib eine eigene Antwort…',
     answer: 'Antwort', unsent: 'Das hast du geschrieben, aber nicht gesendet', secretGiven: 'Ausgefüllt, wird nicht angezeigt', skip: 'Ohne Antwort überspringen',
