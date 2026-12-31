@@ -238,6 +238,41 @@ static class ChatSnapshotTests
                 new UTF8Encoding(false));
             var split = ChatSyncEngine.ParseForSync(item, true);
             Check(split.Messages.Count == 1 && ((string)split.Messages[0]["content"]).EndsWith("中🌐"));
+            // U+FFFE and U+FFFF are valid in JSON, but the framework's forward-only reader refuses them.
+            string wide = new string('x', 300000) + "\uFFFE\uFFFF";
+            File.WriteAllText(path, small + "\n{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"output\":\""
+                + wide + "\"}}\n" + start + wide + "\"}}\n" + end, new UTF8Encoding(false));
+            foreach (bool complete in new[] { true, false })
+            {
+                var kept = ChatSyncEngine.ParseForSync(item, complete);
+                Check(kept.Messages.Count == 3 && (string)kept.Messages[1]["content"] == wide);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    // One record above the limit ends a complete upload. A summary still covers the other messages.
+    static void OversizedRecord()
+    {
+        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString("N") + ".jsonl");
+        var item = new LocalChatItem { Source = "codex", ChatId = "oversized", FilePath = path };
+        Func<string, string> message = text => "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"" + text + "\"}}";
+        try
+        {
+            foreach (string last in new[] { "\n" + message("最后一条"), "" })
+            {
+                using (var writer = new StreamWriter(path, false, new UTF8Encoding(false)))
+                {
+                    writer.Write(message("首条") + "\n{\"type\":\"compacted\",\"text\":\"");
+                    string block = new string('a', 1024 * 1024);
+                    for (int i = 0; i < 64; i++) writer.Write(block);
+                    writer.Write("\"}" + last);
+                }
+                Reject<InvalidDataException>(() => ChatSyncEngine.ParseForSync(item, true));
+                var summary = ChatSyncEngine.ParseForSync(item);
+                Check((string)summary.Messages[0]["content"] == "首条" && summary.Messages.Count == (last == "" ? 1 : 2));
+                Check(last == "" || (string)summary.Messages[1]["content"] == "最后一条");
+            }
         }
         finally { File.Delete(path); }
     }
@@ -628,6 +663,7 @@ static class ChatSnapshotTests
         Limits();
         ParseErrors();
         LargeCodexRecords();
+        OversizedRecord();
         CompressedRecords();
         SkipRules();
         Handoff();

@@ -1170,10 +1170,12 @@ namespace EvaHubConnect
 
         // Each segment is borrowed only until the next MoveNext. Keep a single reusable
         // buffer for records split across chunks, including split UTF-8 sequences.
-        private static IEnumerable<ArraySegment<byte>> Records(string path, Func<bool> cancelled)
+        // A record above the limit ends a complete upload; a summary passes over it unbuffered.
+        private static IEnumerable<ArraySegment<byte>> Records(string path, bool requireComplete, Func<bool> cancelled)
         {
             using (var pending = new MemoryStream())
             {
+                bool tooLarge = false;
                 foreach (var chunk in ZstdNative.ReadChunks(path, cancelled))
                 {
                     CheckCancelled(cancelled);
@@ -1182,8 +1184,14 @@ namespace EvaHubConnect
                     {
                         if (chunk.Array[i] != '\n' && chunk.Array[i] != '\r') continue;
                         int size = i - start;
-                        if (pending.Length + size > MaxRecordBytes) throw RecordTooLarge();
-                        if (pending.Length != 0)
+                        tooLarge |= pending.Length + size > MaxRecordBytes;
+                        if (tooLarge)
+                        {
+                            if (requireComplete) throw RecordTooLarge();
+                            pending.SetLength(0);
+                            tooLarge = false;
+                        }
+                        else if (pending.Length != 0)
                         {
                             pending.Write(chunk.Array, start, size);
                             yield return new ArraySegment<byte>(pending.GetBuffer(), 0, (int)pending.Length);
@@ -1192,8 +1200,10 @@ namespace EvaHubConnect
                         else if (size != 0) yield return new ArraySegment<byte>(chunk.Array, start, size);
                         start = i + 1;
                     }
-                    if (pending.Length + (end - start) > MaxRecordBytes) throw RecordTooLarge();
-                    if (start < end) pending.Write(chunk.Array, start, end - start);
+                    tooLarge |= pending.Length + (end - start) > MaxRecordBytes;
+                    if (tooLarge && requireComplete) throw RecordTooLarge();
+                    if (tooLarge) pending.SetLength(0);
+                    else if (start < end) pending.Write(chunk.Array, start, end - start);
                 }
                 if (pending.Length != 0)
                     yield return new ArraySegment<byte>(pending.GetBuffer(), 0, (int)pending.Length);
@@ -1249,6 +1259,18 @@ namespace EvaHubConnect
             }
         }
 
+        // U+FFFE and U+FFFF are valid JSON text, for example in the output of a tool, but the
+        // forward-only reader refuses them. Show it U+FFDE and U+FFDF while it walks the record.
+        private static bool IsLargeChatEvent(byte[] bytes, int offset, int count)
+        {
+            var shown = new List<int>();
+            for (int i = offset + 2; i < offset + count; i++)
+                if ((bytes[i] | 1) == 0xbf && bytes[i - 1] == 0xbf && bytes[i - 2] == 0xef) shown.Add(i);
+            foreach (int i in shown) bytes[i] ^= 0x20;
+            try { return IsChatEvent(bytes, offset, count); }
+            finally { foreach (int i in shown) bytes[i] ^= 0x20; }
+        }
+
         public static ParsedChat ParseForSync(LocalChatItem item, bool requireComplete = false, Func<bool> isCancelled = null)
         {
             CheckCancelled(isCancelled);
@@ -1269,7 +1291,7 @@ namespace EvaHubConnect
             // Applies only to one local row. Network limits are unchanged.
             ser.MaxJsonLength = MaxRecordBytes;
             bool first = true;
-            foreach (var row in Records(item.FilePath, isCancelled))
+            foreach (var row in Records(item.FilePath, requireComplete, isCancelled))
             {
                 CheckCancelled(isCancelled);
                 int offset = row.Offset, size = row.Count;
@@ -1283,7 +1305,7 @@ namespace EvaHubConnect
                 Dictionary<string, object> obj = null;
                 try
                 {
-                    if (item.Source == "codex" && size > 256 * 1024 && !IsChatEvent(row.Array, offset, size))
+                    if (item.Source == "codex" && size > 256 * 1024 && !IsLargeChatEvent(row.Array, offset, size))
                         continue;
                     string t = StrictUtf8.GetString(row.Array, offset, size).Trim();
                     if (t.Length == 0) continue;
