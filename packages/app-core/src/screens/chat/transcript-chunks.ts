@@ -1,4 +1,4 @@
-import type { ChatSection } from '../../state/message-helpers'
+import { isAsyncQuestion, type ChatSection } from '../../state/message-helpers'
 import { hasVisibleMessageText } from '../../state/event-reducer'
 import type { ChatItem, ChatMessage } from '../../types'
 import { heartbeatMessageBody } from '../../ui/heartbeat-message'
@@ -120,7 +120,7 @@ function isActiveItem(item: ChatItem): boolean {
   if (item.turnEnd !== undefined) return false
   if (item.kind === 'message') return item.streaming === true
   if (item.kind === 'tool') return item.state === 'running'
-  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined
+  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined && !isAsyncQuestion(item)
   return false
 }
 

@@ -335,9 +335,10 @@ function buttonLook(colors: ThemeColors): Record<'primary' | 'secondary' | 'tint
   }
 }
 
-export function Button({ label, onPress, icon: Icon, variant = 'primary', loading = false, disabled = false }: {
+export function Button({ label, onPress, onPressIn, icon: Icon, variant = 'primary', loading = false, disabled = false }: {
   label: string
   onPress: () => void
+  onPressIn?: () => void
   icon?: PixelIcon
   variant?: 'primary' | 'secondary' | 'tinted' | 'danger' | 'quiet' | 'inverse'
   loading?: boolean
@@ -354,6 +355,7 @@ export function Button({ label, onPress, icon: Icon, variant = 'primary', loadin
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       disabled={isDisabled}
       onPress={onPress}
+      onPressIn={onPressIn}
       style={[styles.button, isDisabled && styles.disabled]}
     >
       {({ pressed }) => (

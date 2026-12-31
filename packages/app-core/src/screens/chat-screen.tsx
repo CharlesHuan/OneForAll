@@ -94,6 +94,7 @@ import {
   ChatImages,
   ChatItemView,
   ChatProcessGroup,
+  CodexRequestDock,
   isActiveChatItem,
   MarkdownChunkRow,
   QueueDock,
@@ -890,7 +891,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }, [connection.phase, session?.sessionId, session?.backend, hasAgentPresets, isOpeningAcpSession, loadAgentPresets])
   const [composerExpanded, setComposerExpanded] = useState(false)
   const [reconnectingSession, setReconnectingSession] = useState(false)
-  const { visibleMessages, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState } = useChatTranscript({ session, sessions, messages, hostId })
+  const { codexRequests, visibleMessages, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState } = useChatTranscript({ session, sessions, messages, hostId })
   const searchActive = searchOpen && !trajectory
   const panelOpen = composerExpanded || plusMenuOpen || modelPickerOpen || speedPickerOpen || modePickerOpen || permissionPickerOpen
     || headerPopoverView !== null || toolPickerOpen || toolsMode !== undefined || previewFilePath !== undefined || trajectory || mentionType !== null
@@ -2087,6 +2088,9 @@ const ChatConversationPane = memo(function ChatConversationPane({
             />
           )}
           {features.writable && queueItems.length > 0 && <QueueDock items={queueItems} />}
+          {session.backend === 'codex' && <CodexRequestDock key={'requests:' + memoryKey} pending={codexRequests}
+            ready={connected && codexReadySessionId === session.sessionId} suspended={panelOpen}
+            onApproval={respondApproval} onQuestion={respondQuestion} />}
           {!acpReadOnly && (session.backend === 'codex' || isAcpManagedBackend(session.backend)) &&
             <PendingPromptBar key={memoryKey} scope={memoryScope} sessionId={session.sessionId} draft={draft}
               setDraft={value => { applyDraft(value); resetSelection() }} submit={() => void submit()}

@@ -159,6 +159,22 @@ describe('chat-search pure index & highlight helpers', () => {
     expect(index.countBySectionKey.get(display[0]!.key)).toBe(1)
   })
 
+  it('finds a question of CodeX once, and never folded into the work of its turn', () => {
+    const items: ChatItem[] = [
+      makeMessage({ id: 'a-1', role: 'assistant', text: 'One alphaKey', turn: 'turn-1' }),
+      {
+        kind: 'question', id: 'q-1', sessionId: 'sess-1', createdAt: 1_000, turn: 'turn-1', questions: [], outcome: 'answered',
+        asked: { questions: [{ id: '0', question: 'Which alphaKey?', options: [{ label: 'The old alphaKey' }] }], answers: [{ id: '0', text: 'No alphaKey' }] },
+      },
+      makeMessage({ id: 'a-2', role: 'assistant', text: 'Two alphaKey', turn: 'turn-1' }),
+    ]
+    const display = chunkTranscriptSections(chatSections(items), { liveTurnKeys: new Set(), isSessionRunning: false, parseBlocks: parseTree, extractFiles: () => [] })
+    expect(display.map(({ kind }) => kind)).toEqual(['process', 'item', 'process'])
+    expect(buildChatSearchIndex(display, 'alphaKey', parseTree).matches.map(({ sectionIndex }) => sectionIndex)).toEqual([0, 1, 2])
+    expect(buildChatSearchIndex(display, 'old alphaKey', parseTree).matches).toHaveLength(1)
+    expect(buildChatSearchIndex(display, 'betaKey', parseTree).matches).toEqual([])
+  })
+
   it('matches code blocks, inline code, tables, callouts, and strips handoff context on user messages', () => {
     const handoffPayload = [
       '<!-- dsh-handoff:v1 {"version":1,"sourceBackend":"claude","targetBackend":"codex","sourceSessionId":"src-1","preset":"review","turnsCount":2,"filesCount":1,"omittedTurns":0,"createdAt":1000} -->',

@@ -9,6 +9,7 @@ import {
   VIRTUAL_HISTORY_MAX_MESSAGES,
   type VirtualHistoryTurnWindow,
 } from '../virtual-history-pagination.js'
+import { BLOCKING_QUESTIONS, readableReplies, repliesIn } from './asked-questions.js'
 import { contentBlocks, imageContentDigest, toolOutputImageBlocks } from './codex-image-codec.js'
 import { redactDiagnosticText } from '../session-upstream-failure.js'
 import type { CodexModelSelection } from './virtual-catalog.js'
@@ -68,11 +69,15 @@ export interface ProjectedNativeEvent {
   view?: ToolEventView
 }
 
-/** The items of a turn in their order, each with the tool pictures that are shown with it. */
+/**
+ * The items of a turn in their order, each with the tool pictures that are shown with it. An answer to a question never
+ * counts as the opener: the message that has begun the turn may only not have been reported yet.
+ */
 export function codexTurnItems(value: unknown): Array<{ item: JsonRecord; images: JsonRecord[]; opener: boolean }> {
   const items = coalesceCodexSubAgentActivities(array(value))
   const toolImages = items.flatMap(toolOutputImageBlocks)
-  const opener = items.findIndex(item => item.type === 'userMessage')
+  const first = items.findIndex(item => item.type === 'userMessage')
+  const opener = first >= 0 && repliesIn(items[first]!) === undefined ? first : -1
   const imageOwner = items.findLastIndex(item => item.type === 'agentMessage')
   return items.map((item, index) => ({ item, images: index === imageOwner ? toolImages : [], opener: index === opener }))
 }
@@ -342,16 +347,17 @@ export function itemEvents(
         model: itemModel.model,
         ...(itemModel.reasoningEffort === undefined ? {} : { reasoningEffort: itemModel.reasoningEffort }),
       }
+  const replies = repliesIn(item)
   if (type === 'userMessage') return [{
     type: 'user/message',
     data: {
       id,
       role: 'user',
-      content: messageContent(item, `${sessionId}:${id}`, text),
+      content: replies === undefined ? messageContent(item, `${sessionId}:${id}`, text) : [{ type: 'text', text: readableReplies(replies) }],
       source: requestId === undefined || requestId === '' ? { kind: 'user' } : { kind: 'user', rpcId: requestId },
     },
   }]
-  if (type === 'agentMessage' || type === 'reasoning' || type === 'plan') return [{
+  if (type === 'agentMessage' || type === 'reasoning' || type === 'plan' || type === BLOCKING_QUESTIONS) return [{
     type: 'assistant/message',
     data: {
       turn,

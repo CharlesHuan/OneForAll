@@ -5,68 +5,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { CodexAppServerError } from '../src/codex/app-server.ts'
+import { reduceLiveTurn } from '../src/codex/live-turn.ts'
 import { PromptReceipts } from '../src/prompt-receipts.ts'
-import {
-  applyCodexTimelineUpdate, codexTimelineCursor, createCodexTimelineJoiner, prependCodexTimelinePage,
-} from '../src/vendor/protocol/index.ts'
-import { codexFixture, image, png, text, THREAD } from './codex-fixture.mjs'
-
-/** A phone that keeps exactly what the PC sends, as the app does. */
-function timelinePhone(codex, connectionId = 'first', peerDeviceId = 'phone') {
-  const { peer, events, frames } = codex.connect(connectionId, peerDeviceId)
-  let join = createCodexTimelineJoiner()
-  let taken = 0
-  let streams = 0
-  const phone = {
-    peer, events, view: undefined, updates: [], other: [],
-    /** Takes what has arrived. An update that does not continue the view would need another snapshot. */
-    async take() {
-      await codex.settled()
-      const arrived = frames().slice(taken)
-      taken += arrived.length
-      for (const frame of arrived) {
-        if (frame.method !== 'dsh/timeline') { phone.other.push(frame); continue }
-        const update = join(frame.params)
-        if (update === undefined) continue
-        phone.updates.push(update)
-        phone.view = applyCodexTimelineUpdate(phone.view, update)
-        assert.ok(phone.view, `update does not fit: ${JSON.stringify(update).slice(0, 400)}`)
-      }
-      return phone.view
-    },
-    /** What had not been taken from the last stream is lost with it. */
-    async open(cursor = phone.view && codexTimelineCursor(phone.view)) {
-      taken = frames().length
-      join = createCodexTimelineJoiner()
-      const opened = await peer.openStream({ streamId: `stream-${++streams}`, threadId: THREAD, timeline: cursor ?? {} })
-      assert.equal(opened.timeline, true)
-      return phone.take()
-    },
-    close: () => peer.closeStream({ streamId: `stream-${streams}` }),
-    async older() {
-      const { epoch, turnId, at } = codexTimelineCursor(phone.view)
-      let page
-      try {
-        page = await peer.call({ method: 'dsh/timeline', params: { threadId: THREAD, before: { epoch, turnId, at } } })
-      } catch (error) {
-        // The order has changed. The new one arrives through the stream.
-        if (error.code !== 'REQUEST_CONFLICT') throw error
-        await phone.take()
-        assert.notEqual(phone.view.epoch, epoch)
-        return
-      }
-      assert.ok(JSON.stringify(page).length < 600 * 1024)
-      phone.view = prependCodexTimelinePage(phone.view, page)
-      assert.ok(phone.view)
-    },
-    async all() {
-      while (phone.view.hasMore) await phone.older()
-      return phone.view
-    },
-    call: (method, params) => peer.call({ method, params: { threadId: THREAD, ...params } }),
-  }
-  return phone
-}
+import { applyCodexTimelineUpdate, codexTimelineCursor, prependCodexTimelinePage } from '../src/vendor/protocol/index.ts'
+import { codexFixture, image, png, text, THREAD, timelinePhone } from './codex-fixture.mjs'
 
 const words = ({ event }) => (event.data.content ?? event.data.message.content).filter(block => block.type === 'text').map(block => block.text).join('')
 /** What a user reads, from top to bottom. */
@@ -144,6 +86,22 @@ test('twenty rounds of pictures and texts are forty messages, page by page', asy
   await again.all()
   assert.deepEqual(spoken(again.view), expected)
   assert.equal(new Set(ids(again.view)).size, ids(again.view).length)
+})
+
+test('a completed turn orders missing messages by id while preserving live-only steps', () => {
+  const item = (id, type, text) => ({ id, type, text })
+  const prompt = item('1', 'userMessage', 'Again')
+  const text = item('2', 'agentMessage', 'First')
+  const next = item('3', 'userMessage', 'Again')
+  const final = item('4', 'agentMessage', 'Second')
+  const plan = item('plan', 'turnPlan', 'Write')
+  const live = { id: 't', running: true, turn: {}, items: [{ ...text, createdAt: 1234 }, plan, final] }
+  const end = items => reduceLiveTurn(live, 'turn/completed', { turn: { id: 't', items } }, 9876).items
+  const rows = end([prompt, text, next, final])
+  assert.deepEqual(rows.map(i => i.id), ['1', '2', 'plan', '3', '4'])
+  assert.equal(rows[1].createdAt, 1234)
+  assert.deepEqual(end([]), live.items)
+  assert.deepEqual(end([final]).map(i => i.id), ['2', 'plan', '4'])
 })
 
 test('an answer arrives as added text, and a gap costs only what was missed', async t => {

@@ -638,9 +638,7 @@ export function createPromptActions(access: SessionAccess): Pick<AppState,
           throw new Error(zhCN.runtime.openSessionFirst)
         }
         const session = get().sessions.find(value => value.sessionId === item.sessionId) ?? get().selectedSession
-        if (session?.backend === 'codex') {
-          await runtime.connection.requireCodex().respond(item.approvalId, outcome === 'allowed-once' ? 'accept' : 'decline')
-        } else if (isAcpManagedBackend(session?.backend)) {
+        if (isAcpManagedBackend(session?.backend)) {
           const acpClient = acpClientForBackend(runtime.connection, session.backend)
           await acpClient.respond(
             item.approvalId,

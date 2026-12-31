@@ -49,8 +49,10 @@ export function reduceLiveTurn(before: LiveTurn, method: string, reported: JsonR
       const { items, ...turn } = record(params.turn)
       const time = running ? 'startedAt' : 'completedAt'
       // CodeX repeats the items of a finished turn, or leaves them out. A stored turn is read again instead.
+      const reported = array(items).filter(isRecord)
       const repeated = live.storedIds !== undefined ? live.items
-        : array(items).filter(isRecord).reduce((next, item) => withItem(next, item, running, receivedAt), live.items)
+        : running ? reported.reduce((next, item) => withItem(next, item, true, receivedAt), live.items)
+          : completedItems(live.items, reported, receivedAt)
       return {
         ...live, running, ...(running ? { begun: true } : {}),
         turn: { ...live.turn, ...turn, [time]: turn[time] ?? receivedAt },
@@ -120,8 +122,33 @@ function continues(stored: LiveItem, item: JsonRecord, started: boolean, begun: 
 
 const callOf = ({ command, server, tool, arguments: values, query, path }: JsonRecord): string => JSON.stringify([command, server, tool, values, query, path])
 
+/**
+ * A turn can close with items we did not get live. Follow the order Codex
+ * reports, keeping live-only entries (e.g. a plan) beside their last known
+ * neighbour. Matching by id keeps repeated messages with identical text.
+ */
+function completedItems(live: readonly LiveItem[], reported: JsonRecord[], receivedAt: number): readonly LiveItem[] {
+  if (!reported.length) return live
+  const final = new Map(reported.map(item => [item.id, item]))
+  const extra = new Map<unknown, LiveItem[]>()
+  const rows: LiveItem[] = []
+  let tail = rows
+  for (const previous of live) {
+    const item = final.get(previous.id)
+    if (!item) { tail.push(previous); continue }
+    final.set(previous.id, { ...item, createdAt: item.createdAt ?? previous.createdAt })
+    tail = []
+    extra.set(previous.id, tail)
+  }
+  for (const item of final.values()) {
+    rows.push({ ...item, createdAt: item.createdAt ?? receivedAt })
+    for (const previous of extra.get(item.id) ?? []) rows.push(previous)
+  }
+  return rows
+}
+
 /** Replaces the item with this id at its place, or adds it. Every item keeps the time at which it began. */
-function withItem(items: readonly LiveItem[], incoming: JsonRecord, open: boolean, startedAt: number): LiveItem[] {
+export function withItem(items: readonly LiveItem[], incoming: JsonRecord, open: boolean, startedAt: number): LiveItem[] {
   const index = items.findIndex(item => item.id === incoming.id)
   const known = items[index]
   const item: LiveItem = { ...incoming, createdAt: incoming.createdAt ?? known?.createdAt ?? startedAt }

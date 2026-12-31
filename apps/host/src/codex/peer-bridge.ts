@@ -26,6 +26,7 @@ import { RpcError } from '../safe-error.js'
 import { MAX_BUFFERED_CODEX_FRAMES, type CodexRemoteDomain } from './domain.js'
 import { codexTimelineCursorSchema } from './method-policy.js'
 import { createTransferSchemas, PeerTransferStore } from '../virtual-peer-transfer.js'
+import { needsInteractions } from './interactions.js'
 import { isTimelineCompanion, type CodexFrame, type CodexTimelineFollower } from './timeline-follower.js'
 
 export type PublishCodexFrame = (
@@ -37,6 +38,8 @@ interface OpenStream {
   threadId: string
   /** With a timeline the phone gets ordered updates in place of the turn and item notifications. */
   timeline: boolean
+  /** The phone can show everything that CodeX asks. Its questions are part of the timeline. */
+  interactions: boolean
   follower?: CodexTimelineFollower
 }
 
@@ -49,6 +52,7 @@ const streamOpenSchema = z.object({
   streamId: z.string().min(1).max(128),
   threadId: z.string().min(1).max(256),
   timeline: z.union([z.object({}).strict(), codexTimelineCursorSchema]).optional(),
+  interactions: z.literal(true).optional(),
 }).strict()
 const streamCloseSchema = z.object({ streamId: z.string().min(1).max(128) }).strict()
 const {
@@ -145,7 +149,13 @@ export class CodexPeerBridge {
         if (this.streams.size + this.openingStreams.size + this.pendingOpens.size >= MAX_ACTIVE_STREAMS) {
           throw new RpcError('RATE_LIMITED', 'Too many Codex streams are active for this connection.', undefined, true)
         }
-        const opening: OpeningStream = { threadId: params.threadId, timeline: params.timeline !== undefined, queue: [], truncated: false }
+        const opening: OpeningStream = {
+          threadId: params.threadId,
+          timeline: params.timeline !== undefined,
+          interactions: params.interactions === true && params.timeline !== undefined,
+          queue: [],
+          truncated: false,
+        }
         this.openingStreams.set(params.streamId, opening)
         /** Nobody takes what is sent to a stream that was closed meanwhile, or that opens too late. */
         const requireWanted = () => {
@@ -202,7 +212,8 @@ export class CodexPeerBridge {
           requireWanted()
           if (opening.truncated) replayTruncated = true
           this.openingStreams.delete(params.streamId)
-          this.streams.set(params.streamId, { threadId: params.threadId, timeline: opening.timeline, follower: opening.follower })
+          const { queue: _queue, truncated: _truncated, ...stream } = opening
+          this.streams.set(params.streamId, stream)
         } catch (error) {
           opening.follower?.close()
           if (this.openingStreams.get(params.streamId) === opening) {
@@ -290,6 +301,10 @@ export class CodexPeerBridge {
     return [...this.streams.values(), ...this.openingStreams.values()].some(stream => stream.threadId === threadId)
   }
 
+  showsInteractions(threadId: string): boolean {
+    return [...this.streams.values(), ...this.openingStreams.values()].some(stream => stream.threadId === threadId && stream.interactions)
+  }
+
   removeThreadSubscriptions(threadId: string): void {
     for (const streams of [this.streams, this.openingStreams]) {
       for (const [streamId, stream] of streams) {
@@ -307,7 +322,7 @@ export class CodexPeerBridge {
 
   async publishReplayFrame(streamId: string, frame: CodexFrame): Promise<void> {
     const opening = this.openingStreams.get(streamId)
-    if (opening?.timeline && !isTimelineCompanion(frame.method)) return
+    if (opening?.timeline && !isTimelineCompanion(frame.method) || !opening?.interactions && needsInteractions(frame)) return
     await (opening?.follower?.forward(frame) ?? this.publishFrame(streamId, frame))
   }
 
@@ -324,6 +339,7 @@ export class CodexPeerBridge {
   async publishInbound(threadId: string, frame: CodexFrame): Promise<void> {
     if (this.closed) return
     const receives = (stream: OpenStream) => stream.threadId === threadId && (!stream.timeline || isTimelineCompanion(frame.method))
+      && (stream.interactions || !needsInteractions(frame))
     for (const [streamId, opening] of this.openingStreams) {
       if (!receives(opening)) continue
       if (encodeMessage(createEvent('codex.app.frame', { streamId, frame })).byteLength > MAX_SECURE_MESSAGE_BYTES) {

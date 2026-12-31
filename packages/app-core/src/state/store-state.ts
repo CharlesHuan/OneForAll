@@ -1,6 +1,7 @@
 import { EMPTY_ROUTES, type RouteSettings } from '../services/server-route'
 import type { RouteConflict } from '../services/route-file'
 import type { AgentAcpFrameData } from '@dsh-remote/protocol'
+import type { CodexAnswer } from './codex-answers'
 import type { HandoffPacket } from '../lib/handoff-context'
 import type { AppLanguage, LanguagePreference } from '../locales/i18n'
 import type { AccountMembership, OAuthProviderInfo, OAuthQrPollResult, OAuthQrSession } from '../services/api'
@@ -228,6 +229,7 @@ export interface AppState {
   cancelCompaction(): Promise<boolean>
   respondApproval(itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string): Promise<void>
   respondQuestion(itemId: string, selected: Record<string, string[]>, custom?: Record<string, string>): Promise<void>
+  answerCodex(sessionId: string, requestHandle: string, answer: CodexAnswer): Promise<void>
   createSession(workspaceId?: string, backend?: AgentBackend): Promise<boolean>
   loadSessionHandoffItems(session: RemoteSession): Promise<ChatItem[]>
   handoffSession(params: HandoffSessionParams): Promise<HandoffSessionResult>

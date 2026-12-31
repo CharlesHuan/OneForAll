@@ -1,3 +1,4 @@
+import type { CodexAskedQuestions } from '@dsh-remote/protocol'
 import type { Token } from 'markdown-it'
 import { parseHandoffMessage } from '../../lib/handoff-context'
 import { hasVisibleMessageText } from '../../state/event-reducer'
@@ -361,6 +362,11 @@ export function countChatMessageMatches(
   return hasVisibleMessageText(item.text) ? countMarkdownNodesMatches(parseBlocks(item.text), query) : 0
 }
 
+/** The card is found as a whole. Its words are not marked. */
+const hasQuestionMatch = ({ message = '', questions, answers = [] }: CodexAskedQuestions, query: string): boolean =>
+  [message, ...questions.flatMap(({ question, options }) => [question, ...options.map(({ label }) => label)]), ...answers.map(({ text = '' }) => text)]
+    .some(text => countTextMatches(text, query) > 0)
+
 export function countDisplaySectionMatches(
   section: DisplayChatSection,
   query: string,
@@ -382,6 +388,7 @@ export function countDisplaySectionMatches(
     }
     return total
   }
+  if (section.item.kind === 'question' && section.item.asked !== undefined) return hasQuestionMatch(section.item.asked, query) ? 1 : 0
   if (section.item.kind !== 'message') return 0
   return countChatMessageMatches(section.item, query, parseBlocks)
 }

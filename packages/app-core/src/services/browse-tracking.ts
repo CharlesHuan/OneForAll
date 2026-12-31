@@ -3,6 +3,7 @@ import { strings } from '../locales/i18n'
 import { resolveSessionDisplayTitle } from '../screens/session-title'
 import { AppState, Platform } from 'react-native'
 import { deriveLegacyAttentionItems, isRequestClosed, useAttentionStore } from '../state/attention-store'
+import { isAsyncQuestion } from '../state/message-helpers'
 import { useAppStore } from '../state/store'
 import type { AgentBackend } from '../types'
 import { browseKey, browseScope, getHandoffOrigin, useBrowseMemory, updateBrowseEntry, saveBrowseCatalog, browsePreference, flushBrowseMemory } from './browse-memory'
@@ -18,7 +19,7 @@ function isItemWaitingInput(session: { backend?: AgentBackend }, item: any): boo
       || item.frameRpcId !== undefined
   }
   if (item.kind === 'question') {
-    return item.questionState !== 'continued'
+    return item.questionState !== 'continued' && !isAsyncQuestion(item)
   }
   return false
 }

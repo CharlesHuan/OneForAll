@@ -36,6 +36,9 @@ it.skipIf(!process.env.EVA_E2E_WORKSPACE)('opens a Codex thread, approves a turn
     const { sessions } = await codex.threads()
     expect(sessions).toMatchObject([{ cwd: workspace, title: 'Demo conversation' }])
     const threadId = sessions[0]!.nativeId
+    // Opening a chat first reads its summary over the ordinary (single-message) channel.
+    await expect(codex.request('thread/read', { threadId, includeTurns: false }))
+      .resolves.toMatchObject({ thread: { id: threadId, turns: [] } })
     expect(promptFeatures(connection, 'codex').fullAccess).toBe(false)
     const checkDenied = async (operation: Promise<unknown>) => {
       await expect(operation).rejects.toMatchObject({code: 'PERMISSION_DENIED', details: {reason: 'host-policy'}})

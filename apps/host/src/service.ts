@@ -1,4 +1,4 @@
-import { ACP_SESSION_TOOLS_CAPABILITY, CODEX_THREAD_WRITER_STATUS_CAPABILITY, CODEX_TIMELINE_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY } from '@dsh-remote/protocol'
+import { ACP_SESSION_TOOLS_CAPABILITY, CODEX_INTERACTIONS_CAPABILITY, CODEX_THREAD_WRITER_STATUS_CAPABILITY, CODEX_TIMELINE_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY } from '@dsh-remote/protocol'
 import { HostAttentionTracker } from './attention-tracker.js'
 import { DetachedApprovalBudget } from './detached-approval-budget.js'
 import { LanUploadHost } from './lan-upload.js'
@@ -193,7 +193,7 @@ export class HostBackends {
     if (this.receipts) capabilities.push('ofa.prompt.receipts.v1')
     if (this.config.terminal.enabled) capabilities.push('harness.terminal.v1')
     if (this.codex.isAvailable()) {
-      capabilities.push('ofa.codex.steer.v1', CODEX_TIMELINE_CAPABILITY)
+      capabilities.push('ofa.codex.steer.v1', CODEX_TIMELINE_CAPABILITY, CODEX_INTERACTIONS_CAPABILITY)
       if (this.policy?.codex_full_access) capabilities.push('ofa.codex.full-access.v1')
       capabilities.push(
         'codex.appserver.v1',

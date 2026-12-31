@@ -224,9 +224,8 @@ describe('rows of an ordered CodeX chat', () => {
     const lines = ['You: Go', '$ rm file', 'I have asked']
     const { chat, rows } = openChat([turn(0, lines)])
     const approval = { kind: 'approval' as const, id: 'approval', approvalId: 'a', sessionId: SESSION, toolName: 'rm', turn: 'turn-0', callId: 'turn-0:item-1', createdAt: 1 }
-    const question = { kind: 'question', id: 'question', sessionId: SESSION, questionRpcId: 'q', questions: [], createdAt: 1 } as unknown as ChatItem
-    const asked = chat.rows([...rows, approval, question])
-    expect(texts(asked)).toEqual(['Go', '$ rm file', 'approval', 'I have asked', 'question'])
+    const asked = chat.rows([...rows, approval])
+    expect(texts(asked)).toEqual(['Go', '$ rm file', 'approval', 'I have asked'])
     snapshot(chat, [turn(0, lines, 'completed')])
     expect(chat.rows(asked).filter(row => row.kind === 'approval')).toEqual([{ ...approval, outcome: 'unavailable' }])
   })

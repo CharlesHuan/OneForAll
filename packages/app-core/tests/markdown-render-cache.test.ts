@@ -1,5 +1,7 @@
+import * as React from 'react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { hookHarness } from './helpers/hooks'
 
 const storeState = vi.hoisted(() => {
   ;(globalThis as { __DEV__?: boolean }).__DEV__ = false
@@ -51,6 +53,7 @@ vi.mock('react-native', () => ({
     timing: () => ({}),
   },
   Image: 'Image',
+  Keyboard: { isVisible: () => false, dismiss: vi.fn() },
   Linking: {
     openURL: vi.fn(async () => true),
     canOpenURL: vi.fn(async () => true),
@@ -168,11 +171,13 @@ import {
 import {
   ChatItemView,
   ChatProcessGroup,
+  CodexRequestDock,
   getUserBubblePalettes,
   MarkdownChunkRow,
 } from '../src/screens/chat/messages'
 import { WholeText } from '../src/screens/chat/whole-text'
-import type { ApprovalActivity, ChatMessage, QuestionActivity } from '../src/types'
+import { useChatTranscript } from '../src/screens/chat/use-chat-transcript'
+import type { ApprovalActivity, ChatMessage, QuestionActivity, RemoteSession } from '../src/types'
 
 type ElementNode = { type: unknown; props?: Record<string, unknown> }
 
@@ -538,6 +543,159 @@ describe('chat message palette cache and targeted busyAction handling', () => {
     expect(questionBusyButtons.some(el => (el.props?.accessibilityState as { busy?: boolean } | undefined)?.busy === true)).toBe(true)
 
     storeState.busyAction = undefined
+  })
+})
+
+describe('Codex confirmations above the composer', () => {
+  const session = { sessionId: 'codex:one', backend: 'codex', running: true } as RemoteSession
+  const ask: QuestionActivity = {
+    kind: 'question', sessionId: session.sessionId, id: 'q', createdAt: 2,
+    questions: [{ id: 'format', question: 'Which format?' }],
+    asked: { requestHandle: 'ask-1', questions: [{ id: 'format', question: 'Which format?', options: [] }] },
+  }
+  const review: ApprovalActivity = {
+    kind: 'approval', sessionId: session.sessionId, id: 'a', createdAt: 3, approvalId: 'approval-1', toolName: 'npm',
+  }
+  const chat = (messages: (QuestionActivity | ApprovalActivity)[], selected = session) =>
+    useChatTranscript({ session: selected, sessions: [selected], messages, hostId: 'pc' })
+
+  it('exposes each current request in one place and puts the outcome back into history', () => {
+    const past: QuestionActivity = { ...ask, id: 'old', asked: { questions: [] }, outcome: 'unavailable' }
+    const opened = chat([past, ask, review])
+    expect(opened.codexRequests).toEqual([ask, review])
+    expect(opened.visibleMessages).toEqual([past])
+    const closed = chat([{ ...ask, outcome: 'answered' }, { ...review, outcome: 'rejected' }])
+    expect(closed.codexRequests).toEqual([])
+    expect(closed.visibleMessages.map(item => item.id)).toEqual(['q', 'a'])
+    expect(chat([{ ...ask, sessionId: 'codex:other' }]).codexRequests).toEqual([])
+    expect(chat([ask, review], { ...session, backend: 'antigravity' } as RemoteSession).visibleMessages).toEqual([ask, review])
+  })
+
+  it('shows one fixed target and blocks immediate taps when requests move, even before effects run', () => {
+    vi.useFakeTimers()
+    const hooks = [
+      vi.spyOn(React, 'useState').mockImplementation((initial?: unknown) => hookHarness.useState(initial)),
+      vi.spyOn(React, 'useMemo').mockImplementation(hookHarness.useMemo),
+      vi.spyOn(React, 'useRef').mockImplementation(hookHarness.useRef),
+      vi.spyOn(React, 'useEffect').mockImplementation(hookHarness.useEffect),
+    ]
+    try {
+      const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+      const other = { ...review, approvalId: 'approval-2', id: 'a2', toolName: 'second' }
+      const props = { onApproval: vi.fn(), onQuestion: vi.fn() }
+      function frame(pending: (QuestionActivity | ApprovalActivity)[], ready = true) {
+        const draw = () => render({ ...props, pending, ready })
+        const view = hookHarness.runRender(draw)
+        const cards = collectElements(view, el => el.props?.paused !== undefined)
+        expect(cards).toHaveLength(1)
+        const { item, paused } = cards[0]!.props!
+        return { item, paused, reopen() {
+          const [dock] = collectElements(view, el => el.props?.accessibilityRole === 'button')
+          const press = dock!.props!.onPress as () => void
+          press()
+        }, click(label: string) {
+          const [button] = collectElements(view, el => el.props?.label === label)
+          const press = button!.props!.onPress as () => void
+          press()
+        } }
+      }
+      // Auto-open, then give a tap intended for the composer time to finish.
+      frame([review])
+      expect(frame([review]).paused).toBe(true)
+      vi.advanceTimersByTime(499)
+      expect(frame([review]).paused).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(frame([review]).paused).toBe(false)
+      // Insertion, switching away and back, and a reply from another device all change the target.
+      const added = frame([other, review])
+      expect(added).toMatchObject({ item: review, paused: true })
+      added.click(strings.tools.previous)
+      const switched = frame([other, review])
+      expect(switched).toMatchObject({ item: other, paused: true })
+      switched.click(strings.tools.next)
+      expect(frame([other, review])).toMatchObject({ item: review, paused: true })
+      vi.advanceTimersByTime(500)
+      expect(frame([other, review]).paused).toBe(false)
+      expect(frame([other])).toMatchObject({ item: other, paused: true })
+      // The previous press could still be held after the guard has expired.
+      vi.advanceTimersByTime(1500)
+      const next = frame([other])
+      expect(next.paused).toBe(true)
+      next.reopen()
+      expect(frame([other]).paused).toBe(true)
+      vi.advanceTimersByTime(500)
+      expect(frame([other]).paused).toBe(false)
+      expect(frame([other], false).paused).toBe(true)
+      expect(frame([other]).paused).toBe(true)
+      // A reply which will now start another turn must also be intentional.
+      const newTurn: QuestionActivity = { ...ask, asked: { ...ask.asked!, startsTurn: true } }
+      frame([ask]).reopen()
+      frame([ask])
+      vi.advanceTimersByTime(500)
+      expect(frame([ask]).paused).toBe(false)
+      expect(frame([newTurn]).paused).toBe(true)
+      expect(props.onApproval).not.toHaveBeenCalled()
+      expect(props.onQuestion).not.toHaveBeenCalled()
+    } finally {
+      hookHarness.reset()
+      for (const mock of hooks) mock.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens for a new request that comes as another one goes, unless that one was on the screen', () => {
+    const hooks = [
+      vi.spyOn(React, 'useState').mockImplementation((initial?: unknown) => hookHarness.useState(initial)),
+      vi.spyOn(React, 'useMemo').mockImplementation(hookHarness.useMemo),
+      vi.spyOn(React, 'useRef').mockImplementation(hookHarness.useRef),
+      vi.spyOn(React, 'useEffect').mockImplementation(hookHarness.useEffect),
+    ]
+    try {
+      const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+      const request = (n: number): ApprovalActivity => ({ ...review, id: 'a' + n, approvalId: 'approval-' + n })
+      const frame = (pending: ApprovalActivity[], ready = true) => {
+        const draw = () => render({ onApproval: vi.fn(), onQuestion: vi.fn(), pending, ready })
+        let view = hookHarness.runRender(draw)
+        while (hookHarness.isDirty()) view = hookHarness.runRender(draw)
+        const [sheet] = collectElements(view, el => el.props?.onClose !== undefined)
+        return { open: sheet!.props!.visible, close: sheet!.props!.onClose as () => void }
+      }
+      expect(frame([request(1)]).open).toBe(true)
+      expect(frame([request(2)]).open).toBe(false)
+      const next = frame([request(3)])
+      expect(next.open).toBe(true)
+      // After a reconnect everything that has changed comes at once, before the chat is ready.
+      next.close()
+      expect(frame([request(3)], false).open).toBe(false)
+      expect(frame([request(4)], false).open).toBe(false)
+      const back = frame([request(4)])
+      expect(back.open).toBe(true)
+      // What the user has closed stays closed when only another request goes.
+      back.close()
+      expect(frame([request(4)]).open).toBe(false)
+      const both = frame([request(4), request(5)])
+      expect(both.open).toBe(true)
+      both.close()
+      expect(frame([request(5)]).open).toBe(false)
+    } finally {
+      hookHarness.reset()
+      for (const mock of hooks) mock.mockRestore()
+    }
+  })
+
+  it('keeps requests visible while reconnecting but respects another panel and the active thread', () => {
+    const render = (CodexRequestDock as unknown as { type: (props: unknown) => unknown }).type
+    const props = { pending: [ask], ready: true, onApproval: vi.fn(), onQuestion: vi.fn() }
+    const waiting = render({ ...props, ready: false, pending: [ask, review] })
+    expect(waiting).not.toBeNull()
+    const cards = collectElements(waiting, el => el.props?.paused === true)
+    expect(cards.map(card => card.props?.item)).toEqual([ask])
+    expect(collectElements(waiting, el => el.props?.label === strings.tools.next)).toHaveLength(1)
+    expect(render({ ...props, suspended: true })).toBeNull()
+    expect(render(props)).not.toBeNull()
+    expect(render({ ...props, pending: [] })).toBeNull()
+    expect(props.onApproval).not.toHaveBeenCalled()
+    expect(props.onQuestion).not.toHaveBeenCalled()
   })
 })
 

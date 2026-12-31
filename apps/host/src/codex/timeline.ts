@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type {
+  CodexAskedQuestions,
+  CodexQuestion,
   CodexTimelineChange,
   CodexTimelineCursor,
   CodexTimelinePage,
@@ -8,8 +10,11 @@ import type {
 } from '@dsh-remote/protocol'
 import { inSlices, type Steps } from '../event-loop.js'
 import { RpcError } from '../safe-error.js'
+import {
+  addReply, askedIn, askedNow, AskedQuestions, blockingQuestionsItem, repliesIn, withQuestions, type QuestionReply, type QuestionsInChat, type WaitingQuestions,
+} from './asked-questions.js'
 import { isRefused, newestAgain, type HistoryPage, type HistoryPlace } from './history-reader.js'
-import { OPEN, reduceLiveTurn, STORED, storedLiveTurn, type LiveItem, type LiveTurn } from './live-turn.js'
+import { OPEN, reduceLiveTurn, STORED, storedLiveTurn, withItem, type LiveItem, type LiveTurn } from './live-turn.js'
 import type { CodexPayloadStore, PayloadSource } from './payload-store.js'
 import { CodexTimelineFollower, sizeOfChange, sizeOfRecord, type CodexFrame, type FollowerOptions } from './timeline-follower.js'
 import { saidIn, timelineRecords, timelineRecordSteps, type TimelineRecordCache, type TimelineRecordContext, type TimelineTurn } from './timeline-records.js'
@@ -34,17 +39,22 @@ const MAX_TIMELINES = 8
 const MAX_NUMBERED_TURNS = 500
 const MAX_EXPECTED_PROMPTS = 16
 
+type TimelinePage = HistoryPage & { lateQuestions?: Promise<HistoryPage['turns']> }
+
 /** Reads a chat from the newest turns back. */
 export interface TimelineHistory {
   /** What CodeX says about the chat now. Fails if it may not be read. */
   thread(): Promise<JsonRecord>
   /** The turns at a place or the newest ones, with references in the place of their pictures. */
-  page(place?: HistoryPlace): Promise<HistoryPage>
+  page(place?: HistoryPlace): Promise<TimelinePage>
 }
 
 /** A turn as it was read. What takes time has been done, so that it can be taken over in one step. */
 interface StoredTurn extends TimelineTurn {
   digest: string
+  /** Keep the last complete rendering until its optional historical questions have arrived. */
+  pendingFingerprint?: string
+  pendingRead?: symbol
   source: PayloadSource
   /** If it was running then: the turn that is continued. */
   live?: LiveTurn
@@ -60,6 +70,8 @@ interface Turn {
   source?: StoredTurn
   /** What the disk had when this turn was compared with it. Missing if more was reported since. */
   fingerprint?: string
+  /** Only the most recently installed page may supplement this turn. */
+  pendingRead?: symbol
   /** The end was noticed, by the disk or only by the state of the thread, but has not been reported yet. */
   ending?: { since: number; stored: boolean; timer: ReturnType<typeof setTimeout> }
   /** When the end was reported or noticed. */
@@ -86,6 +98,7 @@ export class CodexTimelines {
   private readonly timelines = new Map<string, CodexTimeline>()
   private readonly numbers = new Map<string, Array<string | undefined>>()
   private readonly expected = new Map<string, ExpectedPrompt[]>()
+  readonly questions = new AskedQuestions()
 
   constructor(readonly payloads: CodexPayloadStore) {}
 
@@ -100,6 +113,18 @@ export class CodexTimelines {
     return timeline
   }
 
+  /** The questions with this handle, if they still take an answer after everything that was reported until now. */
+  waitingQuestions(handle: string): WaitingQuestions | undefined {
+    const asked = this.questions.get(handle)
+    if (asked !== undefined) this.timelines.get(asked.threadId)?.settleQuestions()
+    return this.questions.get(handle)
+  }
+
+  /** What CodeX has reported about something that it is working on. */
+  runningItem(threadId: string, itemId: unknown): JsonRecord | undefined {
+    return this.timelines.get(threadId)?.runningItem(itemId)
+  }
+
   observe(threadId: string, { method, params }: CodexFrame, receivedAt: number): void {
     if (!isRecord(params)) return
     const timeline = method === 'turn/started' ? this.get(threadId) : this.timelines.get(threadId)
@@ -111,6 +136,7 @@ export class CodexTimelines {
     for (const timeline of this.timelines.values()) timeline.close()
     this.timelines.clear()
     this.expected.clear()
+    this.questions.clear()
   }
 
   /**
@@ -135,13 +161,14 @@ export class CodexTimelines {
     }
   }
 
-  /** Numbers the messages of a running turn that have been reported since the last time. */
+  /** Numbers the messages of a running turn that have been reported since the last time. Answers to questions have no number. */
   claimPrompts(threadId: string, turnId: string, items: readonly LiveItem[]): void {
-    const messages = items.filter(item => item.type === 'userMessage')
+    const said = items.filter(item => item.type === 'userMessage')
+    const messages = said.filter(item => repliesIn(item) === undefined)
     const numbers = [...this.promptIds(threadId, turnId)]
     if (messages.length <= numbers.length) return
     for (const message of messages.slice(numbers.length)) {
-      const opener = numbers.length === 0
+      const opener = message === said[0]
       const text = messageText(message.content)
       const expected = message[STORED] ? [] : (this.expected.get(threadId) ?? []).filter(prompt => prompt.text === text)
       const claimed = expected.find(prompt => prompt.opener === opener && (prompt.turnId ?? turnId) === turnId)
@@ -184,8 +211,12 @@ export class CodexTimeline {
   private newest?: HistoryPlace
   private createdAt = 0
   private loaded = false
+  /** When the last reading of what is stored has begun. */
+  private readAt = 0
   private readonly cache: TimelineRecordCache = new WeakMap()
   private readonly changed = new Set<Turn>()
+  /** Turns that were loaded since the last projection. No phone has them. */
+  private readonly unsent = new Set<Turn>()
   private readonly followers = new Set<CodexTimelineFollower>()
   private again?: ReturnType<typeof setTimeout>
   private history?: TimelineHistory
@@ -239,7 +270,11 @@ export class CodexTimeline {
       if (turn.adopted !== undefined || live.items.some(item => item[OPEN])) this.lookAgain()
     }
     this.owner.claimPrompts(this.threadId, turnId, live.items)
+    const item = record(params.item)
+    const asked = live.running && live.begun && item.delivery === 'async' ? askedIn(item) : undefined
+    if (asked !== undefined && typeof item.id === 'string') this.owner.questions.ask(this.threadId, turnId, item.id, asked.questions)
     this.touch(turnId, method === 'turn/started' || method === 'turn/completed' || method === 'item/started')
+    if (method === 'turn/completed') this.settleQuestions()
   }
 
   /** The turn is projected again before the next update. */
@@ -248,6 +283,44 @@ export class CodexTimeline {
     if (turn?.live === undefined) return
     this.changed.add(turn)
     for (const follower of this.followers) follower.changed(urgent)
+  }
+
+  /** The turn that CodeX runs for this PC program. Another program can run one too. */
+  ownTurnId(): string | undefined {
+    return this.turns.findLast(({ live }) => live?.running && live.begun)?.id
+  }
+
+  runningItem(itemId: unknown): JsonRecord | undefined {
+    return this.turns.findLast(({ live }) => live?.running)?.live?.items.find(({ id }) => id !== undefined && id === itemId)
+  }
+
+  /**
+   * CodeX waits for these answers. The chat shows the questions as a message of the turn that asks them. `open` is
+   * only there until what is returned was called: when CodeX no longer waits. Undefined if the turn does not run here.
+   */
+  showQuestions(
+    turnId: string | undefined, id: string, asked: CodexAskedQuestions, open: Pick<CodexAskedQuestions, 'requestHandle' | 'endsAt'>,
+  ): ((answers?: CodexAskedQuestions['answers']) => void) | undefined {
+    const turn = this.turns.findLast(({ id: known, live }) => live?.running === true && known === (turnId ?? this.ownTurnId()))
+    if (turn === undefined) return undefined
+    const show = (now: CodexAskedQuestions): void => {
+      if (turn.live === undefined) return
+      const items = withItem(turn.live.items, blockingQuestionsItem(id, now), false, Date.now())
+      Object.assign(turn, { live: { ...turn.live, items }, fingerprint: undefined })
+      this.touch(turn.id, true)
+    }
+    show({ ...asked, ...open })
+    return (answers = []) => show({ ...asked, answers })
+  }
+
+  /** Questions can be over with a turn. That counts at once, also if no phone has the chat open. */
+  settleQuestions(): void {
+    if (this.owner.questions.in(this.threadId).length > 0) this.project()
+  }
+
+  /** Something was answered that CodeX has not reported yet. */
+  questionsChanged(): void {
+    for (const follower of this.followers) follower.changed(true)
   }
 
   /** Looks again at what CodeX has stored: another program may have continued the chat or taken turns back. */
@@ -390,6 +463,7 @@ export class CodexTimeline {
     Object.assign(turn, { endedAt, fingerprint: undefined })
     turn.live = { ...turn.live, running: false, turn: { completedAt: endedAt, ...turn.live.turn, status } }
     this.touch(turn.id, true)
+    this.settleQuestions()
     if (this.followers.size > 0) this.refreshInBackground()
   }
 
@@ -467,8 +541,9 @@ export class CodexTimeline {
    * Compares the turns of a page and projects those that have changed, in steps. The records are only put
    * into the cache here; they count when the whole reading is applied.
    */
-  private *prepare({ turns, place }: HistoryPage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
+  private *prepare({ turns, place, lateQuestions }: TimelinePage, createdAt: number, newest: boolean): Steps<StoredTurn[]> {
     const prepared: StoredTurn[] = []
+    const pendingRead = lateQuestions && Symbol()
     for (const { items, ...turn } of turns) {
       const { id } = turn
       const hash = createHash('sha256').update(JSON.stringify(turn))
@@ -479,19 +554,46 @@ export class CodexTimeline {
       const running = isRunning(turn) && newest && prepared.length === turns.length - 1
       // CodeX runs one turn at a time. The end of an earlier one was never written.
       if (isRunning(turn) && !running) turn.status = 'interrupted'
-      const stored: StoredTurn = { id, turn, items, running, digest: hash.digest('base64'), source: { turnId: id, place } }
+      const stored: StoredTurn = { id, turn, items, running, pendingRead, digest: hash.digest('base64'), source: { turnId: id, place } }
       const known = this.turns.findLast(other => other.id === id)
+      if (lateQuestions && !running && !known?.live && known?.fingerprint && this.createdAt === createdAt
+        && known.records.some(({ event }) => event.data.asked !== undefined)) {
+        // The server omits historical questions. Do not briefly remove them on each slow refresh.
+        stored.pendingFingerprint = known.fingerprint
+      }
       if (known?.fingerprint !== this.fingerprint(stored, running, createdAt)) {
         if (running && (known?.live === undefined || known.live === known.adopted)) stored.live = storedLiveTurn(id, turn, items)
         yield* timelineRecordSteps(stored.live ?? stored, this.contextOf(id, stored.source, createdAt))
       }
       prepared.push(stored)
     }
+    if (lateQuestions) {
+      // Let this page finish installing before applying its questions. Re-reading the end would miss older
+      // pages and can loop indefinitely on a slow drive. A late page must never bring changed turns back.
+      void Promise.all([lateQuestions, this.reading, this.readingOlder]).then(async ([restored]) => {
+        const changed = restored.filter((turn, index) => turn !== turns[index] || prepared[index]?.pendingFingerprint !== undefined)
+        if (changed.length === 0 || this.createdAt !== createdAt) return
+        const latest = newest && changed.at(-1) === restored.at(-1)
+        const enriched = await inSlices(this.prepare({ turns: changed, place }, createdAt, latest))
+        let updated = false
+        for (const source of enriched) {
+          const before = prepared.find(turn => turn.id === source.id)
+          const turn = this.turns.find(turn => turn.id === source.id)
+          if (!before || !turn || turn.pendingRead !== pendingRead || turn.fingerprint !== this.fingerprint(before, before.running, createdAt)) continue
+          this.applyStoredTurn(turn, source, this.readAt)
+          updated = true
+        }
+        if (updated) {
+          this.project()
+          for (const follower of this.followers) follower.changed(true)
+        }
+      }).catch(() => undefined)
+    }
     return prepared
   }
 
-  private fingerprint({ id, digest }: StoredTurn, running: boolean, createdAt: number): string {
-    return JSON.stringify([digest, running, createdAt, this.owner.promptIds(this.threadId, id)])
+  private fingerprint({ id, digest, pendingFingerprint }: StoredTurn, running: boolean, createdAt: number): string {
+    return pendingFingerprint ?? JSON.stringify([digest, running, createdAt, this.owner.promptIds(this.threadId, id)])
   }
 
   /** Takes over the end of the chat as it was read. `before` is where the reading stopped. */
@@ -500,6 +602,7 @@ export class CodexTimeline {
     const earlier = this.turns
     const known = new Map(earlier.map(turn => [turn.id, turn]))
     this.createdAt = normalizeTime(thread.createdAt)
+    this.readAt = readAt
     const met = read.findIndex(({ id }) => known.has(id))
     const place = met < 0 ? -1 : earlier.indexOf(known.get(read[met]!.id)!)
     // What stands before the part that was read stays, if the chat was loaded there. That part can also reach further back.
@@ -527,6 +630,10 @@ export class CodexTimeline {
       for (const turn of unstored) if (normalizeTime(turn.live!.turn.startedAt) + this.owner.settleMs < readAt) this.endSoon(turn, 'completed')
     }
     this.turns = [...older, ...kept, ...stored, ...unstored]
+    // A question goes with its turn.
+    for (const asked of this.owner.questions.in(this.threadId)) {
+      if (earlier.some(({ id }) => id === asked.turnId) && !this.has(asked.turnId)) this.owner.questions.close(asked)
+    }
     // The same if there is something before what was the beginning of the chat.
     const moved = earlier.some(({ id }, index) => this.turns[older.length + index]?.id !== id)
       || this.loaded && kept.length === 0 && this.older === undefined && before !== undefined
@@ -550,14 +657,19 @@ export class CodexTimeline {
   private olderTurn(source: StoredTurn): Turn {
     const turn = emptyTurn(source.id)
     const records = this.recordsOf(turn, source)
-    return { ...turn, records, marks: records.map(() => 0), fingerprint: this.fingerprint(source, false, this.createdAt) }
+    Object.assign(turn, { records, marks: records.map(() => 0), pendingRead: source.pendingRead, fingerprint: this.fingerprint(source, false, this.createdAt) })
+    this.unsent.add(turn)
+    return turn
   }
 
   /** While CodeX writes, what was reported is ahead of the disk. When it had the time for it, the disk counts. */
-  private applyStoredTurn(turn: Turn, source: StoredTurn, readAt: number): void {
-    const fingerprint = this.fingerprint(source, source.running, this.createdAt)
+  private applyStoredTurn(turn: Turn, read: StoredTurn, readAt: number): void {
+    turn.pendingRead = read.pendingRead
+    const fingerprint = this.fingerprint(read, read.running, this.createdAt)
     if (turn.fingerprint === fingerprint) return
     const { live } = turn
+    const source = live === undefined ? read : { ...read, items: withQuestions(read.items, live.items) }
+    if (live !== undefined && read.live !== undefined) source.live = { ...read.live, items: withQuestions(read.live.items, live.items) }
     if (live !== undefined && live !== turn.adopted) {
       if (!source.running) this.endSoon(turn, string(source.turn.status) ?? 'completed', true)
       const reported = saidIn(turn.records)
@@ -578,9 +690,9 @@ export class CodexTimeline {
     turn.fingerprint = fingerprint
     turn.adopted = undefined
     if (source.running) {
-      const read = source.live ?? storedLiveTurn(source.id, source.turn, source.items)
+      const running = source.live ?? storedLiveTurn(source.id, source.turn, source.items)
       // An end that was reported stays.
-      turn.live = live?.running === false ? { ...live, items: read.items, storedIds: read.storedIds } : turn.adopted = read
+      turn.live = live?.running === false ? { ...live, items: running.items, storedIds: running.storedIds } : turn.adopted = running
     } else {
       turn.live = undefined
       turn.source = source
@@ -606,13 +718,74 @@ export class CodexTimeline {
     }
   }
 
+  /**
+   * Says with every question what has been answered, and whether the PC still takes an answer. It does so for what
+   * CodeX has asked since the PC program runs, until a turn is stopped or fails or the user begins another one with
+   * something else. If nothing runs, an answer begins a new turn, and the question says so.
+   * Returns the turns that were projected or whose questions have changed.
+   */
+  private withAnswers(projected: ReadonlyMap<Turn, readonly CodexTimelineRecord[]>): Map<Turn, readonly CodexTimelineRecord[]> {
+    const next = new Map(projected)
+    const recordsOf = (turn: Turn) => next.get(turn) ?? turn.records
+    const say = (turn: Turn, at: number, now: CodexAskedQuestions): void => {
+      const records = recordsOf(turn)
+      const { event } = records[at]!
+      if (JSON.stringify(now) === JSON.stringify(event.data.asked)) return
+      next.set(turn, records.with(at, { ...records[at]!, event: { ...event, data: { ...event.data, asked: now } } }))
+    }
+    const asked: Array<QuestionsInChat & { turn: Turn; at: number; over?: true }> = []
+    for (const turn of this.turns) {
+      const isRunning = (projected.has(turn) ? turn.live ?? turn.source! : turn).running
+      for (const { at, itemId, questions, replies, waiting, isStop } of dialogIn(turn.id, recordsOf(turn))) {
+        // Nothing waits in a turn that is over, even if CodeX did not say so.
+        if (waiting !== undefined) { if (!isRunning) say(turn, at, { ...waiting, answers: [] }) }
+        else if (questions !== undefined) asked.push({ turn, at, turnId: turn.id, itemId, questions, answers: new Map() })
+        else if (replies !== undefined) for (const reply of replies) addReply(asked, reply)
+        else for (const entry of asked) if (isStop || entry.turn !== turn) entry.over = true
+      }
+    }
+    const waiting = new Set(this.owner.questions.in(this.threadId))
+    const startsTurn = this.ownTurnId() === undefined ? { startsTurn: true as const } : {}
+    for (const { turn, at, itemId, questions, answers, over } of asked) {
+      // CodeX may have given the message another id since it was reported.
+      const open = [...waiting].find(entry => entry.turnId === turn.id && (entry.itemId === itemId || JSON.stringify(entry.questions) === JSON.stringify(questions)))
+      let isOnItsWay = false
+      if (open !== undefined) {
+        waiting.delete(open)
+        for (const [id, { answer, at, turnId }] of open.sent) {
+          if (answers.has(id)) continue
+          const taker = this.turns.find(other => other.id === turnId)
+          // A new turn may not be known yet. One that is still not stored later was taken back.
+          if (taker === undefined ? at + this.owner.settleMs <= this.readAt : taker.live?.running !== true) {
+            this.owner.questions.lost(open, id)
+            continue
+          }
+          answers.set(id, answer)
+          isOnItsWay = true
+        }
+      }
+      const isOpen = open !== undefined && !over && questions.some(({ id }) => !answers.has(id))
+      if (open !== undefined && !isOpen && (over || !isOnItsWay)) this.owner.questions.close(open)
+      say(turn, at, askedNow(questions, answers, isOpen ? { requestHandle: open.handle, ...startsTurn } : undefined))
+    }
+    return next
+  }
+
   /** Projects the turns that have changed and numbers the change. */
   private project(): void {
     const revision = this.revision + 1
+    const projected = new Map<Turn, readonly CodexTimelineRecord[]>()
     for (const turn of this.changed) {
       const source = turn.live ?? turn.source
-      if (source === undefined) continue
-      const records = this.recordsOf(turn, source).map((value, at) => {
+      if (source !== undefined) projected.set(turn, this.recordsOf(turn, source))
+    }
+    for (const [turn, next] of this.withAnswers(projected)) {
+      if (this.unsent.has(turn) && !projected.has(turn)) {
+        turn.records = next
+        continue
+      }
+      const source = projected.has(turn) ? turn.live ?? turn.source! : turn
+      const records = next.map((value, at) => {
         const old = turn.records[at]
         return old !== undefined && old !== value && JSON.stringify(old) === JSON.stringify(value) ? old : value
       })
@@ -624,6 +797,7 @@ export class CodexTimeline {
       Object.assign(turn, { running: source.running, source: undefined })
     }
     this.changed.clear()
+    this.unsent.clear()
   }
 
   private activeTurnId(): string | null {
@@ -664,6 +838,27 @@ function emptyTurn(id: string): Turn {
 const isRunning = (turn: JsonRecord): boolean => turn.status === 'inProgress' || turn.status === 'running'
 /** It runs according to CodeX, and was not read from the disk. */
 const isUnwritten = ({ live, adopted }: Turn): boolean => adopted === undefined && live?.running === true
+
+interface Remark { at: number; itemId: string; questions?: readonly CodexQuestion[]; replies?: readonly QuestionReply[]; waiting?: CodexAskedQuestions; isStop?: true }
+
+const dialogs = new WeakMap<readonly CodexTimelineRecord[], Remark[]>()
+/** The questions and the answers among these records, the message that has begun the turn if it is no answer, and an end that is not a normal one. */
+function dialogIn(turnId: string, records: readonly CodexTimelineRecord[]): readonly Remark[] {
+  let dialog = dialogs.get(records)
+  if (dialog === undefined) dialogs.set(records, dialog = records.flatMap(({ event: { type, data } }, at): Remark[] => {
+    const itemId = (string(data.id) ?? string(record(data.message).id) ?? '').slice(turnId.length + 1)
+    const asked = data.asked as CodexAskedQuestions | undefined
+    if (asked?.blocking) {
+      const { requestHandle, endsAt: _endsAt, ...waiting } = asked
+      return requestHandle === undefined ? [] : [{ at, itemId, waiting }]
+    }
+    if (asked !== undefined) return [{ at, itemId, questions: asked.questions }]
+    if (data.replies !== undefined) return [{ at, itemId, replies: data.replies as QuestionReply[] }]
+    if (type === 'turn/end') return record(data.reason).kind === 'completed' ? [] : [{ at, itemId, isStop: true }]
+    return type === 'user/message' && data.codexTurnOpener === true ? [{ at, itemId }] : []
+  }))
+  return dialog
+}
 
 type Said = ReturnType<typeof saidIn>
 

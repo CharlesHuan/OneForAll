@@ -9,7 +9,7 @@ import { RpcRouter } from '../../../../apps/host/src/rpc-router.ts'
 import { RpcError } from '../../../../apps/host/src/safe-error.ts'
 import { TerminalPolicy } from '../../../../apps/host/src/terminal-policy.ts'
 import {
-  CODEX_TIMELINE_CAPABILITY, createEvent, decodeMessage, encodeMessage, MAX_SECURE_MESSAGE_BYTES,
+  CODEX_INTERACTIONS_CAPABILITY, CODEX_TIMELINE_CAPABILITY, createEvent, decodeMessage, encodeMessage, MAX_SECURE_MESSAGE_BYTES,
 } from '../../../../apps/host/src/vendor/protocol/index.ts'
 import { codexFixture, image, png, text } from '../../../../apps/host/test/codex-fixture.mjs'
 import { HarnessSessionTools } from '../../src/services/session-tools.ts'
@@ -18,8 +18,8 @@ export { image, png, text }
 
 const CAPABILITIES = ['codex.appserver.v1', 'codex.appserver.transfer.v1', 'ofa.codex.steer.v1', 'ofa.prompt.receipts.v1']
 
-/** `timeline: false` is a Host of an earlier version, as far as a phone can tell. */
-export async function createPc({ timeline = true, ...options } = {}) {
+/** Without `timeline`, or only without `interactions`, it is a Host of an earlier version, as far as a phone can tell. */
+export async function createPc({ timeline = true, interactions = timeline, ...options } = {}) {
   // Unlike the numbers of prompts, their receipts survive a restart of the Host. Here they need no file.
   const receipts = Object.assign(new PromptReceipts('unused'), { restore: async () => {}, save: async () => {} })
   const links = new Set()
@@ -45,7 +45,7 @@ export async function createPc({ timeline = true, ...options } = {}) {
         const peer = codex.domain.createPeer({ ...context, peerDeviceId: JSON.stringify([context.peerDeviceId, context.peerIdentityKey]) },
           (event, data) => send(createEvent(event, data)))
         peer.receipts = receipts.forPeer(context.peerDeviceId)
-        const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : []]
+        const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : [], ...interactions ? [CODEX_INTERACTIONS_CAPABILITY] : []]
         const files = new HarnessRemoteBridge((event, data) => send(createEvent(event, data)), new TerminalPolicy(false, context.peerDeviceId, new Map()),
           new CodexWorkspaceBridge(id => codex.domain.resolveThreadWorkspace(context.connectionId, id), () => false), '/none')
         const router = new RpcRouter(undefined, undefined, undefined, files, capabilities, peer, ...Array(10), peer.receipts)

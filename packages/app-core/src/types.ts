@@ -1,5 +1,5 @@
-import type { AttentionDigest, TransportStats } from '@dsh-remote/protocol'
-import type { HarnessRemoteSession } from '@dsh-remote/client-core'
+import type { AttentionDigest, CodexAskedQuestions, CodexDecision, TransportStats } from '@dsh-remote/protocol'
+import type { CodexApprovalRequest, HarnessRemoteSession } from '@dsh-remote/client-core'
 import type { AdaptiveConnectionDetails } from '@dsh-remote/webrtc'
 import { strings as zhCN } from './locales/i18n'
 
@@ -418,6 +418,10 @@ export interface ApprovalActivity extends ChatItemBase {
   reason?: string
   frameRpcId?: string
   outcome?: ApprovalOutcome
+  /** What CodeX wants to have confirmed. */
+  codex?: CodexApprovalRequest
+  /** What CodeX was told from this phone. */
+  decision?: CodexDecision
 }
 
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
@@ -429,7 +433,10 @@ export interface QuestionActivity extends ChatItemBase {
   deadline?: number
   frameRpcId?: string
   questions: AskUserQuestionItem[]
-  outcome?: 'answered' | 'cancelled' | 'queued'
+  /** `unavailable` if it can only be read here. */
+  outcome?: 'answered' | 'cancelled' | 'queued' | 'unavailable'
+  /** What CodeX has asked and what is known of the answers, as the PC has sent it. */
+  asked?: CodexAskedQuestions
 }
 
 export type ChatItem = ChatMessage | ToolActivity | ApprovalActivity | QuestionActivity

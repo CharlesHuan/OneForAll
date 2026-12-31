@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
 import { discoverExecutables } from '../acp/executable-discovery.js'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
-import type { CodexAppFrameData, CodexAppStreamClosedData, CodexNativeWriterStatus, CodexPermissionPreset, CodexThreadWriterStatus, CodexTimelineCursor } from '@dsh-remote/protocol'
+import type { CodexAppFrameData, CodexAppStreamClosedData, CodexAskedQuestions, CodexNativeWriterStatus, CodexPermissionPreset, CodexThreadWriterStatus, CodexTimelineCursor } from '@dsh-remote/protocol'
 import { CODEX_TIMELINE_METHOD, codexThreadWriterProcessSchema } from '@dsh-remote/protocol'
 import {
   clampDetachedApprovalGraceSec,
@@ -45,21 +45,25 @@ import {
 import { earlierPictures, type CodexPicture } from './codex-image-codec.js'
 import { fitCodexFrame } from './frame-size.js'
 import { groupDesktopThreads, isCodexCatalogThread, normalizeCodexPathForCompare } from './desktop-groups.js'
+import { answerMessage, openQuestions, type WaitingQuestions } from './asked-questions.js'
 import { CodexHistoryReader, isHistoryReadRecoverable, type HistoryAccess, type HistoryPlace, type HistoryTurn } from './history-reader.js'
 import { CONTENT_DETAIL_PREFIX } from './history-preview.js'
+import { needsInteractions, parseInteractionResponse, readInteraction, type Interaction, type InteractionResponse } from './interactions.js'
 import { CodexPayloadSearch, CodexPayloadStore } from './payload-store.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
+import { StoredQuestions } from './stored-questions.js'
 import { CodexThreadLifecycle } from './thread-lifecycle.js'
 import { inspectThreadWriterStatus } from './thread-writer-status.js'
-import { CodexTimelines, type TimelineHistory } from './timeline.js'
-import type { CodexTimelineFollower, FollowerOptions } from './timeline-follower.js'
+import { CodexTimelines, type CodexTimeline, type TimelineHistory } from './timeline.js'
+import type { CodexFrame, CodexTimelineFollower, FollowerOptions } from './timeline-follower.js'
 import { timelineRecordSteps } from './timeline-records.js'
 import { codexNativeHistorySteps, paginateCodexNativeHistory, type CodexNativeHistory } from './virtual-history.js'
 
 const APPROVAL_TTL_MS = 5 * 60_000
 const MAX_THREAD_META_ENTRIES = 256
 const MAX_SETTLED_APPROVALS = 256
+const MAX_INTERACTIVE_THREADS = 256
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 /** Fail closed when App Server goes silent mid-turn (e.g. HTTP 503 without turn/completed). */
 const DEFAULT_TURN_SILENCE_TIMEOUT_MS = 10 * 60_000
@@ -111,12 +115,20 @@ interface BufferedCodexThread {
   truncatedAtSeq: number
 }
 
+/** Something CodeX waits for: a confirmation, or the answers to questions. */
 interface PendingApproval {
   upstreamId: string | number
   ownerConnectionId: string | null
   threadId: string
-  method: 'item/commandExecution/requestApproval' | 'item/fileChange/requestApproval'
-  params: unknown
+  interaction: Interaction
+  /** Only for a confirmation. Questions are a part of the timeline. */
+  frame?: CodexFrame
+  /** Says in the timeline what has become of the questions. */
+  settled?: ReturnType<CodexTimeline['showQuestions']>
+  /**
+   * Then the PC refuses it by itself. Questions only have an end if CodeX does not insist on an answer: the answers
+   * allow nothing, and the user may be away for longer.
+   */
   expiresAt: number
   detachedExpiresAt?: number
 }
@@ -188,12 +200,18 @@ export class CodexRemoteDomain {
   private readonly approvals = new Map<string, PendingApproval>()
   /** Approvals settled here whose `serverRequest/resolved` has not arrived yet, by upstream request id. */
   private readonly settledApprovals = new Map<string | number, { handle: string; threadId: string }>()
+  /** The answers that were taken. A phone that has lost the confirmation sends its answer once more. */
+  private readonly takenAnswers = new Set<string>()
+  private readonly sendingAnswers = new Map<string, { answer: string; result: Promise<{ resolved: true }> }>()
+  /** Chats whose last phone can show everything that CodeX asks. */
+  private readonly interactiveThreads = new Set<string>()
   private readonly permissionPresets = new Map<string, { preset: CodexPermissionPreset; selectedBy?: string }>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
   private readonly payloads = new CodexPayloadStore()
   private readonly payloadReads = new Map<string, Promise<unknown>>()
   private readonly historyReads = new Map<string, { upToDate: boolean; result: Promise<WholeHistory> }>()
   private readonly timelines = new CodexTimelines(this.payloads)
+  private readonly storedQuestions = new StoredQuestions()
   private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
   private readonly detachedApprovalGraceMs: number
   private nextBufferSeq = 1
@@ -239,6 +257,7 @@ export class CodexRemoteDomain {
     private readonly allowFullAccess = false,
   ) {
     this.detachedApprovalGraceMs = clampDetachedApprovalGraceSec(detachedApprovalGraceSec) * 1_000
+    this.timelines.questions.onChange = asked => this.announceQuestions(asked)
   }
 
   private startPromise?: Promise<void>
@@ -328,7 +347,7 @@ export class CodexRemoteDomain {
     return bridge
   }
 
-  async call(connectionId: string, input: unknown, promptId?: string): Promise<unknown> {
+  async call(connectionId: string, input: unknown, promptId?: string, beforeMutation?: () => void): Promise<unknown> {
     const envelope = parseCallEnvelope(input)
     const call = parseCodexCall(envelope.method, envelope.params, this.allowFullAccess)
     const assertCurrent = this.captureCallScope(connectionId)
@@ -336,7 +355,7 @@ export class CodexRemoteDomain {
     const threadId = threadIdFromParams(call.params)
     const action = async () => {
       try {
-        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId)
+        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope, promptId, beforeMutation)
         assertCurrent()
         return call.method === 'thread/resume' || call.method === 'thread/fork' ? withoutTurns(result) : result
       } catch (error) {
@@ -450,6 +469,7 @@ export class CodexRemoteDomain {
     assertCurrent: () => void,
     diagnosticScope: { authorized: boolean },
     promptId?: string,
+    beforeMutation?: () => void,
   ): Promise<unknown> {
     assertCurrent()
     const attached = this.peers.has(connectionId)
@@ -644,7 +664,9 @@ export class CodexRemoteDomain {
           this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
         }
       }
-      return sanitizeCodexThreadReadResult(result)
+      // Some versions return every turn even for a metadata read. Strip large
+      // images before sanitization and leave full history to explicit reads.
+      return sanitizeCodexThreadReadResult(call.params.includeTurns === true ? result : withoutTurns(result))
     }
     if (call.method === 'thread/unsubscribe') {
       const bridge = this.peers.get(connectionId)
@@ -657,6 +679,8 @@ export class CodexRemoteDomain {
     let claim: symbol | undefined
     let previousOwner: ActiveTurnOwner | undefined
     if (isThreadMutation(call.method) && threadId !== undefined) {
+      // Reading the authorized thread can yield while a different answer arrives.
+      beforeMutation?.()
       if (call.method === 'turn/start' && this.hasPendingApprovalForThread(threadId)) {
         const currentOwner = this.turnOwners.get(threadId)
         const peerDeviceId = this.peerDeviceIds.get(connectionId) ?? connectionId
@@ -674,7 +698,7 @@ export class CodexRemoteDomain {
       claim = claimed.claim
       previousOwner = claimed.previous
       if (call.method === 'turn/interrupt') {
-        this.declineApprovalsForThreadSync(threadId)
+        this.declineApprovalsForThreadSync(threadId, true)
       }
     }
     const finishStart = call.method === 'turn/start' && threadId !== undefined
@@ -778,30 +802,39 @@ export class CodexRemoteDomain {
     if (!this.peers.has(connectionId)) {
       throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex connection is closed.')
     }
-    const params = parseRespond(input)
+    const params = parseInteractionResponse(input)
+    const answer = this.answerKey(connectionId, params)
+    const asked = this.timelines.waitingQuestions(params.requestHandle)
+    // A phone that names the chat can send an answer again. For an older one the request is over.
+    // CodeX needs an answer again that was lost with its turn.
+    const isMissing = asked !== undefined && openQuestions(asked).some(({ id }) => params.answers?.some(given => given.id === id))
+    if (params.threadId !== undefined && !isMissing && this.takenAnswers.has(answer)) return { resolved: true }
+    // The user has seen the request in another chat. The phone has mixed something up.
+    const isMeant = (request: { threadId: string }) => (params.threadId ?? request.threadId) === request.threadId
+    if (asked !== undefined && isMeant(asked)) return this.answerQuestions(connectionId, asked, params, answer)
     const approval = this.approvals.get(params.requestHandle)
-    if (approval === undefined) {
+    if (approval === undefined || !isMeant(approval)) {
       throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
     }
     if (approval.expiresAt <= Date.now()) {
-      this.deleteApproval(params.requestHandle)
-      this.scheduleApprovalExpiry()
-      this.attention?.onInteractionResolved(codexApprovalItemId(params.requestHandle))
-      const staleAppServer = this.appServer
-      void staleAppServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
-      void this.threadLifecycle.retry(approval.threadId)
+      this.expireApprovalsNow()
       throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
     }
     if (approval.ownerConnectionId !== null && approval.ownerConnectionId !== connectionId) {
+      // Every phone sees the questions in the chat, but only one of them runs the turn.
+      if (approval.frame === undefined) throw new RpcError('CODEX_TURN_OWNED', 'Another Remote connection owns the active Codex turn.')
       throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
     }
     if (approval.ownerConnectionId === null && this.isTurnOwnedByOtherPeer(connectionId, approval.threadId)) {
       throw new RpcError('CODEX_TURN_OWNED', 'Another Remote connection owns the active Codex turn.')
     }
     const appServer = this.requireAppServer()
+    // If the answer does not fit, the request still waits for another one.
+    const { result, answers } = approval.interaction.reply(params)
     // True single-assignment: synchronously remove BEFORE the first await so
     // concurrent responses or expiry timers can never double-send upstream.
-    this.deleteApproval(params.requestHandle)
+    this.deleteApproval(params.requestHandle, answers)
+    this.rememberAnswer(answer)
     this.scheduleApprovalExpiry()
     this.attention?.onInteractionResolved(codexApprovalItemId(params.requestHandle))
     if (approval.ownerConnectionId === null && !this.turnOwners.has(approval.threadId)) {
@@ -814,11 +847,90 @@ export class CodexRemoteDomain {
       this.armTurnWatchdog(approval.threadId)
     }
     try {
-      await appServer.respond(approval.upstreamId, { decision: params.decision })
+      await appServer.respond(approval.upstreamId, result)
+    } catch (error) {
+      this.takenAnswers.delete(answer)
+      throw error
     } finally {
       await this.threadLifecycle.retry(approval.threadId)
     }
     return { resolved: true }
+  }
+
+  /** Two phones, or one that tries again, can send an answer while the first is still on its way. */
+  private answerQuestions(connectionId: string, asked: WaitingQuestions, response: InteractionResponse, answer: string): Promise<{ resolved: true }> {
+    const sending = this.sendingAnswers.get(asked.handle)
+    if (sending !== undefined) {
+      if (sending.answer === answer) return sending.result
+      throw new RpcError('CODEX_THREAD_BUSY', 'Another answer to this question is being sent.')
+    }
+    const { text, answered } = answerMessage(asked, response)
+    const send = async (): Promise<{ resolved: true }> => {
+      const turnId = await this.sendAnswer(connectionId, asked, text, response)
+      this.rememberAnswer(answer)
+      this.timelines.questions.accepted(asked, answered, turnId)
+      this.timelines.get(asked.threadId).questionsChanged()
+      return { resolved: true }
+    }
+    const result = send().finally(() => this.sendingAnswers.delete(asked.handle))
+    this.sendingAnswers.set(asked.handle, { answer, result })
+    return result
+  }
+
+  /**
+   * CodeX takes the answer to a question that has not stopped it like any other message of this phone, with the same
+   * checks: in the running turn, or as the beginning of the next one if the user knows that. Returns the turn.
+   */
+  private async sendAnswer(connectionId: string, { handle, threadId }: WaitingQuestions, text: string, response: InteractionResponse): Promise<string | undefined> {
+    const input = [{ type: 'text', text }]
+    const checkWaiting = () => {
+      const pending = this.timelines.waitingQuestions(handle)
+      if (!pending || response.answers?.some(({ id }) => pending.sent.has(id))) {
+        throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The question is over.')
+      }
+    }
+    const runningTurnId = () => this.timelines.get(threadId).ownTurnId()
+    if (response.newTurn) {
+      // The user did not ask to steer a turn that somebody else has started in the meantime.
+      const checkStart = () => {
+        checkWaiting()
+        if (runningTurnId() !== undefined || this.turnOwners.has(threadId)) {
+          throw new RpcError('CODEX_TURN_BEGAN', 'Another turn has started. Check the question before answering again.')
+        }
+      }
+      checkStart()
+      await this.call(connectionId, { method: 'thread/resume', params: { threadId } })
+      return extractTurnId(await this.call(connectionId, { method: 'turn/start', params: { threadId, input } }, undefined, checkStart))
+    }
+    const turnId = runningTurnId()
+    if (turnId !== undefined) {
+      try {
+        await this.call(connectionId, { method: 'turn/steer', params: { threadId, expectedTurnId: turnId, input } }, undefined, checkWaiting)
+        return turnId
+      } catch (error) {
+        // The turn can end while the user answers. After a timeout CodeX may have the answer.
+        if (runningTurnId() === turnId || errorCode(error) === 'CODEX_REQUEST_TIMEOUT') throw error
+        checkWaiting()
+      }
+    }
+    throw new RpcError('CODEX_TURN_ENDED', 'The turn has ended. The answer was not sent, because it would begin a new one.')
+  }
+
+  /** Without the answer itself: it can be a secret. The same answer can be sent again after its turn has ended. */
+  private answerKey(connectionId: string, { newTurn: _newTurn, ...response }: InteractionResponse): string {
+    return createHash('sha256').update(JSON.stringify([this.peerDeviceIds.get(connectionId) ?? connectionId, response])).digest('base64')
+  }
+
+  private rememberAnswer(answer: string): void {
+    this.takenAnswers.add(answer)
+    if (this.takenAnswers.size > MAX_SETTLED_APPROVALS) this.takenAnswers.delete(this.takenAnswers.values().next().value!)
+  }
+
+  private announceQuestions(asked: WaitingQuestions): void {
+    const id = codexApprovalItemId(asked.handle)
+    if (asked.waits) {
+      this.attention?.onInteractionPending({ ...this.attentionSessionInfo(asked.threadId), id, status: 'waiting_question', summary: asked.questions[0]!.question.trim() })
+    } else this.attention?.onInteractionResolved(id)
   }
 
   async detachPeer(connectionId: string): Promise<void> {
@@ -842,11 +954,12 @@ export class CodexRemoteDomain {
     const toDecline: PendingApproval[] = []
     for (const [handle, approval] of pending) {
       if (this.detachedApprovalGraceMs > 0 && this.detachedApprovalBudget.tryAcquire(codexDetachedBudgetKey(handle))) {
-        const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
         approval.ownerConnectionId = null
+        released.add(approval.threadId)
+        if (approval.frame === undefined) continue
+        const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
         approval.detachedExpiresAt = detachedExpiresAt
         approval.expiresAt = detachedExpiresAt
-        released.add(approval.threadId)
         this.attention?.onInteractionDetached(codexApprovalItemId(handle), detachedExpiresAt)
       } else {
         this.deleteApproval(handle)
@@ -860,7 +973,7 @@ export class CodexRemoteDomain {
     }
     this.scheduleApprovalExpiry()
     for (const approval of toDecline) {
-      await appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      await appServer?.respond(approval.upstreamId, approval.interaction.refusal).catch(() => undefined)
       if (!threadIds.has(approval.threadId)) void this.threadLifecycle.retry(approval.threadId)
     }
     await Promise.allSettled([...threadIds].map(threadId => this.releaseThread(threadId)))
@@ -902,7 +1015,7 @@ export class CodexRemoteDomain {
       const reconfigureServer = this.appServer
       if (pendingOnReconfigure.length > 0 && reconfigureServer !== undefined) {
         await Promise.allSettled(pendingOnReconfigure.map(approval =>
-          reconfigureServer.respond(approval.upstreamId, { decision: 'decline' })))
+          reconfigureServer.respond(approval.upstreamId, approval.interaction.refusal)))
       }
       await this.disposeAppServer(this.appServer)
       this.inboundChains.clear()
@@ -939,7 +1052,7 @@ export class CodexRemoteDomain {
     const closingServer = this.appServer
     if (pendingOnClose.length > 0 && closingServer !== undefined) {
       await Promise.allSettled(pendingOnClose.map(approval =>
-        closingServer.respond(approval.upstreamId, { decision: 'decline' })))
+        closingServer.respond(approval.upstreamId, approval.interaction.refusal)))
     }
     for (const bridge of [...this.peers.values()]) await bridge.closeAll()
     this.peers.clear()
@@ -1124,6 +1237,8 @@ export class CodexRemoteDomain {
       this.declineApprovalsForThreadSync(threadId)
       this.threadLifecycle.closed(threadId)
       this.attention?.onSessionRemoved('codex', `codex:${threadId}`)
+      // CodeX closes a chat that nobody looks at. Its questions can still be answered.
+      for (const asked of this.timelines.questions.in(threadId)) if (asked.waits) this.announceQuestions(asked)
       if (!releasing) this.recentFrames.delete(threadId)
     }
     const sanitizedParams = sanitizeCodexInboundParams(message.method, message.params)
@@ -1230,31 +1345,30 @@ export class CodexRemoteDomain {
     if (expired.length > 0) {
       const appServer = this.appServer
       for (const approval of expired) {
-        void appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+        void appServer?.respond(approval.upstreamId, approval.interaction.refusal).catch(() => undefined)
         void this.threadLifecycle.retry(approval.threadId)
       }
     }
+    this.interactiveThreads.delete(threadId)
+    if (peer.showsInteractions(threadId)) this.interactiveThreads.add(threadId)
+    if (this.interactiveThreads.size > MAX_INTERACTIVE_THREADS) this.interactiveThreads.delete(this.interactiveThreads.values().next().value!)
     this.takeOverFromSameDevice(connectionId, threadId)
     const ownedByOtherLivePeer = this.isTurnOwnedByOtherPeer(connectionId, threadId)
     const liveApprovals = [...this.approvals.values()].filter(approval =>
       approval.threadId === threadId
       && (approval.ownerConnectionId === connectionId
         || (approval.ownerConnectionId === null && !ownedByOtherLivePeer)))
-    for (const approval of liveApprovals) {
-      await peer.publishReplayFrame(streamId, {
-        method: approval.method,
-        params: approval.params,
-      })
-    }
+    for (const { frame } of liveApprovals) if (frame !== undefined) await peer.publishReplayFrame(streamId, frame)
   }
 
   /** Show an approval without an owner in the open chats that may answer it; a stream opened later asks for it itself. */
   private async publishDetachedApproval(approval: PendingApproval): Promise<void> {
-    const { threadId, method, params } = approval
+    const { threadId, frame } = approval
+    if (frame === undefined) return
     await Promise.all([...this.peers].map(async ([connectionId, peer]) => {
       if (!peer.hasThreadSubscription(threadId) || this.isTurnOwnedByOtherPeer(connectionId, threadId)) return
       try {
-        await peer.publishInbound(threadId, { method, params })
+        await peer.publishInbound(threadId, frame)
       } catch (error) {
         this.logger.warn('Codex approval publish failed', { threadId: maskId(threadId), code: errorCode(error) })
       }
@@ -1570,63 +1684,43 @@ export class CodexRemoteDomain {
     const appServer = this.requireAppServer()
     await this.expireApprovals()
     if (this.appServer !== appServer || !this.isAvailable()) return
-    if (message.method !== 'item/commandExecution/requestApproval'
-      && message.method !== 'item/fileChange/requestApproval') {
-      await appServer.respondError(message.id, -32601, 'This Remote client does not support the server request.')
-      return
-    }
     const threadId = extractThreadId(message.params)
+    const item = threadId !== undefined && isRecord(message.params) ? this.timelines.runningItem(threadId, message.params.itemId) : undefined
+    const interaction = readInteraction(message.method, message.params, item?.changes)
     const owner = threadId === undefined ? undefined : this.turnOwners.get(threadId)
     const peer = owner === undefined ? undefined : this.peers.get(owner.connectionId)
     const hasLiveOwner = threadId !== undefined && owner !== undefined && peer !== undefined && peer.hasThreadSubscription(threadId)
-    if (!hasLiveOwner) {
-      const requestHandle = randomUUID()
-      const canDetach = threadId !== undefined
-        && this.threadLifecycle.isActive(threadId)
-        && this.detachedApprovalGraceMs > 0
-        && this.detachedApprovalBudget.tryAcquire(codexDetachedBudgetKey(requestHandle))
-      if (!canDetach) {
-        await appServer.respond(message.id, { decision: 'decline' })
-        return
-      }
-      const sanitizedParams = sanitizeApprovalParams(message.params, requestHandle)
-      const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
-      const approval: PendingApproval = {
-        upstreamId: message.id,
-        ownerConnectionId: null,
-        threadId,
-        method: message.method,
-        params: sanitizedParams,
-        expiresAt: detachedExpiresAt,
-        detachedExpiresAt,
-      }
-      this.approvals.set(requestHandle, approval)
-      this.clearTurnWatchdog(threadId)
-      this.scheduleApprovalExpiry()
-      this.attention?.onInteractionPending({
-        ...this.attentionSessionInfo(threadId),
-        id: codexApprovalItemId(requestHandle),
-        status: 'waiting_approval',
-        detachedExpiresAt,
-        ...(codexApprovalSummary(message.method, message.params) === undefined
-          ? {}
-          : { summary: codexApprovalSummary(message.method, message.params) }),
-      })
-      // The turn loses its owner when the phone reconnects or Codex starts the
-      // next turn by itself, but the chat can be open: show the approval there.
-      await this.publishDetachedApproval(approval)
+    const showsAll = hasLiveOwner ? peer.showsInteractions(threadId) : threadId !== undefined && this.interactiveThreads.has(threadId)
+    if (interaction === undefined || !showsAll && (interaction.kind === 'questions' || needsInteractions(interaction.frame))) {
+      await appServer.respondError(message.id, -32601, 'This Remote client does not support the server request.')
       return
     }
     const requestHandle = randomUUID()
-    const sanitizedParams = sanitizeApprovalParams(message.params, requestHandle)
-    this.approvals.set(requestHandle, {
+    const canWait = hasLiveOwner || threadId !== undefined
+      && this.threadLifecycle.isActive(threadId)
+      && this.detachedApprovalGraceMs > 0
+      && this.detachedApprovalBudget.tryAcquire(codexDetachedBudgetKey(requestHandle))
+    const isApproval = interaction.kind === 'approval'
+    const endsAt = isApproval || interaction.patienceMs === undefined ? undefined : Date.now() + interaction.patienceMs
+    const settled = !canWait || isApproval ? undefined
+      : this.timelines.get(threadId!).showQuestions(interaction.turnId, interaction.itemId ?? `questions-${requestHandle}`, interaction.asked,
+        { requestHandle, ...(endsAt === undefined ? {} : { endsAt }) })
+    if (!canWait || threadId === undefined || !isApproval && settled === undefined) {
+      this.detachedApprovalBudget.release(codexDetachedBudgetKey(requestHandle))
+      await appServer.respond(message.id, interaction.refusal)
+      return
+    }
+    const detachedExpiresAt = hasLiveOwner || !isApproval ? undefined : Date.now() + this.detachedApprovalGraceMs
+    const until = detachedExpiresAt === undefined ? {} : { detachedExpiresAt }
+    const frame = isApproval ? { ...interaction.frame, params: { ...interaction.frame.params, requestHandle } } : undefined
+    const approval: PendingApproval = {
       upstreamId: message.id,
-      ownerConnectionId: owner.connectionId,
-      threadId,
-      method: message.method,
-      params: sanitizedParams,
-      expiresAt: Date.now() + APPROVAL_TTL_MS,
-    })
+      ownerConnectionId: hasLiveOwner ? owner.connectionId : null,
+      threadId, interaction, frame, settled,
+      expiresAt: isApproval ? detachedExpiresAt ?? Date.now() + APPROVAL_TTL_MS : endsAt ?? Infinity,
+      ...until,
+    }
+    this.approvals.set(requestHandle, approval)
     // Pause silence watchdog while approval is pending so failSilentTurn never
     // kills an active approval mid-wait.
     this.clearTurnWatchdog(threadId)
@@ -1634,16 +1728,19 @@ export class CodexRemoteDomain {
     this.attention?.onInteractionPending({
       ...this.attentionSessionInfo(threadId),
       id: codexApprovalItemId(requestHandle),
-      status: 'waiting_approval',
-      ...(codexApprovalSummary(message.method, message.params) === undefined
-        ? {}
-        : { summary: codexApprovalSummary(message.method, message.params) }),
+      status: isApproval ? 'waiting_approval' : 'waiting_question',
+      summary: interaction.summary,
+      ...until,
     })
+    if (!hasLiveOwner) {
+      // The turn loses its owner when the phone reconnects or Codex starts the
+      // next turn by itself, but the chat can be open: show the approval there.
+      await this.publishDetachedApproval(approval)
+      return
+    }
+    if (frame === undefined) return
     try {
-      await peer.publishInbound(threadId, {
-        method: message.method,
-        params: sanitizedParams,
-      })
+      await peer.publishInbound(threadId, frame)
     } catch (error) {
       const current = this.approvals.get(requestHandle)
       if (current !== undefined && current.ownerConnectionId === owner.connectionId) {
@@ -1653,7 +1750,7 @@ export class CodexRemoteDomain {
         if (!this.hasPendingApprovalForThread(threadId) && this.turnOwners.has(threadId)) {
           this.armTurnWatchdog(threadId)
         }
-        await appServer.respond(message.id, { decision: 'decline' }).catch(() => undefined)
+        await appServer.respond(message.id, interaction.refusal).catch(() => undefined)
         await this.threadLifecycle.retry(threadId)
       }
       throw error
@@ -1720,8 +1817,17 @@ export class CodexRemoteDomain {
   private timelineHistory(connectionId: string, threadId: string): TimelineHistory {
     const reader = this.turnReader(connectionId, threadId)
     return {
-      thread: async () => (await this.readKnownThread(threadId)).thread,
-      page: (place?: HistoryPlace) => reader.page(place),
+      thread: async () => {
+        const { thread } = await this.readKnownThread(threadId)
+        this.storedQuestions.locate(threadId, thread.path)
+        return thread
+      },
+      page: async (place?: HistoryPlace) => {
+        const page = await reader.page(place)
+        let lateQuestions: Promise<typeof page.turns> | undefined
+        const turns = await this.storedQuestions.addTo(threadId, page.turns, pending => { lateQuestions = pending })
+        return { ...page, turns, lateQuestions }
+      },
     }
   }
 
@@ -1736,7 +1842,8 @@ export class CodexRemoteDomain {
     }
     const read = async (): Promise<WholeHistory> => {
       const watermark = this.nextBufferSeq
-      const turns = await this.turnReader(connectionId, threadId).all()
+      this.storedQuestions.locate(threadId, thread.path)
+      const turns = await this.storedQuestions.addTo(threadId, await this.turnReader(connectionId, threadId).all())
       return { turns, watermark, history: await inSlices(codexNativeHistorySteps({ ...thread, turns }, `codex:${threadId}`)) }
     }
     const result = read().finally(() => this.historyReads.delete(threadId))
@@ -1951,10 +2058,12 @@ export class CodexRemoteDomain {
       // True single-assignment: delete synchronously before any await.
       this.deleteApproval(handle)
       this.attention?.onInteractionResolved(codexApprovalItemId(handle))
+      this.publishSettled(handle, approval)
       expired.push(approval)
     }
+    // Also if the timer was a little early.
+    this.scheduleApprovalExpiry()
     if (expired.length > 0) {
-      this.scheduleApprovalExpiry()
       for (const approval of expired) {
         if (!this.hasPendingApprovalForThread(approval.threadId) && this.turnOwners.has(approval.threadId)) {
           this.armTurnWatchdog(approval.threadId)
@@ -1968,33 +2077,48 @@ export class CodexRemoteDomain {
     const appServer = this.appServer
     const expired = this.expireApprovalsSync()
     for (const approval of expired) {
-      await appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      await appServer?.respond(approval.upstreamId, approval.interaction.refusal).catch(() => undefined)
       // Must NOT await retry() here: expireApprovals() runs inside inboundChains,
       // and retry() waits for thread/closed arriving on the same thread chain.
       void this.threadLifecycle.retry(approval.threadId)
     }
   }
 
-  private declineApprovalsForThreadSync(threadId: string): void {
+  private expireApprovalsNow(): void {
+    void this.expireApprovals().catch(error => {
+      this.logger.warn('Codex approval expiry failed', { code: errorCode(error) })
+    })
+  }
+
+  /** Nobody can answer this any more. The phones know that at once, not only when CodeX says so too, and also if it never does. */
+  private publishSettled(requestHandle: string, { threadId, frame }: PendingApproval): void {
+    // Questions are a part of the timeline.
+    if (frame !== undefined) void this.publishToThread(threadId, { method: 'serverRequest/resolved', params: { threadId, requestHandle } })
+  }
+
+  /** CodeX takes its questions back when the user stops a turn. An answer to them would be made up. */
+  private declineApprovalsForThreadSync(threadId: string, keepsQuestions = false): void {
     const removed: PendingApproval[] = []
     for (const [handle, approval] of [...this.approvals.entries()]) {
-      if (approval.threadId !== threadId) continue
+      if (approval.threadId !== threadId || keepsQuestions && approval.frame === undefined) continue
       this.deleteApproval(handle)
       this.attention?.onInteractionResolved(codexApprovalItemId(handle))
+      this.publishSettled(handle, approval)
       removed.push(approval)
     }
     if (removed.length === 0) return
     this.scheduleApprovalExpiry()
     const appServer = this.appServer
     for (const approval of removed) {
-      void appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      void appServer?.respond(approval.upstreamId, approval.interaction.refusal).catch(() => undefined)
     }
     void this.threadLifecycle.retry(threadId)
   }
 
-  private deleteApproval(handle: string): boolean {
+  private deleteApproval(handle: string, answers?: CodexAskedQuestions['answers']): boolean {
     const approval = this.approvals.get(handle)
     if (approval !== undefined) {
+      approval.settled?.(answers)
       this.settledApprovals.set(approval.upstreamId, { handle, threadId: approval.threadId })
       while (this.settledApprovals.size > MAX_SETTLED_APPROVALS) {
         const oldest = this.settledApprovals.keys().next().value
@@ -2056,9 +2180,7 @@ export class CodexRemoteDomain {
     if (!Number.isFinite(nextExpiry)) return
     this.approvalExpiryTimer = setTimeout(() => {
       this.approvalExpiryTimer = undefined
-      void this.expireApprovals().catch(error => {
-        this.logger.warn('Codex approval expiry failed', { code: errorCode(error) })
-      })
+      this.expireApprovalsNow()
     }, Math.max(0, nextExpiry - Date.now()))
     this.approvalExpiryTimer.unref?.()
   }
@@ -2425,16 +2547,6 @@ function parseCallEnvelope(input: unknown): { method: string; params: unknown } 
   return { method: input.method, params: input.params }
 }
 
-function parseRespond(input: unknown): { requestHandle: string; decision: 'accept' | 'decline' | 'cancel' } {
-  if (!isRecord(input)
-    || typeof input.requestHandle !== 'string'
-    || !['accept', 'decline', 'cancel'].includes(String(input.decision))
-    || Object.keys(input).some(key => key !== 'requestHandle' && key !== 'decision')) {
-    throw new RpcError('INVALID_MESSAGE', 'The Codex approval response is invalid.')
-  }
-  return input as { requestHandle: string; decision: 'accept' | 'decline' | 'cancel' }
-}
-
 function accountCanRun(result: unknown): boolean {
   if (!isRecord(result) || typeof result.requiresOpenaiAuth !== 'boolean') return false
   return result.requiresOpenaiAuth === false || isRecord(result.account)
@@ -2578,7 +2690,7 @@ function extractThread(result: unknown): Record<string, unknown> | undefined {
   return isRecord(result) && isRecord(result.thread) ? result.thread : undefined
 }
 
-/** Resume and fork ask CodeX for no turns. If it sends them all the same, they are replaced by the empty list that belongs there. */
+/** Keep the empty turns array promised by summary reads, resumes and forks. */
 function withoutTurns(result: unknown): unknown {
   const thread = extractThread(result)
   return Array.isArray(thread?.turns) && thread.turns.length > 0
@@ -2650,28 +2762,6 @@ function mapCodexImageInputs(params: Record<string, unknown>): Record<string, un
       return { type: 'image', url: `data:${value.mediaType};base64,${value.data}` }
     }),
   }
-}
-
-function sanitizeApprovalParams(params: unknown, requestHandle: string): unknown {
-  if (!isRecord(params)) return { requestHandle }
-  const safe = { ...params }
-  delete safe.proposedExecpolicyAmendment
-  delete safe.additionalPermissions
-  safe.availableDecisions = ['accept', 'decline', 'cancel']
-  safe.requestHandle = requestHandle
-  return safe
-}
-
-function codexApprovalSummary(
-  method: 'item/commandExecution/requestApproval' | 'item/fileChange/requestApproval',
-  params: unknown,
-): string | undefined {
-  if (isRecord(params)) {
-    if (typeof params.command === 'string' && params.command.trim().length > 0) return params.command.trim()
-    if (typeof params.reason === 'string' && params.reason.trim().length > 0) return params.reason.trim()
-    if (typeof params.path === 'string' && params.path.trim().length > 0) return params.path.trim()
-  }
-  return method === 'item/fileChange/requestApproval' ? 'File change approval' : 'Command execution approval'
 }
 
 function mapAppServerError(error: unknown): Error {
