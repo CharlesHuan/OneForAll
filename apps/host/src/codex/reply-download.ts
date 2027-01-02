@@ -5,13 +5,14 @@ import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { installLocalFiles, isReplyDocument, localLinkTarget, mentionedFiles, mentionedFilesInCode } from '../../../../packages/app-core/src/ui/local-files.js'
 import { RpcError } from '../safe-error.js'
-import { visitFinalReplies } from './stored-questions.js'
+import { visitEndedTurns } from './stored-questions.js'
 import { normalizeTime } from './virtual-values.js'
 
 export type RolloutResolver = (threadId: string) => Promise<string | undefined>
 
 const MAX_BYTES = 100 * 1024 * 1024
 const IDLE_MS = 120_000
+const MAX_TURNS = 4096
 const markdown = new MarkdownIt()
 installLocalFiles(markdown)
 
@@ -34,18 +35,20 @@ function offered(text: string, target: string): boolean {
 }
 
 type Window = { start: number; end: number }
-async function deliveryTimes(threadId: string, rollout: string, path: string, signal: AbortSignal) {
-  const times: Window[] = []
-  await visitFinalReplies(threadId, rollout, { signal, visit(payload, timestamp) {
+/** When this chat was at work, and the end of the last turn whose final reply offers the file. */
+async function delivery(threadId: string, rollout: string, path: string, signal: AbortSignal) {
+  const turns: Window[] = []
+  let offeredAt: number | undefined
+  await visitEndedTurns(threadId, rollout, { signal, visit(payload, timestamp) {
     const start = normalizeTime(payload.started_at)
     const end = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN
-    const text = payload.last_agent_message
     if (!start || !Number.isFinite(end) || start > end || end > Date.now() + 1000 ||
-      typeof payload.turn_id !== 'string' || !payload.turn_id || typeof text !== 'string' || !offered(text, path)) return
-    if (times.length < 64) times.push({ start, end })
-    else times[63] = { start, end }
+      typeof payload.turn_id !== 'string' || !payload.turn_id) return
+    if (turns.push({ start, end }) > MAX_TURNS) turns.shift()
+    const text = payload.type === 'task_complete' ? payload.last_agent_message : undefined
+    if (typeof text === 'string' && offered(text, path)) offeredAt = end
   } })
-  return times
+  return { turns, offeredAt }
 }
 
 const denied = () => new RpcError('CODEX_WORKSPACE_PATH_DENIED', 'This reply file is not available for download.', { reason: 'unverified-output' })
@@ -96,12 +99,13 @@ export class ReplyDownloads {
         try {
           const source = await this.rollout(threadId)
           if (!source) throw denied()
-          const times = await deliveryTimes(threadId, source, path, signal)
-          if (!times.length) throw denied()
+          const { turns, offeredAt } = await delivery(threadId, source, path, signal)
+          if (offeredAt === undefined) throw denied()
           // Do not even probe the requested file until we have verified a link in a native final reply.
           const info = await regularFile(path)
-          const delivered = (ms: number) => times.some(t => ms >= t.start && ms <= t.end)
-          if (!delivered(info.birthtimeMs) || !delivered(info.mtimeMs) || info.ctimeMs > times.at(-1)!.end) throw denied()
+          // People ask for the link, or for a change, in a later turn. What happened between the turns was not this chat.
+          const atWork = (ms: number) => turns.some(t => ms >= t.start && ms <= t.end)
+          if (!atWork(info.birthtimeMs) || !atWork(info.mtimeMs) || (info.ctimeMs > offeredAt && !atWork(info.ctimeMs))) throw denied()
           if (info.size > MAX_BYTES) throw new RpcError('CODEX_WORKSPACE_TOO_LARGE', 'The file exceeds the download size limit.')
           signal.throwIfAborted()
           if (this.closed) throw denied()
