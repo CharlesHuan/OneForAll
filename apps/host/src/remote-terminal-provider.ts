@@ -125,8 +125,11 @@ function terminalCommand(spec: RemoteTerminalSpec, tty: boolean) {
     const command = '/usr/bin/stty rows "$LINES" cols "$COLUMNS"; exec ' + argv
     return { file: '/usr/bin/script', driver: 'script', args: ['-qefc', command, '/dev/null'] }
   }
-  if (process.platform === 'darwin' && existsSync('/usr/bin/script')) {
-    return { file: '/usr/bin/script', driver: 'bsd-script', args: ['-q', '/dev/null', ...spec.argv] }
+  if (process.platform === 'darwin' && existsSync('/usr/bin/script') && existsSync('/bin/bash')) {
+    // Node gives a child a socket as its input, and script(1) of macOS exits at once with that. Behind cat it is a pipe.
+    const command = `exec /usr/bin/script -q /dev/null /bin/sh -c '/bin/stty rows "$LINES" cols "$COLUMNS"; exec "$@"' sh "$@" \
+      < <(exec /bin/cat 2>/dev/null)`
+    return { file: '/bin/bash', driver: 'bsd-script', args: ['-p', '-c', command, 'bash', ...spec.argv] }
   }
   return direct
 }

@@ -88,16 +88,19 @@ test('shell discovery and interactive local shell accept input with initial geom
   const shells = await spawn.shells(new AbortController().signal)
   assert.ok(shells.length > 0 && shells.every(shell => isAbsolute(shell.path)))
   const windows = process.platform === 'win32'
-  // Disable shell autorun/profile scripts in this fixture.
+  const mac = process.platform === 'darwin'
+  // Disable shell autorun/profile scripts and the history in this fixture.
   const request = spec(windows ? [process.env.ComSpec, '/D', '/Q'] : ['/bin/sh', '-i'])
   request.env.ENV = ''
   request.env.BASH_ENV = ''
+  request.env.HISTFILE = ''
   const terminal = await spawn(request)
   t.after(() => terminal.terminate())
   const output = collect(terminal.output)
-  await terminal.write(windows ? 'echo test-%COLUMNS%-%LINES%\r\nexit\r\n' : 'echo test-$COLUMNS-$LINES\nexit\n')
-  await terminal.completed
+  await terminal.write(windows ? 'echo test-%COLUMNS%-%LINES%\r\nexit\r\n' : `echo test-$COLUMNS-$LINES${mac ? '; stty size; exit 7' : '\nexit'}\n`)
+  const { exitCode } = await terminal.completed
   assert.ok((await output).includes('test-97-31'))
+  if (mac) assert.deepEqual([(await output).match(/^\d+ \d+(?=\r?$)/mu)?.[0], exitCode], ['31 97', 7])
   assert.equal(tracker.snapshot().can_update, true)
 })
 
