@@ -198,11 +198,12 @@ export class HarnessSessionTools implements SessionTools {
   }
 
   readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal, replyDownload?: string): Promise<WorkspaceFileBytes> {
+    // The Host gives each part of a reply file only once. A part of 512 KiB always fits one answer, so none is asked for twice.
     return this.gateway.call(
       'workspaceFiles/readBytes',
       { args: { workspaceFileScopeId: sessionId, path, range: { offset, length }, ...(replyDownload && { replyDownload }) } },
       signal,
-      { maxResponseBytes: 4 * Math.ceil(length / 3) + 64 * 1024, ...(replyDownload && { transferOnly: true }) },
+      { maxResponseBytes: 4 * Math.ceil(length / 3) + 64 * 1024 },
     )
   }
 

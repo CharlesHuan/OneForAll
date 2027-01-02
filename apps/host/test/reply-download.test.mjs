@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join, toNamespacedPath } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { CodexWorkspaceBridge } from '../src/codex-workspace-bridge.ts'
 
@@ -102,6 +103,7 @@ test('a phone path, a different chat, link text, user text and tool output canno
 test('the phone and Host understand the same local links, including spaces, parentheses and escaped characters', async t => {
   const { file, complete, store, begin } = await fixture(t)
   for (const answer of [offer(file), '[下载](' + file + ')', '[下载](' + encodeURI(file) + ')',
+    '[第 12 行](' + encodeURI(file) + ':12)', '[第 12 行](' + encodeURI(file) + ':12:5)', '[第 12 行](' + encodeURI(file) + '#L12)',
     '已生成：' + file, '结果 `' + file + '`', '```\n' + file + '\n```']) {
     await store([complete(answer)])
     assert.ok((await begin()).downloadId)
@@ -127,6 +129,50 @@ test('a later edit in this chat is allowed, replacement during transfer and stal
   const expiring = await begin()
   t.mock.method(Date, 'now', () => now + 121000)
   await assert.rejects(call('readBytes', expiring.downloadId), denied)
+})
+
+test('the file may be made, changed and linked in different turns, while a change between the turns is refused', async t => {
+  const { begin, file, store } = await fixture(t)
+  const link = offer(file)
+  const made = await stat(file)
+  await sleep(100)
+  await writeFile(file, 'updated')
+  const changed = await stat(file)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + 60_000)
+  const turn = (from, to) => (text = 'Done.', type = 'task_complete') => ({
+    type: 'event_msg', timestamp: new Date(to).toISOString(),
+    payload: { type, turn_id: randomUUID(), started_at: from / 1000, last_agent_message: text },
+  })
+  const making = turn(made.birthtimeMs - 5, made.birthtimeMs + 40)
+  const changing = turn(changed.mtimeMs - 5, Math.max(changed.mtimeMs, changed.ctimeMs) + 40)
+  const later = turn(now + 10_000, now + 20_000)
+  const others = Array.from({ length: 300 }, () => later())
+  for (const [what, rows] of Object.entries({
+    'asked for the link later': [making(), changing(), ...others, later(link)],
+    'stopped while it was made': [making('', 'turn_aborted'), changing(), later(link)],
+    'changed without a new link': [making(link), changing()],
+    'stopped while it was changed': [making(link), changing('', 'turn_aborted')],
+  })) {
+    await store(rows)
+    assert.ok((await begin()).downloadId, what)
+  }
+  const refused = async (what, ...rows) => {
+    await store(rows)
+    await assert.rejects(begin(), denied, what)
+  }
+  await refused('changed between the turns', making(), later(link))
+  await refused('changed after the chat', making(link))
+  await refused('made before the chat', changing(), later(link))
+  await refused('never linked', making(), changing(), later())
+  await refused('not linked in a final reply', making(), changing(), later(link, 'turn_aborted'))
+  // Somebody replaced it and kept the dates.
+  await sleep(100)
+  await rename(file, file + '.old')
+  await rename(file + '.old', file)
+  await refused('replaced after the chat', making(link), changing())
+  await store([making(link), changing(), later(link)])
+  assert.ok((await begin()).downloadId, 'linked again')
 })
 
 test('even explicit reply links cannot share hidden paths, traversals, directory links or hard links', async t => {

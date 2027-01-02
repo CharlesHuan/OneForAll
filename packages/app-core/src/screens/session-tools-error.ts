@@ -45,6 +45,8 @@ export function sessionToolsError(error: unknown, scope: 'general' | 'changes' =
     if (code === 'WORKSPACE_UNAVAILABLE') return strings.tools.changesWorkspaceUnavailable
     if (code === 'RATE_LIMITED') return strings.tools.changesRateLimited
   }
+  // The Host names this reason for a text that is too long to be shown. It can still be saved.
+  if ((code === 'CODEX_WORKSPACE_TOO_LARGE' || code === 'ACP_WORKSPACE_TOO_LARGE') && errorReason(error) === 'too-large') return strings.tools.tooLarge
   if (code === 'WORKSPACE_TOO_LARGE' || code === 'CODEX_WORKSPACE_TOO_LARGE') return strings.tools.downloadTooLarge
   if (code === 'workspace-preview/too-large' || code === 'RESPONSE_TOO_LARGE') return strings.tools.previewTooLarge
   if (code === 'workspace-preview/changed' || code === 'WORKSPACE_CHANGED') return strings.tools.previewChanged

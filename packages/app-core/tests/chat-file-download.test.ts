@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
@@ -35,8 +35,8 @@ vi.mock('../src/ui/math-formula', () => ({}))
 vi.mock('../src/ui/mermaid/mermaid-block', () => ({}))
 vi.mock('../src/ui/quote-preview', () => ({}))
 
-// A real delivery must not be in AppData, the default Windows temporary directory.
-const base = mkdtempSync(join(process.platform === 'win32' ? process.cwd() : tmpdir(), 'chat-files-'))
+// A real delivery must not be in AppData, the default Windows temporary directory, nor behind a link like that of macOS.
+const base = realpathSync(mkdtempSync(join(process.platform === 'win32' ? process.cwd() : tmpdir(), 'chat-files-')))
 const project = join(base, '示例 项目')
 const second = join(base, 'second')
 const outside = join(base, 'outside')
@@ -147,7 +147,10 @@ describe('a file an agent made', () => {
       expect(prompts).toEqual([])
       expect(await save(path)).toMatchObject({ phase: 'cancelled' })
       expect([storage.downloads, storage.cache.size]).toEqual([[], 0])
+      const answers = app.pc.sent.length
       expect(await save(path)).toMatchObject({ phase: 'done', written: content.length })
+      // A refusal leads to the question. Then it takes as many answers as a file of the workspace: the size, each part, the size again.
+      expect(app.pc.sent.length - answers).toBe(1 + 2 + Math.ceil(content.length / (512 * 1024)))
       expect(storage.downloads).toEqual([['二次生成 ' + name, digest(content)]])
       expect(storage.cache.size).toBe(0)
       const otherFile = join(outside, '未提供.xlsx')
@@ -214,6 +217,20 @@ describe('a file an agent made', () => {
     await saving
     await until(() => downloads.get()?.phase === 'done' && !downloads.pending(last))
     expect(storage.downloads).toEqual([[name, digest(content)], ['说明.pdf', digest(Buffer.from('%PDF-1.4 demo'))]])
+  })
+
+  it('can be saved when it is too long to be shown', async () => {
+    const path = '表格结果/明细.csv'
+    const long = Buffer.alloc(4 * 1024 * 1024 + 1, '日期,数量\n')
+    await writeFile(join(project, path), long)
+    const words = `已生成 \`${path}\``
+    const phone = await chat(words)
+    const { requireSessionTools } = await import('../src/state/store')
+    const { sessionToolsError } = await import('../src/screens/session-tools-error')
+    expect(await requireSessionTools(SESSION).readFile(SESSION, path).catch(error => sessionToolsError(error))).toBe((await strings()).tooLarge)
+    const { save } = await files(phone, words)
+    expect(await save(path)).toMatchObject({ phase: 'done', written: long.length })
+    expect(storage.downloads).toEqual([['明细.csv', digest(long)]])
   })
 
   it('is never replaced by a file of the same name', async () => {

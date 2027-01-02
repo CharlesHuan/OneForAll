@@ -38,12 +38,13 @@ const TOOL = 'request_user_input'
 
 /** Use a fresh reader for a user-initiated download. Never trust a phone-supplied transcript,
  * a cached message, a tool result, or an unfinished assistant stream as a delivery. */
-interface ReplyLookup {
+interface EndedTurns {
   signal: AbortSignal
   visit: (payload: JsonRecord, timestamp: unknown) => void
 }
 
-export async function visitFinalReplies(threadId: string, path: unknown, lookup: ReplyLookup): Promise<void> {
+/** How each turn has ended, from the oldest to the latest: `task_complete` has the final reply, `turn_aborted` has none. */
+export async function visitEndedTurns(threadId: string, path: unknown, lookup: EndedTurns): Promise<void> {
   if (typeof path !== 'string' || !isAbsolute(path) || ROLLOUT.exec(basename(path))?.[1] !== threadId) return
   const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))
   const local = process.platform === 'win32' ? path.replace(/^\\\\\?\\(?=[a-z]:\\)/iu, '') : path
@@ -108,10 +109,10 @@ class ChatFile {
   private turnId = ''
   private rest: Buffer | undefined = Buffer.alloc(0)
 
-  constructor(readonly home: string, readonly path: string, private readonly threadId: string, private readonly replies?: ReplyLookup) {}
+  constructor(readonly home: string, readonly path: string, private readonly threadId: string, private readonly ended?: EndedTurns) {}
 
   read(turns: HistoryTurn[]): Promise<void> {
-    if (this.replies) return this.readOn(turns)
+    if (this.ended) return this.readOn(turns)
     // An in-flight scan may already have measured the old file. A burst of refreshes
     // can share the next scan, unless an older page needs its own bounded replay.
     const previous = this.reading
@@ -153,7 +154,7 @@ class ChatFile {
       if (!this.indexed) this.indexed = size
       // Keep the beginning as an ordering anchor when one image spans most
       // of a conversation. Ignore the cut line on both sides of the gap.
-      const tail = this.replies ? MAX_LOOKBACK : TAIL
+      const tail = this.ended ? MAX_LOOKBACK : TAIL
       if (!this.offset && size > tail + MAX_LINE_BYTES) {
         await this.forward(file, MAX_LINE_BYTES)
         this.skipped = true
@@ -185,7 +186,7 @@ class ChatFile {
   private async forward(file: FileHandle, end: number): Promise<void> {
     const buffer = Buffer.allocUnsafe(Math.min(BLOCK, end - this.offset))
     while (this.offset < end) {
-      this.replies?.signal.throwIfAborted()
+      this.ended?.signal.throwIfAborted()
       const { bytesRead } = await file.read(buffer, 0, Math.min(end - this.offset, buffer.length), this.offset)
       if (!bytesRead) throw new Error('Session changed during read')
       if (!this.offset) {
@@ -256,7 +257,7 @@ class ChatFile {
   // An additional photo can arrive after work has begun. Only read the metadata preceding the array,
   // as an ordering anchor. Never parse the image bytes or recover a question from a partial record.
   private takePhoto(prefix: Buffer): void {
-    if (this.replies) return
+    if (this.ended) return
     const kind = KIND.exec(prefix.toString('latin1', 0, HEAD_BYTES))?.[1]
     if (kind !== 'user_message' && kind !== 'item_completed') return
     const head = prefix.toString('utf8')
@@ -274,12 +275,12 @@ class ChatFile {
 
   private takeLine(line: Buffer): void {
     const head = line.toString('latin1', 0, HEAD_BYTES)
-    if (this.replies) {
-      if (!head.includes('"task_complete"')) return
+    if (this.ended) {
+      if (!head.includes('"task_complete"') && !head.includes('"turn_aborted"')) return
       const row = record(parsed(line.toString('utf8')))
       const payload = record(row.payload)
-      if (row.type === 'event_msg' && payload.type === 'task_complete'
-        && (payload.thread_id == null || payload.thread_id === this.threadId)) this.replies.visit(payload, row.timestamp)
+      if (row.type === 'event_msg' && (payload.type === 'task_complete' || payload.type === 'turn_aborted')
+        && (payload.thread_id == null || payload.thread_id === this.threadId)) this.ended.visit(payload, row.timestamp)
       return
     }
     const kind = KIND.exec(head)?.[1]

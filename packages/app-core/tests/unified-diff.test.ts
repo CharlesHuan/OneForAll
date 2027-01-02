@@ -553,6 +553,14 @@ describe('sessionToolsError workspace git codes', () => {
       applyLanguagePreference(previous)
     }
   })
+
+  it('tells a text that is too long to be shown from a file that is too large to be saved', () => {
+    const details = { reason: 'too-large' }
+    for (const code of ['CODEX_WORKSPACE_TOO_LARGE', 'ACP_WORKSPACE_TOO_LARGE']) {
+      expect(sessionToolsError({ code, details })).toBe(strings.tools.tooLarge)
+    }
+    expect(sessionToolsError({ code: 'CODEX_WORKSPACE_TOO_LARGE' })).toBe(strings.tools.downloadTooLarge)
+  })
 })
 
 describe('resolveSelectedDiffAnchor & review prompt formatting', () => {
