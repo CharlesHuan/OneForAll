@@ -147,7 +147,10 @@ describe('a file an agent made', () => {
       expect(prompts).toEqual([])
       expect(await save(path)).toMatchObject({ phase: 'cancelled' })
       expect([storage.downloads, storage.cache.size]).toEqual([[], 0])
+      const answers = app.pc.sent.length
       expect(await save(path)).toMatchObject({ phase: 'done', written: content.length })
+      // A refusal leads to the question. Then it takes as many answers as a file of the workspace: the size, each part, the size again.
+      expect(app.pc.sent.length - answers).toBe(1 + 2 + Math.ceil(content.length / (512 * 1024)))
       expect(storage.downloads).toEqual([['二次生成 ' + name, digest(content)]])
       expect(storage.cache.size).toBe(0)
       const otherFile = join(outside, '未提供.xlsx')
