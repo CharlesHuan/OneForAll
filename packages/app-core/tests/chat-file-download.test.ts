@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
@@ -35,8 +35,8 @@ vi.mock('../src/ui/math-formula', () => ({}))
 vi.mock('../src/ui/mermaid/mermaid-block', () => ({}))
 vi.mock('../src/ui/quote-preview', () => ({}))
 
-// A real delivery must not be in AppData, the default Windows temporary directory.
-const base = mkdtempSync(join(process.platform === 'win32' ? process.cwd() : tmpdir(), 'chat-files-'))
+// A real delivery must not be in AppData, the default Windows temporary directory, nor behind a link like that of macOS.
+const base = realpathSync(mkdtempSync(join(process.platform === 'win32' ? process.cwd() : tmpdir(), 'chat-files-')))
 const project = join(base, '示例 项目')
 const second = join(base, 'second')
 const outside = join(base, 'outside')
