@@ -216,6 +216,20 @@ describe('a file an agent made', () => {
     expect(storage.downloads).toEqual([[name, digest(content)], ['说明.pdf', digest(Buffer.from('%PDF-1.4 demo'))]])
   })
 
+  it('can be saved when it is too long to be shown', async () => {
+    const path = '表格结果/明细.csv'
+    const long = Buffer.alloc(4 * 1024 * 1024 + 1, '日期,数量\n')
+    await writeFile(join(project, path), long)
+    const words = `已生成 \`${path}\``
+    const phone = await chat(words)
+    const { requireSessionTools } = await import('../src/state/store')
+    const { sessionToolsError } = await import('../src/screens/session-tools-error')
+    expect(await requireSessionTools(SESSION).readFile(SESSION, path).catch(error => sessionToolsError(error))).toBe((await strings()).tooLarge)
+    const { save } = await files(phone, words)
+    expect(await save(path)).toMatchObject({ phase: 'done', written: long.length })
+    expect(storage.downloads).toEqual([['明细.csv', digest(long)]])
+  })
+
   it('is never replaced by a file of the same name', async () => {
     await writeFile(join(outside, name), 'private')
     await writeFile(join(project, name), 'another report')
