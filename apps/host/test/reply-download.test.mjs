@@ -103,6 +103,7 @@ test('a phone path, a different chat, link text, user text and tool output canno
 test('the phone and Host understand the same local links, including spaces, parentheses and escaped characters', async t => {
   const { file, complete, store, begin } = await fixture(t)
   for (const answer of [offer(file), '[下载](' + file + ')', '[下载](' + encodeURI(file) + ')',
+    '[第 12 行](' + encodeURI(file) + ':12)', '[第 12 行](' + encodeURI(file) + ':12:5)', '[第 12 行](' + encodeURI(file) + '#L12)',
     '已生成：' + file, '结果 `' + file + '`', '```\n' + file + '\n```']) {
     await store([complete(answer)])
     assert.ok((await begin()).downloadId)

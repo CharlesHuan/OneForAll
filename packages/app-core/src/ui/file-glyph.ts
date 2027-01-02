@@ -105,8 +105,8 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 }
 
 export function markdownFilePath(href: string): string | undefined {
-  const value = withoutLine(href?.trim() ?? '')
-  if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(value.slice('workspace:'.length))?.path
+  const value = href?.trim() ?? ''
+  if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(withoutLine(value).slice('workspace:'.length))?.path
   return localLinkTarget(value)
 }
 

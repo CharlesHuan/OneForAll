@@ -70,7 +70,8 @@ export const withoutScheme = (target: string): string =>
 export const withoutDriveSlash = (path: string): string => path.replace(/^\/(?=[a-z]:[\\/])/iu, '')
 
 /** Decode ordinary local Markdown links identically on the phone and the computer. */
-export function localLinkTarget(value: string): string | undefined {
+export function localLinkTarget(href: string): string | undefined {
+  const value = withoutLine(href.trim())
   if (/^(?:\/?#|www\.)/iu.test(value)) return undefined
   try {
     const [target] = splitPlace(withoutScheme(value).split('?', 1)[0]!)
