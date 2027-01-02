@@ -26,6 +26,17 @@ const MAX_CODE_LINES = 60
 export interface ReferencedFile { path: string; name?: string }
 
 export const isDocumentFile = (path: string): boolean => DOCUMENT.test(path)
+/** A conservative subset of cards for a one-file download. The Host verifies provenance and filesystem identity separately. */
+export function isReplyDocument(path: string): boolean {
+  const windows = DRIVE.test(path)
+  if (path.length > MAX_PATH || !isDocumentFile(path) || /\.(?:key|vcf|apk|exe|msi|dmg|pkg)$/iu.test(path)
+    || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(path)) return false
+  if (!windows && (!path.startsWith('/') || /^\/(?:etc|proc|sys|dev|boot|run)\//u.test(path))) return false
+  const parts = path.slice(windows ? 3 : 1).split(/[\\/]/u)
+  return parts.every(part => !!part && !part.startsWith('.') && !/[:*?"<>|]|[. ]$/u.test(part)
+    && !/^(?:appdata|programdata|windows|program files(?: \(x86\))?|system volume information|\$recycle\.bin|library|keychains)$/iu.test(part)
+    && !(windows && /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(part)))
+}
 /** A full path on the computer. */
 export const isFullPath = (path: string): boolean => DRIVE.test(path) || HOME.test(path)
 /** A link or a full path means a file. A bare name or a relative path is only offered once the computer has confirmed it. */
@@ -57,6 +68,17 @@ export function splitPlace(target: string): [path: string, place?: string] {
 export const withoutScheme = (target: string): string =>
   target.replace(/^file:(?:\/\/(?=\/(?!\/))|\/{0,3}(?=[a-z]:[\\/])|(?=\/(?!\/)))/iu, '')
 export const withoutDriveSlash = (path: string): string => path.replace(/^\/(?=[a-z]:[\\/])/iu, '')
+
+/** Decode ordinary local Markdown links identically on the phone and the computer. */
+export function localLinkTarget(value: string): string | undefined {
+  if (/^(?:\/?#|www\.)/iu.test(value)) return undefined
+  try {
+    const [target] = splitPlace(withoutScheme(value).split('?', 1)[0]!)
+    const path = withoutDriveSlash(decodeURIComponent(target).replace(/^\.\//u, ''))
+    // Only a drive letter stands before a colon. No network shares or other URI schemes.
+    return path.length === 0 || /^(?:[\\/]{2}|[a-z][a-z\d+.-]+:)/iu.test(path) ? undefined : path
+  } catch { return undefined }
+}
 
 function decoded(text: string): string {
   try { return decodeURIComponent(text) } catch { return text }

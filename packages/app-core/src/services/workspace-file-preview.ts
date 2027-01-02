@@ -134,9 +134,19 @@ async function readBoundedChunks(
   write: (bytes: Uint8Array) => void | Promise<void>,
   signal?: AbortSignal,
   progress?: TransferProgress,
+  replyDownload = false,
 ): Promise<void> {
   assertActive(signal)
-  const before = requireStat(await tools.statFile(sessionId, path, signal))
+  // Only a confirmed download adds the extra argument. Legacy reads and previews retain their original shape.
+  const grant: [string?] = replyDownload ? ['begin'] : []
+  const initial = await tools.statFile(sessionId, path, signal, ...grant)
+  const before = requireStat(initial)
+  if (replyDownload) {
+    if (typeof initial.downloadId !== 'string' || !initial.downloadId || initial.downloadId === 'begin') {
+      throw invalid('The Host did not authorize this file.')
+    }
+    grant[0] = initial.downloadId
+  }
   assertActive(signal)
   if (before.bytes !== undefined && before.bytes > limit) {
     throw sizeLimit('The file exceeds the preview size limit.', { bytes: before.bytes, maxBytes: limit })
@@ -154,7 +164,7 @@ async function readBoundedChunks(
     const length = total === undefined
       ? Math.min(PREVIEW_CHUNK_BYTES, limit + 1 - read)
       : Math.min(PREVIEW_CHUNK_BYTES, Math.max(1, total - read))
-    const chunk = parseChunk(await tools.readBytes(sessionId, path, read, length, signal), {
+    const chunk = parseChunk(await tools.readBytes(sessionId, path, read, length, signal, ...grant), {
       absolutePath: before.absolutePath,
       version: before.version,
       offset: read,
@@ -174,7 +184,7 @@ async function readBoundedChunks(
     ended = chunk.eof
   }
   assertActive(signal)
-  const after = requireStat(await tools.statFile(sessionId, path, signal))
+  const after = requireStat(await tools.statFile(sessionId, path, signal, ...grant))
   if (!sameFileIdentity(before, after) || (after.bytes !== undefined && read !== after.bytes)) throw changed('The file changed while it was being read.')
   assertActive(signal)
 }
@@ -408,8 +418,9 @@ export async function loadWorkspaceDownload(
   write: (bytes: Uint8Array) => void | Promise<void>,
   signal?: AbortSignal,
   progress?: TransferProgress,
+  replyDownload = false,
 ): Promise<void> {
-  await readBoundedChunks(tools, sessionId, path, MAX_DOWNLOAD_BYTES, write, signal, progress)
+  await readBoundedChunks(tools, sessionId, path, MAX_DOWNLOAD_BYTES, write, signal, progress, replyDownload)
 }
 
 const SAFE_OPEN_MIME_TYPES: Readonly<Record<string, string>> = {

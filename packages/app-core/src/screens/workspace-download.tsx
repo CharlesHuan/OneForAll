@@ -5,7 +5,8 @@ import { File as LocalFile, FileMode, Paths } from 'expo-file-system'
 import * as FileSystem from 'expo-file-system/legacy'
 import { strings as t } from '../locales/i18n'
 import { isRecoverableTransportError } from '../lib/errors'
-import { requireSessionTools, useAppStore } from '../state/store'
+import { getConnectionGeneration, requireSessionTools, useAppStore } from '../state/store'
+import { isReplyDocument } from '../ui/local-files'
 import { loadWorkspaceDownload, PREVIEW_CHUNK_BYTES, safeOpenMimeType, sanitizeOpenFileName, type TransferProgress } from '../services/workspace-file-preview'
 import { useTheme } from '../ui/theme-context'
 import { spacing, type } from '../ui/theme'
@@ -22,6 +23,7 @@ const downloads = Platform.OS === 'android' ? NativeModules.DshRemoteDownloads a
 
 export async function writeDownloadedTempFile(
   sessionId: string, path: string, prefix: string, name: string, signal: AbortSignal, progress: TransferProgress,
+  replyDownload = false,
 ): Promise<LocalFile> {
   const temporary = new LocalFile(Paths.cache, prefix + randomUUID() + '-' + name)
   temporary.create()
@@ -32,7 +34,7 @@ export async function writeDownloadedTempFile(
       await loadWorkspaceDownload(requireSessionTools(sessionId), sessionId, path, bytes => {
         handle.writeBytes(bytes)
         written += bytes.byteLength
-      }, signal, progress)
+      }, signal, progress, replyDownload)
     } finally {
       handle.close()
     }
@@ -70,6 +72,28 @@ export async function openAndroidFile(uri: string, name: string): Promise<void> 
   const IntentLauncher = await import('expo-intent-launcher')
   await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
     data: uri, flags: 1, type: safeOpenMimeType(name),
+  })
+}
+
+/** The Host still has to prove the exact file was delivered by this chat. */
+export function canRequestReplyFile(sessionId: string, path: string, reason: unknown): boolean {
+  if (reason !== 'outside-root' || !sessionId.startsWith('codex:') || !isReplyDocument(path)) return false
+  try { return requireSessionTools(sessionId).replyDownloads === true } catch { return false }
+}
+
+function confirmReplyFile(path: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const finish = (allowed: boolean) => {
+      signal.removeEventListener('abort', cancel)
+      resolve(allowed)
+    }
+    const cancel = () => finish(false)
+    signal.addEventListener('abort', cancel, { once: true })
+    NativeAlert.alert(t.tools.replyFileTitle, t.tools.replyFileConfirm + '\n\n' + path, [
+      { text: t.common.cancel, style: 'cancel', onPress: cancel },
+      { text: t.tools.download, onPress: () => finish(true) },
+    ], { cancelable: true, onDismiss: cancel })
   })
 }
 
@@ -111,8 +135,22 @@ export function createDownload(sessionId: string) {
         update({ phase: 'cancelled', message: t.tools.downloadCancelled })
         return
       }
-      temporary = await writeDownloadedTempFile(sessionId, path, 'workspace-download-', name, signal,
-        (written, total) => update({ written, total }))
+      const generation = getConnectionGeneration()
+      const receive = (reply = false) => writeDownloadedTempFile(sessionId, path, 'workspace-download-', name, signal,
+        (written, total) => update({ written, total }), reply)
+      try {
+        temporary = await receive()
+      } catch (error) {
+        const failure = error as { code?: string; details?: { reason?: string } }
+        if (failure?.code !== 'CODEX_WORKSPACE_PATH_DENIED' || !canRequestReplyFile(sessionId, path, failure.details?.reason)) throw error
+        const stillHere = () => !signal.aborted && getConnectionGeneration() === generation
+          && useAppStore.getState().selectedSession?.sessionId === sessionId
+        if (!stillHere() || !await confirmReplyFile(path, signal) || !stillHere()) {
+          controller.abort()
+          return
+        }
+        temporary = await receive(true)
+      }
       if (signal.aborted) return
       update({ phase: 'saving' })
       if (downloads?.supported) {

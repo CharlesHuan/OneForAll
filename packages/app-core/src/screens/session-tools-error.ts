@@ -30,6 +30,7 @@ export function sessionToolsError(error: unknown, scope: 'general' | 'changes' =
     if (scope === 'changes') return strings.tools.accessDenied
     if (isOutsideWorkspaceError(error)) return strings.tools.fileOutsideWorkspace
     const reason = errorReason(error)
+    if (reason === 'unverified-output') return strings.tools.replyFileUnverified
     if (reason === 'too-large') return strings.tools.tooLarge
     if (reason === 'not-found') return strings.tools.fileMissing
     if (reason === 'not-regular-file' || reason === 'io') return strings.tools.failed
@@ -44,7 +45,7 @@ export function sessionToolsError(error: unknown, scope: 'general' | 'changes' =
     if (code === 'WORKSPACE_UNAVAILABLE') return strings.tools.changesWorkspaceUnavailable
     if (code === 'RATE_LIMITED') return strings.tools.changesRateLimited
   }
-  if (code === 'WORKSPACE_TOO_LARGE') return strings.tools.downloadTooLarge
+  if (code === 'WORKSPACE_TOO_LARGE' || code === 'CODEX_WORKSPACE_TOO_LARGE') return strings.tools.downloadTooLarge
   if (code === 'workspace-preview/too-large' || code === 'RESPONSE_TOO_LARGE') return strings.tools.previewTooLarge
   if (code === 'workspace-preview/changed' || code === 'WORKSPACE_CHANGED') return strings.tools.previewChanged
   if (code === 'workspace-preview/invalid') return strings.tools.previewInvalid

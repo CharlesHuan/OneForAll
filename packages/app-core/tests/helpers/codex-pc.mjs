@@ -26,6 +26,7 @@ export async function createPc({ timeline = true, interactions = timeline, ...op
   let controller
   const pc = {
     timeline,
+    replyDownloads: false,
     codex: undefined,
     /** What the PC has sent, as `[name, bytes]`. */
     sent: [],
@@ -45,9 +46,11 @@ export async function createPc({ timeline = true, interactions = timeline, ...op
         const peer = codex.domain.createPeer({ ...context, peerDeviceId: JSON.stringify([context.peerDeviceId, context.peerIdentityKey]) },
           (event, data) => send(createEvent(event, data)))
         peer.receipts = receipts.forPeer(context.peerDeviceId)
-        const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : [], ...interactions ? [CODEX_INTERACTIONS_CAPABILITY] : []]
+        const capabilities = () => [...CAPABILITIES, ...pc.timeline ? [CODEX_TIMELINE_CAPABILITY] : [], ...interactions ? [CODEX_INTERACTIONS_CAPABILITY] : [],
+          ...pc.replyDownloads ? ['ofa.codex.reply-download.v1'] : []]
         const files = new HarnessRemoteBridge((event, data) => send(createEvent(event, data)), new TerminalPolicy(false, context.peerDeviceId, new Map()),
-          new CodexWorkspaceBridge(id => codex.domain.resolveThreadWorkspace(context.connectionId, id), () => false), '/none')
+          new CodexWorkspaceBridge(id => codex.domain.resolveThreadWorkspace(context.connectionId, id), () => false, undefined, undefined,
+            pc.replyDownloads ? id => codex.domain.resolveThreadRollout(context.connectionId, id) : undefined), '/none')
         const router = new RpcRouter(undefined, undefined, undefined, files, capabilities, peer, ...Array(10), peer.receipts)
         const invoke = router.invoke.bind(router)
         router.invoke = async (method, params) => {
@@ -150,7 +153,7 @@ export const connectionTo = pc => class {
   async configureHistory(compact) { await this.requireCore().rpc('remote.history.configure', { compact }) }
   requireCore() { if (!this.core) throw new Error('Not connected.'); return this.core }
   requireCodex() { this.requireCore(); return this.codex }
-  requireSessionTools() { return new HarnessSessionTools(new RemoteTypertGateway(this.requireCore())) }
+  requireSessionTools() { return new HarnessSessionTools(new RemoteTypertGateway(this.requireCore()), this.known.includes('ofa.codex.reply-download.v1')) }
   proxy = { hostDescribe: async () => ({}), sessionList: async () => [], workspaceList: async () => ({ items: [], archivedSessionIds: [] }) }
   requireProxy() { return this.proxy }
   async checkHealth() {

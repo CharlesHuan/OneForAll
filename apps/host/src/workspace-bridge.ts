@@ -1,6 +1,7 @@
 import { realpath, lstat, readdir, open, stat, watch } from 'node:fs/promises'
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { RpcError } from './safe-error.js'
+import type { ReplyDownloads } from './codex/reply-download.js'
 import type { TypertRpcResult } from './typert-gateway-contract.js'
 import { RemoteTerminalController, RemoteTerminalState } from './remote-terminal-controller.js'
 import { pipeTerminalSpawner, type RemoteTerminalSpawner } from './remote-terminal-provider.js'
@@ -45,6 +46,7 @@ export class WorkspaceBridge {
     private readonly state = new WorkspaceBridgeState(),
     spawnTerminal: RemoteTerminalSpawner = pipeTerminalSpawner(),
     private readonly scope: { parse(value: unknown): { sessionId: string; nativeId: string } | undefined; domain: string; owns(value: unknown): boolean },
+    private readonly downloads?: ReplyDownloads,
   ) {
     this.terminal = new RemoteTerminalController(state, spawnTerminal, terminalEnabled, (code, message) => this.scopeError(code, message))
   }
@@ -85,6 +87,7 @@ export class WorkspaceBridge {
   }
 
   async closeAll(): Promise<void> {
+    this.downloads?.close()
     // A transport disconnect closes subscriptions but retains Host-owned terminal
     // processes so a reconnect can use terminal/retain, matching Harness policy.
     this.terminal.closeAll()
@@ -96,7 +99,17 @@ export class WorkspaceBridge {
     const folder = await this.rootFor(sessionId, signal)
     const path = typeof args.path === 'string' ? args.path : '.'
     signal.throwIfAborted()
-    const target = await this.safePath(folder, path, endpoint === 'workspaceFiles/list')
+    let delivery
+    if (args.replyDownload !== undefined) {
+      const session = this.scope.parse(sessionId)
+      if (!this.downloads || !session || !isAbsolute(path) || !isPathOutside(relative(folder.root, path))
+        || !isPathOutside(relative(folder.cwd, path))) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'Invalid reply download.', { reason: 'unverified-output' })
+      }
+      delivery = await this.downloads.select(session.nativeId, folder.root, path, endpoint, args.replyDownload,
+        readOffset(args), readLimit(args), signal)
+    }
+    const target = delivery?.path ?? await this.safePath(folder, path, endpoint === 'workspaceFiles/list')
     try {
       if (endpoint === 'workspaceFiles/list') {
         const entries = await readdir(target, { withFileTypes: true })
@@ -109,11 +122,12 @@ export class WorkspaceBridge {
         }
         return { ok: true, value: { path, entries: result, truncated: entries.length > 500 } }
       }
-      const info = await lstat(target)
+      const info = delivery?.info ?? await lstat(target)
       const absolutePath = target
       const version = `${info.mtimeMs}:${info.size}`
       if (endpoint === 'workspaceFiles/stat') {
-        return { ok: true, value: { absolutePath, version, bytes: info.size } }
+        return { ok: true, value: { absolutePath, version, bytes: info.size,
+          ...(delivery?.downloadId ? { downloadId: delivery.downloadId } : {}) } }
       }
       if (!info.isFile()) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'not-regular-file' })
       const binary = endpoint === 'workspaceFiles/readBytes'
@@ -128,7 +142,7 @@ export class WorkspaceBridge {
       let bytes: Buffer
       try {
         const current = await file.stat()
-        if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino
+        if (!current.isFile() || (delivery && current.nlink !== 1) || current.dev !== info.dev || current.ino !== info.ino
           || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
           throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
         }
@@ -142,7 +156,7 @@ export class WorkspaceBridge {
         }
         if (!binary && length > MAX_READ_BYTES) throw this.scopeError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.', { reason: 'too-large' })
         const after = await file.stat()
-        if (length !== (binary ? capacity : info.size) || after.size !== info.size
+        if (length !== (binary ? capacity : info.size) || (delivery && after.nlink !== 1) || after.size !== info.size
           || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
           throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
         }

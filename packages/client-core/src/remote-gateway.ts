@@ -69,6 +69,8 @@ const SPEECH_TRANSCRIBE_TIMEOUT_MS = 3 * 60_000
 export interface RemoteGatewayOptions extends RemoteRpcOptions {
   maxResponseBytes?: number
   chunkTimeoutMs?: number
+  /** A sequential download consumes each range once and cannot replay an oversized direct response. */
+  transferOnly?: boolean
 }
 
 export interface RemoteHostFeatures {
@@ -279,7 +281,7 @@ export class RemoteTypertGateway {
     const encoded = new TextEncoder().encode(JSON.stringify(request))
     let response: unknown
     const activeSignal = signal ?? new AbortController().signal
-    if (encoded.byteLength > DIRECT_REMOTE_CALL_BYTES) {
+    if (options?.transferOnly || encoded.byteLength > DIRECT_REMOTE_CALL_BYTES) {
       response = await this.callTransferred(encoded, activeSignal, options, defaultTransferCommitTimeoutMs)
     } else {
       try {

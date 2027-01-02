@@ -5,6 +5,7 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
+    "typeRoots": ["./node_modules/@types"],
     "paths": {
       "@dsh-remote/*": [
         "./src/vendor/*/index.ts"

@@ -36,6 +36,21 @@ function sessionPath(home: string, path: unknown, threadId: string): path is str
 const KIND = /"type"\s*:\s*"(task_started|turn_context|user_message|agent_message|item_completed|function_call|function_call_output)"/u
 const TOOL = 'request_user_input'
 
+/** Use a fresh reader for a user-initiated download. Never trust a phone-supplied transcript,
+ * a cached message, a tool result, or an unfinished assistant stream as a delivery. */
+interface ReplyLookup {
+  signal: AbortSignal
+  visit: (payload: JsonRecord, timestamp: unknown) => void
+}
+
+export async function visitFinalReplies(threadId: string, path: unknown, lookup: ReplyLookup): Promise<void> {
+  if (typeof path !== 'string' || !isAbsolute(path) || ROLLOUT.exec(basename(path))?.[1] !== threadId) return
+  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))
+  const local = process.platform === 'win32' ? path.replace(/^\\\\\?\\(?=[a-z]:\\)/iu, '') : path
+  if (/^[\\/]{2}/u.test(local)) return
+  await new ChatFile(home, local, threadId, lookup).read([])
+}
+
 /**
  * The questions that CodeX has stored but does not give back: in an older chat it leaves out those that have not
  * stopped it, and in every chat the others. They are read from the file of the chat, to which CodeX only adds lines.
@@ -93,9 +108,10 @@ class ChatFile {
   private turnId = ''
   private rest: Buffer | undefined = Buffer.alloc(0)
 
-  constructor(readonly home: string, readonly path: string, private readonly threadId: string) {}
+  constructor(readonly home: string, readonly path: string, private readonly threadId: string, private readonly replies?: ReplyLookup) {}
 
   read(turns: HistoryTurn[]): Promise<void> {
+    if (this.replies) return this.readOn(turns)
     // An in-flight scan may already have measured the old file. A burst of refreshes
     // can share the next scan, unless an older page needs its own bounded replay.
     const previous = this.reading
@@ -137,11 +153,12 @@ class ChatFile {
       if (!this.indexed) this.indexed = size
       // Keep the beginning as an ordering anchor when one image spans most
       // of a conversation. Ignore the cut line on both sides of the gap.
-      if (!this.offset && size > TAIL + MAX_LINE_BYTES) {
+      const tail = this.replies ? MAX_LOOKBACK : TAIL
+      if (!this.offset && size > tail + MAX_LINE_BYTES) {
         await this.forward(file, MAX_LINE_BYTES)
         this.skipped = true
         this.covered.clear()
-        this.offset = size - TAIL - 1
+        this.offset = size - tail - 1
         this.rest = undefined
         this.turnId = ''
       }
@@ -168,6 +185,7 @@ class ChatFile {
   private async forward(file: FileHandle, end: number): Promise<void> {
     const buffer = Buffer.allocUnsafe(Math.min(BLOCK, end - this.offset))
     while (this.offset < end) {
+      this.replies?.signal.throwIfAborted()
       const { bytesRead } = await file.read(buffer, 0, Math.min(end - this.offset, buffer.length), this.offset)
       if (!bytesRead) throw new Error('Session changed during read')
       if (!this.offset) {
@@ -238,6 +256,7 @@ class ChatFile {
   // An additional photo can arrive after work has begun. Only read the metadata preceding the array,
   // as an ordering anchor. Never parse the image bytes or recover a question from a partial record.
   private takePhoto(prefix: Buffer): void {
+    if (this.replies) return
     const kind = KIND.exec(prefix.toString('latin1', 0, HEAD_BYTES))?.[1]
     if (kind !== 'user_message' && kind !== 'item_completed') return
     const head = prefix.toString('utf8')
@@ -255,6 +274,14 @@ class ChatFile {
 
   private takeLine(line: Buffer): void {
     const head = line.toString('latin1', 0, HEAD_BYTES)
+    if (this.replies) {
+      if (!head.includes('"task_complete"')) return
+      const row = record(parsed(line.toString('utf8')))
+      const payload = record(row.payload)
+      if (row.type === 'event_msg' && payload.type === 'task_complete'
+        && (payload.thread_id == null || payload.thread_id === this.threadId)) this.replies.visit(payload, row.timestamp)
+      return
+    }
     const kind = KIND.exec(head)?.[1]
     if (kind === undefined || kind === 'function_call' && !line.includes(TOOL)
       || kind === 'function_call_output' && ![...this.unanswered.keys()].some(id => line.includes(id))) return

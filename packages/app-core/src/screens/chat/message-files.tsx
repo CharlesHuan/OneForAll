@@ -7,7 +7,7 @@ import { FileList, PresentedFileCard } from '../../ui/file-card'
 import type { ReferencedFile } from '../../ui/local-files'
 import { useWorkspaceFilePress, useWorkspaceStatReady } from '../../ui/markdown'
 import { View } from '../../ui/pixel'
-import { useWorkspaceDownload } from '../workspace-download'
+import { canRequestReplyFile, useWorkspaceDownload } from '../workspace-download'
 import { chooseFileCards, fileProblem } from './message-file-cards'
 import { formatSubmittedFileMeta } from './submitted-files'
 
@@ -73,15 +73,17 @@ export const MessageFiles = memo(function MessageFiles({ sessionId, files }: { s
   const card = (path: string) => {
     const state = states[path]
     const problem = fileProblem(state)
+    const request = connected && state?.status === 'missing' && canRequestReplyFile(sessionId, path, state.reason)
     const save = () => { void store.save(path) }
     // Without a preview the file itself is what a tap asks for.
     const kind = classifyWorkspaceFile(path)
     const direct = connected && problem === undefined && (kind === 'unsupported' || (kind === 'office' && !officePreview(sessionId)))
     return <PresentedFileCard key={path}
       file={{ path, description: formatSubmittedFileMeta(path, state?.status === 'ok' ? state.bytes : undefined).fullLabel }}
-      note={!connected ? strings.tools.fileOffline : problem === 'missing' ? strings.tools.fileMissing : problem && strings.tools.fileOutsideWorkspace}
-      onFilePress={direct ? save : onFilePress}
-      onSave={connected && problem === undefined ? save : undefined}
+      note={!connected ? strings.tools.fileOffline : request ? strings.tools.replyFileHint
+        : problem === 'missing' ? strings.tools.fileMissing : problem && strings.tools.fileOutsideWorkspace}
+      onFilePress={direct || request ? save : onFilePress}
+      onSave={connected && (problem === undefined || request) ? save : undefined}
       saving={store.pending(path)} />
   }
   return <View>

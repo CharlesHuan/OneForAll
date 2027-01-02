@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, toNamespacedPath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app, SESSION, settle, startApp, useTestPc, type Phone } from './helpers/codex-phone'
@@ -35,7 +35,8 @@ vi.mock('../src/ui/math-formula', () => ({}))
 vi.mock('../src/ui/mermaid/mermaid-block', () => ({}))
 vi.mock('../src/ui/quote-preview', () => ({}))
 
-const base = mkdtempSync(join(tmpdir(), 'chat-files-'))
+// A real delivery must not be in AppData, the default Windows temporary directory.
+const base = mkdtempSync(join(process.platform === 'win32' ? process.cwd() : tmpdir(), 'chat-files-'))
 const project = join(base, '示例 项目')
 const second = join(base, 'second')
 const outside = join(base, 'outside')
@@ -46,7 +47,8 @@ const report = join(project, '表格结果', name)
 const content = workbook(9_000)
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-useTestPc({ others: ['thread-2'], folders: { 'thread-1': project, 'thread-2': second } })
+const delivered = randomUUID()
+useTestPc({ others: ['thread-2', delivered], folders: { 'thread-1': project, 'thread-2': second, [delivered]: project } })
 beforeEach(async () => {
   storage.cache.clear()
   storage.downloads.length = 0
@@ -104,6 +106,74 @@ async function files(phone: Phone, words: string, sessionId = SESSION) {
 const strings = async () => (await import('../src/locales/i18n')).strings.tools
 
 describe('a file an agent made', () => {
+  it('asks on the phone only after a tap, saves only the delivered file, and requires fresh consent on retry', async () => {
+    vi.stubEnv('CODEX_HOME', base)
+    const { Alert } = await import('react-native')
+    const previous = Alert.alert
+    const prompts: string[] = []
+    const decisions = [false, true, true]
+    Alert.alert = (_title, body, buttons) => {
+      prompts.push(body!)
+      buttons![decisions.shift() ? 1 : 0]!.onPress?.()
+    }
+    try {
+      app.pc.replyDownloads = true
+      const dir = join(base, 'sessions', '2026', '04', '10')
+      await mkdir(dir, { recursive: true })
+      const file = join(outside, '二次生成 ' + name)
+      await writeFile(file, content)
+      const words = '[下载报告](' + pathToFileURL(file) + ')'
+      const now = vi.getRealSystemTime()
+      vi.setSystemTime(now + 1000)
+      app.pc.codex.path = toNamespacedPath(join(dir, 'rollout-2026-04-10T11-22-33-' + delivered + '.jsonl'))
+      await writeFile(app.pc.codex.path, [
+        { type: 'session_meta', payload: { id: delivered } },
+        { timestamp: new Date(now + 500).toISOString(), type: 'event_msg', payload: {
+          type: 'task_complete', turn_id: 'turn-1', started_at: Math.floor(now / 1000) - 10, last_agent_message: words,
+        } },
+      ].map(row => JSON.stringify(row)).join('\n') + '\n')
+      const phone = await chat(words)
+      const opened = phone.open(delivered)
+      await settle(phone)
+      await opened
+      const session = 'codex:' + delivered
+      const { cards, save } = await files(phone, words, session)
+      const path = cards[0]!.path
+      expect(cards[0]!.problem).toBe('outside')
+      const { canRequestReplyFile } = await import('../src/screens/workspace-download')
+      expect(canRequestReplyFile(session, path, 'outside-root')).toBe(true)
+      expect(canRequestReplyFile(session, path, 'protected-path')).toBe(false)
+      expect(canRequestReplyFile('acp:other', path, 'outside-root')).toBe(false)
+      expect(prompts).toEqual([])
+      expect(await save(path)).toMatchObject({ phase: 'cancelled' })
+      expect([storage.downloads, storage.cache.size]).toEqual([[], 0])
+      expect(await save(path)).toMatchObject({ phase: 'done', written: content.length })
+      expect(storage.downloads).toEqual([['二次生成 ' + name, digest(content)]])
+      expect(storage.cache.size).toBe(0)
+      const otherFile = join(outside, '未提供.xlsx')
+      await writeFile(otherFile, content)
+      expect(await save(otherFile)).toMatchObject({ phase: 'error', message: (await strings()).replyFileUnverified })
+      expect(prompts).toHaveLength(3)
+      expect(prompts.slice(0, 2).every(body => body.endsWith(path))).toBe(true)
+      expect(storage.downloads).toHaveLength(1)
+      // A confirmation left on screen cannot authorize a download after switching chats.
+      let accept: (() => void) | undefined
+      Alert.alert = (_title, _body, buttons) => { accept = () => buttons![1]!.onPress?.() }
+      const waiting = save(path)
+      await until(() => !!accept)
+      const switched = phone.open('thread-2')
+      await settle(phone)
+      await switched
+      accept!()
+      expect(await waiting).toMatchObject({ phase: 'cancelled' })
+      expect(storage.downloads).toHaveLength(1)
+      expect(storage.cache.size).toBe(0)
+    } finally {
+      Alert.alert = previous
+      vi.unstubAllEnvs()
+    }
+  })
+
   it.each([
     ['a full path', `已生成：${report}`],
     ['a full path in inline code', `已生成 \`${report}\`。`],

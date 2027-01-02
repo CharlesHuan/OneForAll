@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings as t } from '../locales/i18n'
 import { isMessageFilePath, formatSubmittedFileSize } from './chat/submitted-files'
 import { sessionToolsError } from './session-tools-error'
-import { ByteProgress, WorkspaceDownloadBar, useWorkspaceDownload, writeDownloadedTempFile, openAndroidFile, transferError } from './workspace-download'
+import { ByteProgress, WorkspaceDownloadBar, canRequestReplyFile, useWorkspaceDownload, writeDownloadedTempFile, openAndroidFile, transferError } from './workspace-download'
 import { PdfPreview } from './pdf-preview'
 import type { WorkspaceText } from '../services/session-tools'
 import {
@@ -100,6 +100,7 @@ export function WorkspaceFileViewer({
   const [loading, setLoading] = useState(true)
   const [convertible, setConvertible] = useState(true)
   const [error, setError] = useState<string>()
+  const [requestable, setRequestable] = useState(false)
   const [notice, setNotice] = useState<string>()
   const [revision, setRevision] = useState(0)
   const [fileBytes, setFileBytes] = useState<number>()
@@ -176,6 +177,7 @@ export function WorkspaceFileViewer({
     const controller = new AbortController()
     setLoading(true)
     setError(undefined)
+    setRequestable(false)
     setPage(undefined)
     setBinary(undefined)
     const run = async () => {
@@ -208,7 +210,10 @@ export function WorkspaceFileViewer({
     }
     void run()
       .catch(e => {
-        if (!controller.signal.aborted) setError(sessionToolsError(e))
+        if (controller.signal.aborted) return
+        const request = e?.code === 'CODEX_WORKSPACE_PATH_DENIED' && canRequestReplyFile(sessionId, file, e.details?.reason)
+        setRequestable(request)
+        setError(request ? t.tools.replyFileHint : sessionToolsError(e))
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
@@ -321,12 +326,12 @@ export function WorkspaceFileViewer({
 
             {!loading && error !== undefined && (
               <View style={[styles.centerState, { paddingTop: headerHeight }]}>
-                <Text accessibilityRole="alert" style={[styles.errorText, { color: colors.danger }]}>
+                <Text accessibilityRole="alert" style={[styles.errorText, { color: requestable ? colors.muted : colors.danger }]}>
                   {error}
                 </Text>
-                <Button label={t.tools.retry} onPress={() => setRevision(v => v + 1)} />
+                {!requestable && <Button label={t.tools.retry} onPress={() => setRevision(v => v + 1)} />}
                 {/* Without a preview the file itself is still there. */}
-                {fileBytes !== undefined && <Button label={t.tools.download} icon={Download} variant="secondary" disabled={tooLargeToSave || downloading || sharing} onPress={download} />}
+                {(requestable || fileBytes !== undefined) && <Button label={t.tools.download} icon={Download} variant={requestable ? 'primary' : 'secondary'} disabled={tooLargeToSave || downloading || sharing} onPress={download} />}
               </View>
             )}
 

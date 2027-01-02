@@ -107,7 +107,8 @@ export class HostBackends {
       const workspace = new HarnessRemoteBridge(
         (name, data) => send(createEvent(name, data)),
         new TerminalPolicy(terminalEnabled, peer.peerDeviceId, this.terminalOwners),
-        new CodexWorkspaceBridge(resolveCodex, terminalEnabled, this.codexWorkspaceState, terminalSpawner),
+        new CodexWorkspaceBridge(resolveCodex, terminalEnabled, this.codexWorkspaceState, terminalSpawner,
+          id => this.codex.resolveThreadRollout(peer.connectionId, id)),
       )
       const codex = this.codex.createPeer(
         peer,
@@ -193,7 +194,7 @@ export class HostBackends {
     if (this.receipts) capabilities.push('ofa.prompt.receipts.v1')
     if (this.config.terminal.enabled) capabilities.push('harness.terminal.v1')
     if (this.codex.isAvailable()) {
-      capabilities.push('ofa.codex.steer.v1', CODEX_TIMELINE_CAPABILITY, CODEX_INTERACTIONS_CAPABILITY)
+      capabilities.push('ofa.codex.steer.v1', 'ofa.codex.reply-download.v1', CODEX_TIMELINE_CAPABILITY, CODEX_INTERACTIONS_CAPABILITY)
       if (this.policy?.codex_full_access) capabilities.push('ofa.codex.full-access.v1')
       capabilities.push(
         'codex.appserver.v1',

@@ -19,6 +19,7 @@ export interface WorkspaceFileStat {
   absolutePath: string
   version: string
   bytes?: number
+  downloadId?: string
 }
 export interface WorkspaceFileBytes extends WorkspaceFileStat {
   offset: number
@@ -97,6 +98,7 @@ export interface BackgroundJob {
 }
 
 export interface SessionTools {
+  readonly replyDownloads?: boolean
   /** Whether the Host may turn Office documents of this session into a PDF for the preview. */
   officePreview(sessionId: string): boolean
   watchJobs?(sessionId: string, signal: AbortSignal): Promise<RemoteGatewayStream>
@@ -107,8 +109,8 @@ export interface SessionTools {
   executeCommand(sessionId: string, line: string): Promise<CommandExecutionResult>
   listFiles(sessionId: string, path: string, signal?: AbortSignal): Promise<WorkspaceDirectory>
   readFile(sessionId: string, path: string, offset?: number, signal?: AbortSignal): Promise<WorkspaceText>
-  statFile(sessionId: string, path: string, signal?: AbortSignal): Promise<WorkspaceFileStat>
-  readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal): Promise<WorkspaceFileBytes>
+  statFile(sessionId: string, path: string, signal?: AbortSignal, replyDownload?: string): Promise<WorkspaceFileStat>
+  readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal, replyDownload?: string): Promise<WorkspaceFileBytes>
   officeGeneration(signal?: AbortSignal): Promise<string>
   renderOfficePdf(sessionId: string, path: string, signal?: AbortSignal): Promise<WorkspaceOfficeRender>
   terminalEnvironment(sessionId: string): Promise<{ maxInputBytes: number; maxCols: number; maxRows: number }>
@@ -124,7 +126,7 @@ export interface SessionTools {
 export class HarnessSessionTools implements SessionTools {
   private officeNamespace?: 'officeKit' | 'officeToPdf'
 
-  constructor(private readonly gateway: RemoteTypertGateway) {}
+  constructor(private readonly gateway: RemoteTypertGateway, readonly replyDownloads = false) {}
 
   watchJobs(sessionId: string, signal: AbortSignal): Promise<RemoteGatewayStream> {
     return this.gateway.open('job/list', { args: { request: { sessionId } } }, signal)
@@ -191,16 +193,16 @@ export class HarnessSessionTools implements SessionTools {
     return this.gateway.call('workspaceFiles/read', { args: { workspaceFileScopeId: sessionId, path, range: { offset, limit: 200 } } }, signal)
   }
 
-  statFile(sessionId: string, path: string, signal?: AbortSignal): Promise<WorkspaceFileStat> {
-    return this.gateway.call('workspaceFiles/stat', { args: { workspaceFileScopeId: sessionId, path } }, signal)
+  statFile(sessionId: string, path: string, signal?: AbortSignal, replyDownload?: string): Promise<WorkspaceFileStat> {
+    return this.gateway.call('workspaceFiles/stat', { args: { workspaceFileScopeId: sessionId, path, ...(replyDownload && { replyDownload }) } }, signal)
   }
 
-  readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal): Promise<WorkspaceFileBytes> {
+  readBytes(sessionId: string, path: string, offset: number, length: number, signal?: AbortSignal, replyDownload?: string): Promise<WorkspaceFileBytes> {
     return this.gateway.call(
       'workspaceFiles/readBytes',
-      { args: { workspaceFileScopeId: sessionId, path, range: { offset, length } } },
+      { args: { workspaceFileScopeId: sessionId, path, range: { offset, length }, ...(replyDownload && { replyDownload }) } },
       signal,
-      { maxResponseBytes: 4 * Math.ceil(length / 3) + 64 * 1024 },
+      { maxResponseBytes: 4 * Math.ceil(length / 3) + 64 * 1024, ...(replyDownload && { transferOnly: true }) },
     )
   }
 

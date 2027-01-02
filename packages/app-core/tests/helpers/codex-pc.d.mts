@@ -39,6 +39,7 @@ export interface ScriptedCodex {
 export interface Pc {
   codex: ScriptedCodex
   timeline: boolean
+  replyDownloads: boolean
   sent: Array<[name: string, bytes: number]>
   loseAfter?: number
   before?: (method: string, params: any) => Promise<string | undefined>

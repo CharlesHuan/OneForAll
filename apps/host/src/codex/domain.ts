@@ -323,6 +323,17 @@ export class CodexRemoteDomain {
     }
   }
 
+  /** The phone never chooses which local transcript proves a download. */
+  async resolveThreadRollout(connectionId: string, threadId: string): Promise<string | undefined> {
+    if (!this.peers.has(connectionId)) return
+    const assertCurrent = this.captureCallScope(connectionId)
+    const { thread, cwd } = await this.readKnownThread(threadId)
+    if (!cwd || typeof thread.path !== 'string') return
+    await this.requireCodexWorkspacePath(cwd)
+    assertCurrent()
+    return thread.path
+  }
+
   /** Resolve a thread cwd for Host-owned workspace/terminal carriers. */
   async resolveThreadWorkspace(connectionId: string, threadId: string): Promise<string | undefined> {
     if (!this.peers.has(connectionId)) throw new RpcError('CODEX_THREAD_UNAVAILABLE', 'The CodeX thread is not available on this connection.')

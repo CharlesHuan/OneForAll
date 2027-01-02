@@ -1,4 +1,4 @@
-import { splitPlace, withoutDriveSlash, withoutLine, withoutScheme } from './local-files'
+import { localLinkTarget, splitPlace, withoutDriveSlash, withoutLine } from './local-files'
 
 export interface FileGlyphInfo {
   icon: string
@@ -107,15 +107,7 @@ export function parseDshFileLink(rawHref: string): DshParsedFileLink | undefined
 export function markdownFilePath(href: string): string | undefined {
   const value = withoutLine(href?.trim() ?? '')
   if (/^workspace:/iu.test(value)) return parseWorkspaceTarget(value.slice('workspace:'.length))?.path
-  // Places on a page, and addresses that open in the browser.
-  if (/^(?:\/?#|www\.)/iu.test(value)) return undefined
-  try {
-    const [target] = splitPlace(withoutScheme(value).split('?', 1)[0]!)
-    const path = withoutDriveSlash(decodeURIComponent(target).replace(/^\.\//u, ''))
-    // Only a drive letter stands before a colon. `sandbox:`, https and every other scheme name something else than a
-    // file of the session, and a network share is not reachable through it.
-    return path.length === 0 || /^(?:[\\/]{2}|[a-z][a-z\d+.-]+:)/iu.test(path) ? undefined : path
-  } catch { return undefined }
+  return localLinkTarget(value)
 }
 
 /**

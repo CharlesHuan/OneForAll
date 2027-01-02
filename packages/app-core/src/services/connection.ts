@@ -340,7 +340,7 @@ export class AndroidRemoteConnection {
         if (this.core === core) options.onOpencodeArchived?.(data.sessionId)
       })
       if (features.remoteGateway) {
-        this.sessionTools = new HarnessSessionTools(new RemoteTypertGateway(core))
+        this.sessionTools = new HarnessSessionTools(new RemoteTypertGateway(core), features.capabilities.includes('ofa.codex.reply-download.v1'))
         const alpha = new HarnessAlphaClient(
           core,
           {
